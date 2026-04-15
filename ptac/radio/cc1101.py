@@ -25,7 +25,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
-from ptac.config import RF_DATA_RATE_BPS, RF_FREQUENCY_HZ, RF_TX_POWER_DBM, FrameType, TransferMetrics
+from ptac.config import (
+    RF_DATA_RATE_BPS,
+    RF_FREQUENCY_HZ,
+    RF_TX_POWER_DBM,
+    FrameType,
+    TransferMetrics,
+)
 from ptac.exceptions import RadioConfigError, RadioError, RadioTimeoutError
 
 logger = logging.getLogger(__name__)
@@ -35,6 +41,7 @@ logger = logging.getLogger(__name__)
 #  CC1101 Configuration
 # =====================================================================
 
+
 @dataclass
 class CC1101Config:
     """CC1101 radio configuration parameters.
@@ -42,28 +49,35 @@ class CC1101Config:
     Defaults match the PTAC specification (433.92 MHz ISM, 4-GFSK, 250 kbps).
     """
 
-    frequency: int = 433_920_000    # Hz
+    frequency: int = 433_950_000  # Hz
     modulation: str = "4-GFSK"
-    data_rate: int = 250_000          # bps
-    tx_power: int = 0                 # dBm (lab mode)
-    channel_bandwidth: int = 200      # kHz
-    deviation: int = 127              # kHz (GFSK deviation)
+    data_rate: int = 250_000  # bps
+    tx_power: int = 0  # dBm (lab mode)
+    channel_bandwidth: int = 200  # kHz
+    deviation: int = 127  # kHz (GFSK deviation)
     sync_word: int = 0xD391
     address: int = 0x00
 
     def validate(self) -> None:
         """Validate configuration parameters.  Raises :class:`RadioConfigError`."""
         if not (300_000_000 <= self.frequency <= 1_000_000_000):
-            raise RadioConfigError(f"Frequency {self.frequency} Hz out of range (300–1000 MHz)")
+            raise RadioConfigError(
+                f"Frequency {self.frequency} Hz out of range (300–1000 MHz)"
+            )
         if self.data_rate < 1_200 or self.data_rate > 500_000:
-            raise RadioConfigError(f"Data rate {self.data_rate} bps out of range (1.2–500 kbps)")
+            raise RadioConfigError(
+                f"Data rate {self.data_rate} bps out of range (1.2–500 kbps)"
+            )
         if self.tx_power < -30 or self.tx_power > 12:
-            raise RadioConfigError(f"TX power {self.tx_power} dBm out of range (−30 to +12)")
+            raise RadioConfigError(
+                f"TX power {self.tx_power} dBm out of range (−30 to +12)"
+            )
 
 
 # =====================================================================
 #  Abstract Radio Interface
 # =====================================================================
+
 
 class CC1101RadioBase(ABC):
     """Abstract base for any CC1101 radio driver.
@@ -120,6 +134,7 @@ class CC1101RadioBase(ABC):
 #  Loopback Simulator
 # =====================================================================
 
+
 class LoopbackRadio(CC1101RadioBase):
     """Simulated radio link for testing **without hardware**.
 
@@ -140,9 +155,6 @@ class LoopbackRadio(CC1101RadioBase):
         failures at the link layer.
     """
 
-    # Class-level registry so ``pair()`` can wire up peers
-    _peer: Optional["LoopbackRadio"] = None
-
     def __init__(
         self,
         config: CC1101Config | None = None,
@@ -160,6 +172,7 @@ class LoopbackRadio(CC1101RadioBase):
         self._running = True
         self._stats = {"tx": 0, "rx": 0, "dropped": 0, "errors": 0}
         self._lock = threading.Lock()
+        self._peer: Optional["LoopbackRadio"] = None
 
     # ── pair factory ──────────────────────────────────────────────
 
@@ -176,8 +189,18 @@ class LoopbackRadio(CC1101RadioBase):
 
         TX on ``a`` → RX on ``b`` and vice-versa.
         """
-        a = cls(config=config_a, loss_rate=loss_rate, delay_ms=delay_ms, error_rate=error_rate)
-        b = cls(config=config_b, loss_rate=loss_rate, delay_ms=delay_ms, error_rate=error_rate)
+        a = cls(
+            config=config_a,
+            loss_rate=loss_rate,
+            delay_ms=delay_ms,
+            error_rate=error_rate,
+        )
+        b = cls(
+            config=config_b,
+            loss_rate=loss_rate,
+            delay_ms=delay_ms,
+            error_rate=error_rate,
+        )
         a._peer = b
         b._peer = a
         return a, b
@@ -186,13 +209,19 @@ class LoopbackRadio(CC1101RadioBase):
 
     async def initialize(self) -> None:
         """No-op for simulator."""
-        logger.info("LoopbackRadio initialised (loss=%.1f%%, delay=%dms, error=%.1f%%)",
-                     self.loss_rate * 100, self.delay_ms, self.error_rate * 100)
+        logger.info(
+            "LoopbackRadio initialised (loss=%.1f%%, delay=%dms, error=%.1f%%)",
+            self.loss_rate * 100,
+            self.delay_ms,
+            self.error_rate * 100,
+        )
 
     async def send(self, data: bytes) -> None:
         """Transmit data to the peer's RX queue."""
         if self._peer is None:
-            raise RadioError("No peer connected — use LoopbackRadio.pair() or set _peer")
+            raise RadioError(
+                "No peer connected — use LoopbackRadio.pair() or set _peer"
+            )
         with self._lock:
             self._stats["tx"] += 1
 
@@ -262,6 +291,7 @@ class LoopbackRadio(CC1101RadioBase):
 #  Radio Manager (Stack Orchestrator)
 # =====================================================================
 
+
 class RadioManager:
     """Top-level orchestrator that wires radio → link → transport → app.
 
@@ -283,6 +313,7 @@ class RadioManager:
             self.link_codec = link_codec
         else:
             from ptac.link.codec import Interleaver, ReedSolomonCodec
+
             self.link_codec = None  # set up on first use
             self._rs = ReedSolomonCodec()
             self._il = Interleaver()
@@ -300,6 +331,7 @@ class RadioManager:
     async def send_frame(self, frame_type: FrameType, seq: int, payload: bytes) -> None:
         """Build a link frame, protect it, and transmit via the radio."""
         from ptac.link.codec import LinkFrame
+
         frame = LinkFrame(frame_type=frame_type, seq=seq, payload=payload)
         wire_data = frame.encode_for_tx(payload)
         await self.radio.send(wire_data)
@@ -307,13 +339,17 @@ class RadioManager:
     async def recv_frame(self, timeout_ms: int = 5000) -> Tuple[FrameType, int, bytes]:
         """Receive and decode a link frame from the radio."""
         from ptac.link.codec import LinkFrame
+
         raw = await self.radio.receive(timeout_ms)
         frame, clean_payload = LinkFrame.decode_from_rx(raw)
         return frame.frame_type, frame.seq, clean_payload
 
-    async def transfer_file(self, filepath: str, peer_address: str = "") -> TransferMetrics:
+    async def transfer_file(
+        self, filepath: str, peer_address: str = ""
+    ) -> TransferMetrics:
         """Send a file using the full PTAC stack."""
         from ptac.app.file_transfer import FileTransfer
+
         ft = FileTransfer(
             transport_send=self.send_frame,
             transport_recv=self.recv_frame,
@@ -323,6 +359,7 @@ class RadioManager:
     async def listen_for_file(self, output_dir: str = ".") -> str:
         """Listen for an incoming file and save it."""
         from ptac.app.file_transfer import FileTransfer, FileMetadata
+
         ft = FileTransfer(
             transport_send=self.send_frame,
             transport_recv=self.recv_frame,
@@ -351,9 +388,11 @@ if __name__ == "__main__":
     # --- CC1101Config validation ---
     cfg = CC1101Config()
     cfg.validate()
-    print(f"\n[Config]  Default config: freq={cfg.frequency/1e6:.3f} MHz, "
-          f"mod={cfg.modulation}, rate={cfg.data_rate} bps, "
-          f"tx_power={cfg.tx_power} dBm")
+    print(
+        f"\n[Config]  Default config: freq={cfg.frequency / 1e6:.3f} MHz, "
+        f"mod={cfg.modulation}, rate={cfg.data_rate} bps, "
+        f"tx_power={cfg.tx_power} dBm"
+    )
 
     bad_cfg = CC1101Config(frequency=100)  # way out of range
     try:
@@ -367,7 +406,7 @@ if __name__ == "__main__":
 
     async def loopback_test():
         radio_a, radio_b = LoopbackRadio.pair(
-            loss_rate=0.0,    # no loss for basic test
+            loss_rate=0.0,  # no loss for basic test
             delay_ms=5,
             error_rate=0.0,
         )
@@ -410,7 +449,9 @@ if __name__ == "__main__":
     print("\n[Loopback] Testing with 10% loss and 3% bit error rate…")
 
     async def lossy_test():
-        radio_a, radio_b = LoopbackRadio.pair(loss_rate=0.10, delay_ms=2, error_rate=0.03)
+        radio_a, radio_b = LoopbackRadio.pair(
+            loss_rate=0.10, delay_ms=2, error_rate=0.03
+        )
         await radio_a.initialize()
 
         sent_count = 0
@@ -422,7 +463,9 @@ if __name__ == "__main__":
             sent_count += 1
             # Try to receive (may timeout due to loss)
             try:
-                data = await asyncio.wait_for(radio_b.receive(timeout_ms=500), timeout=1.0)
+                data = await asyncio.wait_for(
+                    radio_b.receive(timeout_ms=500), timeout=1.0
+                )
                 # Check if bit errors corrupted it (content may differ)
                 recv_count += 1
             except (RadioTimeoutError, asyncio.TimeoutError):
@@ -431,7 +474,9 @@ if __name__ == "__main__":
         stats = radio_a.get_stats()
         print(f"[Lossy]   Sent: {sent_count}, Received: {recv_count}")
         print(f"[Lossy]   A stats: {stats}")
-        print(f"[Lossy]   Expected ~90% delivery ({sent_count - stats.get('dropped', 0)} of {sent_count})")
+        print(
+            f"[Lossy]   Expected ~90% delivery ({sent_count - stats.get('dropped', 0)} of {sent_count})"
+        )
         print("[Lossy]   ✓ Loss/error injection working")
 
         radio_a.close()

@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 #  ARQ Frame
 # =====================================================================
 
+
 @dataclass
 class ARQFrame:
     """Lightweight ARQ frame with sequence number and optional session ID.
@@ -83,6 +84,7 @@ class ARQFrame:
 #  Selective-Repeat ARQ
 # =====================================================================
 
+
 class SelectiveRepeatARQ:
     """Selective-Repeat ARQ protocol with sliding window.
 
@@ -118,17 +120,19 @@ class SelectiveRepeatARQ:
         self.ack_timeout = ack_timeout
 
         # Sender state
-        self._send_base = 0       # Oldest unacknowledged seq
-        self._next_seq = 0        # Next seq to send
-        self._outstanding: dict[int, tuple[ARQFrame, int, float]] = {}  # seq → (frame, retries, sent_at)
+        self._send_base = 0  # Oldest unacknowledged seq
+        self._next_seq = 0  # Next seq to send
+        self._outstanding: dict[
+            int, tuple[ARQFrame, int, float]
+        ] = {}  # seq → (frame, retries, sent_at)
         self._acked: set[int] = set()
         self._send_done = asyncio.Event()
 
         # Receiver state
-        self._recv_expected = 0    # Next expected in-order seq
+        self._recv_expected = 0  # Next expected in-order seq
         self._recv_buffer: dict[int, ARQFrame] = {}  # out-of-order buffer
         self._recv_done = asyncio.Event()
-        self._total_frames = -1   # Set when FILE_END received
+        self._total_frames = -1  # Set when FILE_END received
 
         # Metrics
         self.frames_sent: int = 0
@@ -246,6 +250,9 @@ class SelectiveRepeatARQ:
             while self._send_base in self._acked:
                 self._send_base += 1
 
+            # Prune _acked to avoid unbounded growth: keep only entries >= send_base
+            self._acked = {s for s in self._acked if s >= self._send_base}
+
     async def _retransmit_expired(self) -> None:
         """Retransmit frames whose timers have expired."""
         now = time.monotonic()
@@ -350,6 +357,7 @@ class SelectiveRepeatARQ:
 #  Flow Controller
 # =====================================================================
 
+
 class FlowController:
     """Fragments data into payload-sized chunks and manages adaptive timeouts.
 
@@ -372,7 +380,7 @@ class FlowController:
         # EWMA (Exponentially Weighted Moving Average) for RTT estimation
         self._rtt_estimate = ARQ_ACK_TIMEOUT_MS / 1000.0  # initial guess
         self._rtt_alpha = 0.125  # smoothing factor
-        self._rtt_dev = 0.0     # deviation estimate
+        self._rtt_dev = 0.0  # deviation estimate
 
     def fragment(self, data: bytes, max_payload: int = PAYLOAD_MAX_SIZE) -> list[bytes]:
         """Split *data* into chunks of at most *max_payload* bytes each.
@@ -428,7 +436,9 @@ if __name__ == "__main__":
     print("=" * 60)
 
     # --- ARQFrame serialisation ---
-    frame = ARQFrame(frame_type=FrameType.DATA, seq=42, payload=b"HELLO", session_id="sess1")
+    frame = ARQFrame(
+        frame_type=FrameType.DATA, seq=42, payload=b"HELLO", session_id="sess1"
+    )
     raw = frame.to_bytes()
     parsed = ARQFrame.from_bytes(raw)
     assert parsed.frame_type == FrameType.DATA
@@ -497,7 +507,9 @@ if __name__ == "__main__":
 
     async def run_test():
         # Sender sends, receiver ACKs
-        send_task = asyncio.create_task(sender.send(payloads, session_id="test-session"))
+        send_task = asyncio.create_task(
+            sender.send(payloads, session_id="test-session")
+        )
 
         # Receiver collects frames and ACKs them
         received = await receiver.receive(timeout_per_frame=5.0)

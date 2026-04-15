@@ -2,7 +2,7 @@
 PTAC — End-to-End Integration Test
 ====================================
 
-Tests the full protocol stack from radio → link → transport → app
+Tests the full protocol stack from radio -> link -> transport -> app
 using the LoopbackRadio simulator (no hardware needed).
 
 Run with:  python -m tests.test_e2e
@@ -18,10 +18,25 @@ import time
 
 # ── PTAC imports ──────────────────────────────────────────────────
 from ptac.radio.cc1101 import CC1101Config, LoopbackRadio, RadioManager
-from ptac.link.codec import CRC16CheckError, Interleaver, LinkFrame, ReedSolomonCodec, crc16, crc16_append, crc16_check
+from ptac.link.codec import (
+    CRCCheckError,
+    Interleaver,
+    LinkFrame,
+    ReedSolomonCodec,
+    crc16,
+    crc16_append,
+    crc16_check,
+)
 from ptac.transport.arq import ARQFrame, FlowController, SelectiveRepeatARQ
 from ptac.sessions.manager import SessionManager, generate_session_id
-from ptac.app.file_transfer import FileMetadata, FileTransfer, compress, decompress, compute_hash, verify_hash
+from ptac.app.file_transfer import (
+    FileMetadata,
+    FileTransfer,
+    compress,
+    decompress,
+    compute_hash,
+    verify_hash,
+)
 from ptac.config import (
     FrameType,
     RS_NDATA,
@@ -39,6 +54,7 @@ logger = logging.getLogger("ptac.e2e")
 #  Layer Tests
 # =====================================================================
 
+
 def test_crc16():
     """CRC-16 round-trip."""
     data = b"PTAC-INTEGRITY-TEST"
@@ -49,7 +65,7 @@ def test_crc16():
     corrupted = bytearray(wrapped)
     corrupted[5] ^= 0xFF
     assert not crc16_check(bytes(corrupted)), "CRC should fail on corrupted data"
-    print("  ✓ CRC-16 pass/fail detection")
+    print("  [OK] CRC-16 pass/fail detection")
 
 
 def test_reed_solomon():
@@ -74,21 +90,21 @@ def test_reed_solomon():
         assert False, "Should have raised FECDecodeError"
     except Exception:
         pass  # expected
-    print("  ✓ Reed-Solomon correctable/uncorrectable errors")
+    print("  [OK] Reed-Solomon correctable/uncorrectable errors")
 
 
 def test_interleaver():
-    """Interleave → deinterleave round-trip."""
+    """Interleave -> deinterleave round-trip."""
     il = Interleaver(depth=INTERLEAVE_DEPTH)
     data = b"INTERLEAVE-TEST" * 16  # 256 bytes
     interleaved = il.interleave(data)
     deinterleaved = il.deinterleave(interleaved)
     assert deinterleaved == data, "Interleave round-trip failed"
-    print("  ✓ Block interleaving round-trip")
+    print("  [OK] Block interleaving round-trip")
 
 
 def test_link_frame():
-    """LinkFrame serialisation → deserialisation."""
+    """LinkFrame serialisation -> deserialisation."""
     frame = LinkFrame(frame_type=FrameType.DATA, seq=7, payload=b"PAYLOAD-DATA")
     raw = frame.encode_for_tx(b"PAYLOAD-DATA")
 
@@ -96,11 +112,11 @@ def test_link_frame():
     parsed_frame, clean_payload = LinkFrame.decode_from_rx(raw)
     assert clean_payload == b"PAYLOAD-DATA", f"Payload mismatch: {clean_payload!r}"
     assert parsed_frame.frame_type == FrameType.DATA
-    print("  ✓ LinkFrame TX/RX pipeline")
+    print("  [OK] LinkFrame TX/RX pipeline")
 
 
 def test_session_manager():
-    """Session create → log → metrics → close."""
+    """Session create -> log -> metrics -> close."""
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
         db_path = tmp.name
     try:
@@ -113,7 +129,7 @@ def test_session_manager():
         info = sm.get_session(sid)
         assert info.status == "complete"
         sm.close()
-        print("  ✓ Session create/update/log/close")
+        print("  [OK] Session create/update/log/close")
     finally:
         os.unlink(db_path)
 
@@ -127,15 +143,16 @@ def test_flow_controller():
     # EWMA timeout update
     t = fc.calculate_window_timeout(rtt_sample=0.2)
     assert t > 0, "Timeout should be positive"
-    print(f"  ✓ FlowController: 500 bytes → {len(chunks)} chunks, timeout={t:.3f}s")
+    print(f"  [OK] FlowController: 500 bytes -> {len(chunks)} chunks, timeout={t:.3f}s")
 
 
 # =====================================================================
 #  Full-Stack Integration Test
 # =====================================================================
 
+
 async def test_full_stack_transfer():
-    """End-to-end: write a file → transfer via LoopbackRadio → verify."""
+    """End-to-end: write a file -> transfer via LoopbackRadio -> verify."""
     print("\n" + "=" * 60)
     print("Full-Stack Integration Test")
     print("=" * 60)
@@ -162,9 +179,9 @@ async def test_full_stack_transfer():
 
         # 3. Build file metadata
         meta = FileMetadata.from_file(src_path)
-        print(f"  Metadata: {meta.name}, {meta.size} bytes, hash={meta.sha256[:16]}…")
+        print(f"  Metadata: {meta.name}, {meta.size} bytes, hash={meta.sha256[:16]}...")
 
-        # 4. Transfer meta → send frames
+        # 4. Transfer meta -> send frames
         from ptac.link.codec import LinkFrame, ReedSolomonCodec, Interleaver
 
         rs = ReedSolomonCodec()
@@ -173,7 +190,7 @@ async def test_full_stack_transfer():
 
         # Compress source data
         compressed = compress(test_content)
-        print(f"  Compressed: {len(test_content)} → {len(compressed)} bytes")
+        print(f"  Compressed: {len(test_content)} -> {len(compressed)} bytes")
 
         # Fragment
         chunks = fc.fragment(compressed, max_payload=180)
@@ -188,7 +205,9 @@ async def test_full_stack_transfer():
             # Interleave
             interleaved = il.interleave(rs_encoded)
             # Build frame
-            frame = LinkFrame(frame_type=FrameType.FILE_DATA, seq=seq, payload=interleaved)
+            frame = LinkFrame(
+                frame_type=FrameType.FILE_DATA, seq=seq, payload=interleaved
+            )
             wire = frame.to_bytes()
             # Send via radio
             await radio_tx.send(wire)
@@ -198,7 +217,9 @@ async def test_full_stack_transfer():
         received_chunks = {}
         for _ in range(sent_count):
             try:
-                raw = await asyncio.wait_for(radio_rx.receive(timeout_ms=5000), timeout=6.0)
+                raw = await asyncio.wait_for(
+                    radio_rx.receive(timeout_ms=5000), timeout=6.0
+                )
                 # Parse frame
                 parsed = LinkFrame.from_bytes(raw)
                 # Deinterleave
@@ -220,7 +241,9 @@ async def test_full_stack_transfer():
 
         # 5. Verify
         pdr = len(received_chunks) / max(sent_count, 1)
-        print(f"\n  Sent: {sent_count} frames | Received: {len(received_chunks)} | PDR: {pdr:.1%}")
+        print(
+            f"\n  Sent: {sent_count} frames | Received: {len(received_chunks)} | PDR: {pdr:.1%}"
+        )
 
         hash_match = compute_hash(reassembled) == meta.sha256
         content_match = reassembled == test_content
@@ -245,7 +268,7 @@ async def test_full_stack_transfer():
         assert content_match or pdr > 0.8, "Transfer failed — too many packets lost"
 
         print("\n" + "=" * 60)
-        print("Full-stack integration test PASSED! ✓")
+        print("Full-stack integration test PASSED! [OK]")
         print("=" * 60)
 
     finally:
@@ -277,4 +300,4 @@ if __name__ == "__main__":
     # ── Full-stack test ──
     asyncio.run(test_full_stack_transfer())
 
-    print("\n🎉 All tests passed!\n")
+    print("\nAll tests passed!\n")

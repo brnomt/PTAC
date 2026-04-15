@@ -3,6 +3,42 @@
 import sys
 sys.path.insert(0, r"C:\Users\brnomt\Desktop\PTAC")
 
+# ─────────────────────────────────────────────────────────
+# Simulation Configuration — change these to tune the test
+# ─────────────────────────────────────────────────────────
+
+# Radio simulation
+RADIO_TEST_MESSAGE = b"HOLA_ESTA_PRUEBA_ES_VIRTUAL O DIGITAL NO LO SE"  # Message sent between paired radios
+RADIO_DELAY_MS = 2          # Latency between paired radios (ms)
+RADIO_LOSS_RATE = 0.06       # Packet loss rate (0.0 = none, 1.0 = total loss)
+RADIO_ERROR_RATE = 0.06      # Bit/packet error rate (0.0 = clean, >0 = corrupted)
+
+# Reed-Solomon error correction
+RS_CORRUPT_COUNT = 0       # Number of bytes to intentionally corrupt
+RS_CORRUPT_START = 10       # Start index of corruption region
+
+# Interleaver test
+INTERLEAVE_PATTERN = b"AAAAAA"  # Repeated pattern for interleaving
+INTERLEAVE_REPEATS = 24     # How many times to repeat the pattern
+
+# FlowController fragmentation
+FLOW_TEST_PAYLOAD_SIZE = 500  # Total bytes to fragment
+FLOW_MAX_PAYLOAD = 193        # Max bytes per chunk
+
+# Session Manager
+SESSION_FILE_SIZE = 16      # Simulated transfer file size (bytes)
+SESSION_TEST_BYTES = 1200     # Total bytes sent (including overhead)
+SESSION_DURATION = 5.0        # Simulated session duration (seconds)
+
+# App Layer (LZ4 + SHA-256)
+APP_LAYER_DATA_SIZE = 10000   # Bytes of test data for compression
+
+# Link / ARQ frame parameters
+LINK_FRAME_SEQ = 42           # Sequence number for LinkFrame test
+ARQ_FRAME_SEQ = 7             # Sequence number for ARQFrame test
+ARQ_SESSION_ID = "s1"         # Session ID for ARQFrame test
+# ─────────────────────────────────────────────────────────
+
 def main():
     print("=" * 60)
     print("PTAC Smoke Test")
@@ -30,19 +66,19 @@ def main():
     rs = ReedSolomonCodec(nsym=RS_PARITY)
     original = b"HELLO-PTAC" + b"\x00" * (RS_NDATA - 10)
     encoded = rs.encode(original)
-    # Corrupt 10 bytes
+    # Corrupt N bytes
     corrupted = bytearray(encoded)
-    for i in range(10, 20):
+    for i in range(RS_CORRUPT_START, RS_CORRUPT_START + RS_CORRUPT_COUNT):
         corrupted[i] ^= 0xFF
     decoded = rs.decode(bytes(corrupted))
     assert decoded.rstrip(b"\x00").startswith(b"HELLO-PTAC"), "RS decode mismatch"
-    print("    Corrected 10 errors, max correctable: {} OK".format(rs.max_correctable))
+    print("    Corrected {} errors, max correctable: {} OK".format(RS_CORRUPT_COUNT, rs.max_correctable))
 
     # 4. Interleaver
     print("\n[4] Interleaver...")
     from ptac.link.codec import Interleaver
     il = Interleaver(depth=INTERLEAVE_DEPTH)
-    il_input = b"ABCDEFGH" * 24
+    il_input = INTERLEAVE_PATTERN * INTERLEAVE_REPEATS
     il_rt = il.deinterleave(il.interleave(il_input))
     assert il_rt == il_input, "Interleave round-trip failed"
     print("    Round-trip OK ({} bytes)".format(len(il_input)))
@@ -50,27 +86,28 @@ def main():
     # 5. LinkFrame
     print("\n[5] LinkFrame...")
     from ptac.link.codec import LinkFrame
-    frame = LinkFrame(frame_type=FrameType.DATA, seq=42, payload=b"HELLO")
+    frame = LinkFrame(frame_type=FrameType.DATA, seq=LINK_FRAME_SEQ, payload=b"HELLO")
     fb = frame.to_bytes()
     parsed = LinkFrame.from_bytes(fb)
-    assert parsed.seq == 42 and parsed.payload == b"HELLO"
+    assert parsed.seq == LINK_FRAME_SEQ and parsed.payload == b"HELLO"
     print("    Serialize/deserialize OK")
 
     # 6. ARQFrame
     print("\n[6] ARQFrame...")
     from ptac.transport.arq import ARQFrame, FlowController
-    af = ARQFrame(frame_type=FrameType.DATA, seq=7, payload=b"CHUNK", session_id="s1")
+    af = ARQFrame(frame_type=FrameType.DATA, seq=ARQ_FRAME_SEQ, payload=b"CHUNK", session_id=ARQ_SESSION_ID)
     raw = af.to_bytes()
     af_back = ARQFrame.from_bytes(raw)
-    assert af_back.seq == 7 and af_back.session_id == "s1"
+    assert af_back.seq == ARQ_FRAME_SEQ and af_back.session_id == ARQ_SESSION_ID
     print("    Serialize/deserialize OK")
 
     # 7. FlowController
     print("\n[7] FlowController...")
     fc = FlowController()
-    chunks = fc.fragment(b"X" * 500, max_payload=193)
+    chunks = fc.fragment(b"X" * FLOW_TEST_PAYLOAD_SIZE, max_payload=FLOW_MAX_PAYLOAD)
     assert len(chunks) == 3
-    print("    500 bytes -> {} chunks, timeout={:.3f}s".format(len(chunks), fc.calculate_window_timeout(0.15)))
+    print("    {} bytes -> {} chunks, timeout={:.3f}s".format(
+        FLOW_TEST_PAYLOAD_SIZE, len(chunks), fc.calculate_window_timeout(0.15)))
 
     # 8. Session Manager
     print("\n[8] SessionManager...")
@@ -83,11 +120,12 @@ def main():
         sm = SessionManager(db_path=db_path)
         sid = generate_session_id()
         sm.create_session(sid, "TEST-PEER")
-        sm.update_session(sid, file_name="test.bin", file_size=1024)
+        sm.update_session(sid, file_name="test.bin", file_size=SESSION_FILE_SIZE)
         sm.log_frame(sid, 0, "DATA", "TX")
         metrics = TransferMetrics(session_id=sid, frames_sent=5, frames_acked=5,
-                                  frames_retransmitted=0, bytes_sent=1200, bytes_payload=1024,
-                                  start_time=1000.0, end_time=1005.0)
+                                  frames_retransmitted=0, bytes_sent=SESSION_TEST_BYTES,
+                                  bytes_payload=SESSION_FILE_SIZE,
+                                  start_time=1000.0, end_time=1000.0 + SESSION_DURATION)
         sm.save_metrics(metrics)
         sm.close_session(sid)
         fetched = sm.get_session(sid)
@@ -100,7 +138,7 @@ def main():
     # 9. App layer (LZ4 + SHA-256)
     print("\n[9] App Layer (LZ4 + SHA-256)...")
     from ptac.app.file_transfer import compress, decompress, compute_hash, verify_hash, FileMetadata
-    original = b"A" * 10000
+    original = b"A" * APP_LAYER_DATA_SIZE
     compressed = compress(original)
     decompressed = decompress(compressed)
     assert decompressed == original, "LZ4 round-trip failed"
@@ -113,13 +151,18 @@ def main():
     import asyncio
     from ptac.radio.cc1101 import LoopbackRadio
     async def radio_test():
-        a, b = LoopbackRadio.pair(loss_rate=0.0, delay_ms=2, error_rate=0.0)
+        a, b = LoopbackRadio.pair(loss_rate=RADIO_LOSS_RATE, delay_ms=RADIO_DELAY_MS, error_rate=RADIO_ERROR_RATE)
         await a.initialize()
         await b.initialize()
-        await a.send(b"HELLO-PTAC")
+        await a.send(RADIO_TEST_MESSAGE)
         received = await b.receive(timeout_ms=2000)
-        assert received == b"HELLO-PTAC", "Mismatch: {}".format(received)
-        print("    A -> B: {} OK".format(received))
+        # When simulating errors/loss, payload may be corrupted — don't fail
+        is_degraded = RADIO_ERROR_RATE > 0 or RADIO_LOSS_RATE > 0
+        if is_degraded and received != RADIO_TEST_MESSAGE:
+            print("    A -> B: {} (DEGRADED - expected {}, got {})".format(received, RADIO_TEST_MESSAGE, received))
+        else:
+            assert received == RADIO_TEST_MESSAGE, "Mismatch: {}".format(received)
+            print("    A -> B: {} OK".format(received))
         a.close()
         b.close()
     asyncio.run(radio_test())

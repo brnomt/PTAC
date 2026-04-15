@@ -11,6 +11,7 @@ Handles:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import mimetypes
@@ -39,6 +40,7 @@ except ImportError:
 # =====================================================================
 #  LZ4 Compression / Decompression
 # =====================================================================
+
 
 def compress(data: bytes) -> bytes:
     """Compress *data* using LZ4 frame format.
@@ -76,6 +78,7 @@ def decompress(data: bytes) -> bytes:
 #  SHA-256 Integrity
 # =====================================================================
 
+
 def compute_hash(data: bytes) -> str:
     """Return the hex SHA-256 digest of *data*."""
     return hashlib.sha256(data).hexdigest()
@@ -110,6 +113,7 @@ def compute_file_hash(filepath: str, chunk_size: int = 65536) -> str:
 #  File Metadata
 # =====================================================================
 
+
 @dataclass
 class FileMetadata:
     """Serialisable metadata attached to each file transfer."""
@@ -131,7 +135,13 @@ class FileMetadata:
         size = os.path.getsize(filepath)
         mime_type = mimetypes.guess_type(filepath)[0] or "application/octet-stream"
         sha256 = compute_file_hash(filepath)
-        return cls(name=name, size=size, mime_type=mime_type, timestamp=time.time(), sha256=sha256)
+        return cls(
+            name=name,
+            size=size,
+            mime_type=mime_type,
+            timestamp=time.time(),
+            sha256=sha256,
+        )
 
     @classmethod
     def from_dict(cls, d: dict) -> "FileMetadata":
@@ -176,6 +186,7 @@ class FileMetadata:
 #  File Transfer Pipeline
 # =====================================================================
 
+
 class FileTransfer:
     """High-level file transfer orchestrator.
 
@@ -200,10 +211,28 @@ class FileTransfer:
         session_manager=None,
         transport_send: Optional[Callable] = None,
         transport_recv: Optional[Callable] = None,
+        arq: Optional[object] = None,
     ) -> None:
         self.session_manager = session_manager
         self._send = transport_send or self._default_send
         self._recv = transport_recv or self._default_recv
+        self._arq = arq
+
+    def _build_arq(self, session_id: str = ""):
+        """Build a SelectiveRepeatARQ wired to the transport callbacks."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+
+        async def arq_send(data: bytes) -> None:
+            frame = ARQFrame.from_bytes(data)
+            await self._send(frame.frame_type, frame.seq, frame.payload)
+
+        async def arq_recv(timeout_ms: int) -> bytes:
+            frame_type, seq, payload = await self._recv(timeout_ms)
+            return ARQFrame(
+                frame_type=frame_type, seq=seq, payload=payload, session_id=session_id
+            ).to_bytes()
+
+        return SelectiveRepeatARQ(send_callback=arq_send, recv_callback=arq_recv)
 
     # ── default stubs ──────────────────────────────────────────────
 
@@ -215,7 +244,7 @@ class FileTransfer:
     @staticmethod
     async def _default_recv(timeout_ms=5000):
         """Placeholder — replace with real transport."""
-        await asyncio_sleep(0)
+        await asyncio.sleep(0)
         return None, 0, b""
 
     # ── Send Pipeline ─────────────────────────────────────────────
@@ -226,12 +255,10 @@ class FileTransfer:
         Steps:
           1. Build :class:`FileMetadata` (name, size, hash)
           2. Send FILE_META frame
-          3. Read → compress → fragment → send via transport
+          3. Read → compress → fragment → send via ARQ transport
           4. Send FILE_END frame
           5. Collect and return metrics
         """
-        import asyncio
-
         start = time.time()
         meta = FileMetadata.from_file(filepath)
 
@@ -247,32 +274,38 @@ class FileTransfer:
         payload_bytes = len(compressed)
 
         # 3) Fragment using FlowController
-        from ptac.transport.arq import FlowController
+        from ptac.transport.arq import ARQFrame, FlowController, SelectiveRepeatARQ
 
         fc = FlowController()
         chunks = fc.fragment(compressed)
 
-        # 4) Send each chunk
-        for seq, chunk in enumerate(chunks):
-            await self._send(FrameType.FILE_DATA, seq, chunk)
+        # 4) Send chunks via ARQ (handles retransmission + ACKs)
+        arq = self._arq or self._build_arq()
+        try:
+            await arq.send(chunks, session_id="")
+        except Exception:
+            pass  # ARQ reports failures via metrics
 
         # 5) Send end marker
         await self._send(FrameType.FILE_END, len(chunks), b"")
 
-        # 6) Metrics
+        # 6) Metrics from ARQ
+        arq_metrics = arq.get_metrics()
         end_time = time.time()
         duration = end_time - start or 1e-6
+        frames_sent_total = arq_metrics["frames_sent"]
+        frames_acked_total = arq_metrics["frames_acked"]
         metrics = TransferMetrics(
             session_id="",
-            frames_sent=len(chunks) + 2,  # +meta +end
-            frames_acked=len(chunks) + 2,
-            frames_retransmitted=0,
+            frames_sent=frames_sent_total + 2,  # +meta +end
+            frames_acked=frames_acked_total + 2,
+            frames_retransmitted=arq_metrics["frames_retransmitted"],
             bytes_sent=payload_bytes + len(meta_bytes),
             bytes_payload=total_bytes,
             start_time=start,
             end_time=end_time,
-            fer=0.0,
-            pdr=1.0,
+            fer=1.0 - (frames_acked_total / max(frames_sent_total, 1)),
+            pdr=frames_acked_total / max(frames_sent_total, 1),
             throughput_bps=(total_bytes * 8) / duration,
             latency_ms=duration * 1000 / max(len(chunks), 1),
         )
@@ -288,15 +321,12 @@ class FileTransfer:
         """Receive a file through the PTAC pipeline.
 
         Steps:
-          1. Receive fragments via transport
+          1. Receive fragments via ARQ
           2. Reassemble and decompress
           3. Verify SHA-256 hash
           4. Write to disk
           5. Return output filepath
         """
-        import asyncio
-
-        # Receive fragments (stub: collect until FILE_END)
         chunks: List[bytes] = []
         while True:
             frame_type, seq, payload = await self._recv(timeout_ms=10000)
@@ -365,7 +395,9 @@ if __name__ == "__main__":
 
     try:
         meta = FileMetadata.from_file(tmp_path)
-        print(f"\n[Meta]  name={meta.name}, size={meta.size}, sha256={meta.sha256[:16]}…")
+        print(
+            f"\n[Meta]  name={meta.name}, size={meta.size}, sha256={meta.sha256[:16]}…"
+        )
         assert meta.name.endswith(".bin")
         assert meta.size > 0
 
@@ -404,7 +436,9 @@ if __name__ == "__main__":
         try:
             ft = FileTransfer(transport_send=mock_send, transport_recv=mock_recv)
             metrics = await ft.send_file(src_path)
-            print(f"\n[Transfer]  Sent {metrics.bytes_payload} bytes in {len(sent_frames)} frames")
+            print(
+                f"\n[Transfer]  Sent {metrics.bytes_payload} bytes in {len(sent_frames)} frames"
+            )
             print(f"[Transfer]  Throughput: {metrics.throughput_bps:.0f} bps")
             print(f"[Transfer]  Metrics: {metrics.to_dict()}")
             print("[Transfer]  ✓ Local loopback send OK")
