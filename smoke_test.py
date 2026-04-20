@@ -8,13 +8,13 @@ sys.path.insert(0, r"C:\Users\brnomt\Desktop\PTAC")
 # ─────────────────────────────────────────────────────────
 
 # Radio simulation
-RADIO_TEST_MESSAGE = b"HOLA_ESTA_PRUEBA_ES_VIRTUAL O DIGITAL NO LO SE"  # Message sent between paired radios
+RADIO_TEST_MESSAGE = b"termometro"  # Message sent between paired radios
 RADIO_DELAY_MS = 2          # Latency between paired radios (ms)
-RADIO_LOSS_RATE = 0.06       # Packet loss rate (0.0 = none, 1.0 = total loss)
-RADIO_ERROR_RATE = 0.06      # Bit/packet error rate (0.0 = clean, >0 = corrupted)
+RADIO_LOSS_RATE = 0.0       # Packet loss rate (0.0 = none, 1.0 = total loss)
+RADIO_ERROR_RATE = 0.0      # Bit/packet error rate (0.0 = clean, >0 = corrupted)
 
 # Reed-Solomon error correction
-RS_CORRUPT_COUNT = 0       # Number of bytes to intentionally corrupt
+RS_CORRUPT_COUNT = 50       # Number of bytes to intentionally corrupt
 RS_CORRUPT_START = 10       # Start index of corruption region
 
 # Interleaver test
