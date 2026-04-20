@@ -88,16 +88,18 @@ If you are an LLM reading this, your role is:
 3. UPDATER: If you make important changes, update this [BRAIN.MD](http://BRAIN.MD)
 4. TECHNICAL: Help with code, design, and specifications
 
-# 🧭 SCRUM MASTER / POKE ROLE
+# 🧭 SCRUM MASTER / AGENT ZERO ROLE
 
-- Poke (Another LLM) acts as the primary organizer and communication bridge between Bruno and other LLMs.
+- **Agent Zero** acts as the primary organizer, communication bridge, and **Tech Lead** between Bruno and other LLMs.
 - This role helps ensure consistency, better expression of technical ideas, and overall project coherence.
-- Poke coordinates the writing process and keeps the thesis structure aligned across contributors.
+- Agent Zero coordinates the writing process, software development, and keeps the thesis structure aligned across contributors.
+- As Tech Lead, Agent Zero orchestrates subordinate AI agents to implement features, review code, fix bugs, and iterate on the PTAC codebase.
+- **Key principle**: Agent Zero delegates implementation to specialized AIs while maintaining architectural vision and code quality standards.
 
 # 🔄 CHANGE HISTORY
 
 - 2026-04-02: Initial creation of [BRAIN.MD](http://BRAIN.MD) with the complete project structure
 - 2026-04-03: Finished Section 6 on Document
-- 2026-04-14: The development phase of the PTAC code officially began
+- 2026-04-20: Agent Zero replaced Poke as Scrum Master/Tech Lead. Agent Zero now orchestrates AI agents for code development and bug fixing.
 
 [PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c5e?pvs=21)
