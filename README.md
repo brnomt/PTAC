@@ -19,15 +19,15 @@ PTAC is a multi-layer communication protocol designed for reliable file transfer
 ## Protocol Stack
 
 ```
-+-----------------------+
-|    Application        |  LZ4 compression, SHA-256 integrity, file metadata
-+-----------------------+
-|    Transport          |  Selective-Repeat ARQ, sliding window, flow control
-+-----------------------+
-|    Link               |  Reed-Solomon (255,193) FEC, block interleaving, CRC-16
-+-----------------------+
-|    Radio              |  CC1101 driver, async TX/RX, loopback simulator
-+-----------------------+
++---------------------------+
+|       Application         |  LZ4 compression, SHA-256 integrity, file metadata
++---------------------------+
+|       Transport           |  Selective-Repeat ARQ, sliding window, flow control
++---------------------------+
+|       Link                |  Reed-Solomon (255,193) FEC, block interleaving, CRC-16
++---------------------------+
+|       Radio               |  CC1101 driver, async TX/RX, loopback simulator
++---------------------------+
 ```
 
 ### Key Specifications
@@ -163,7 +163,7 @@ timeout = fc.calculate_window_timeout(rtt_sample=0.15)
 ### Application Layer — Compression & Integrity
 
 ```python
-from ptac.app.file_transfer import compress, decompress, compute_hash, verify_hash, FileMetadata
+from ptac.app.file_transfer import compress, decompress, compute_file_hash, verify_hash, FileMetadata
 
 # LZ4 compression
 compressed = compress(raw_data)
@@ -175,7 +175,7 @@ verify_hash(file_content, expected_hash)  # raises IntegrityError on mismatch
 
 # File metadata
 meta = FileMetadata.from_file("document.pdf")
-wire_bytes = meta.to_bytes()        # JSON for transmission
+wire_bytes = meta.to_bytes()          # JSON for transmission
 meta_back = FileMetadata.from_bytes(wire_bytes)
 ```
 
@@ -188,7 +188,7 @@ sm = SessionManager(db_path="ptac_sessions.db")
 sid = generate_session_id()
 sm.create_session(sid, peer_address="RADIO-PEER-01")
 sm.update_session(sid, file_name="report.pdf", file_size=2048, status="transferring")
-sm.close_session(sid, status="complete")
+sm.close_session(sid, status="completed")
 sm.close()
 ```
 
@@ -211,10 +211,33 @@ python -m ptac.radio.cc1101     # Radio: loopback pair, loss/error injection
 | Documentation & Design | 1-2 (Apr) | Theory, State of the Art, RS+interleaving specs |
 | Python Simulation | 3-5 (Apr) | Reed-Solomon, CRC-32, fragmentation, loopback |
 | Pi Pico Firmware | 6-8 (May) | CC1101 SPI driver, physical frames, RTL-SDR debugging |
-| End-to-End Integration | 9-11 (May-Jun) | Pi Zero ↔ Pi Pico, file transfers, link budget |
+| End-to-End Integration | 9-11 (May-Jun) | Pi Zero + Pi Pico, file transfers, link budget |
 | Validation & Testing | 12-14 (Jun) | FER, PDR, throughput, latency metrics |
 | Final Writing | 15-18 (Jun-Jul) | Proofreading, submission |
 
 ## License
 
-MIT — Bruno (@brnomt)
+MIT © Bruno (@brnomt)
+
+
+## Test
+
+This section documents the testing approach for PTAC.
+
+### Unit Tests
+
+Each module includes a `__main__` entrypoint:
+
+```bash
+python -m ptac.link.codec       # Link layer
+python -m ptac.transport.arq    # Transport layer
+python -m ptac.sessions.manager # Session manager
+python -m ptac.app.file_transfer # Application layer
+python -m ptac.radio.cc1101     # Radio layer
+```
+
+### Integration Tests
+
+```bash
+python -m tests.test_e2e       # End-to-end test with LoopbackRadio
+```
