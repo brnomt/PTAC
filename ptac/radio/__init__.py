@@ -1,5 +1,4 @@
-"""Radio layer — CC1101 transceiver interface."""
+# -*- coding: utf-8 -*-
+"""PTAC — Radio Layer (Pi Zero 2W side)."""
 
-from ptac.radio.cc1101 import CC1101Config, CC1101RadioBase, LoopbackRadio, RadioManager
-
-__all__ = ["CC1101Config", "CC1101RadioBase", "LoopbackRadio", "RadioManager"]
+from .cc1101 import CC1101RadioBase, PicoCC1101Radio, RadioManager
