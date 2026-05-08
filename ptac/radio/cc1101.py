@@ -1,0 +1,207 @@
+# -*- coding: utf-8 -*-
+"""
+PTAC — CC1101 Radio Driver (Pi Zero 2W side)
+
+Communicates with the Pi Pico firmware via UART serial.
+Implements CC1101RadioBase abstract interface for the protocol stack.
+"""
+
+import asyncio
+import serial_asyncio
+import logging
+from abc import ABC, abstractmethod
+
+from ptac.exceptions import (
+    RadioError,
+    RadioTimeoutError,
+    RadioPicoError,
+    RadioInitError,
+)
+from ptac.config import PICO_UART_PORT, PICO_UART_BAUDRATE, PICO_UART_TIMEOUT
+
+logger = logging.getLogger(__name__)
+
+
+class PicoSerialTransport:
+    """Async serial transport to the Pi Pico running PTAC firmware."""
+
+    def __init__(self, port=PICO_UART_PORT, baudrate=PICO_UART_BAUDRATE):
+        self._port = port
+        self._baudrate = baudrate
+        self._reader = None
+        self._writer = None
+        self._lock = asyncio.Lock()
+
+    async def connect(self):
+        """Open serial connection to Pico."""
+        try:
+            self._reader, self._writer = await serial_asyncio.open_serial_connection(
+                url=self._port, baudrate=self._baudrate
+            )
+            line = await asyncio.wait_for(self._reader.readline(), timeout=5.0)
+            line = line.decode().strip()
+            if "READY" not in line:
+                raise RadioInitError(f"Pico not ready: {line}")
+            logger.info("Pico connected: %s", line)
+        except asyncio.TimeoutError:
+            raise RadioInitError("Pico connection timeout")
+        except Exception as e:
+            raise RadioInitError(f"Pico connection failed: {e}")
+
+    async def send_command(self, cmd, timeout=PICO_UART_TIMEOUT):
+        """Send a command and read the response."""
+        async with self._lock:
+            self._writer.write((cmd + "\n").encode())
+            await self._writer.drain()
+            response = await asyncio.wait_for(self._reader.readline(), timeout=timeout)
+            return response.decode().strip()
+
+    async def close(self):
+        """Close serial connection."""
+        if self._writer:
+            self._writer.close()
+            await self._writer.wait_closed()
+
+
+class CC1101RadioBase(ABC):
+    """Abstract interface for CC1101 radio implementations."""
+
+    @abstractmethod
+    async def initialize(self):
+        ...
+
+    @abstractmethod
+    async def send(self, data):
+        ...
+
+    @abstractmethod
+    async def receive(self, timeout_ms=2000):
+        ...
+
+    @abstractmethod
+    async def close(self):
+        ...
+
+    @abstractmethod
+    async def get_rssi(self):
+        ...
+
+    @abstractmethod
+    async def get_stats(self):
+        ...
+
+
+class PicoCC1101Radio(CC1101RadioBase):
+    """CC1101 radio driver that communicates with Pi Pico firmware via UART."""
+
+    def __init__(self, port=PICO_UART_PORT, baudrate=PICO_UART_BAUDRATE):
+        self._transport = PicoSerialTransport(port=port, baudrate=baudrate)
+        self._initialized = False
+        self._tx_count = 0
+        self._rx_count = 0
+        self._tx_errors = 0
+        self._rx_errors = 0
+
+    async def initialize(self):
+        """Initialize Pico connection and CC1101 configuration."""
+        await self._transport.connect()
+        resp = await self._transport.send_command("INIT")
+        if resp.startswith("OK INIT"):
+            self._initialized = True
+            parts = resp.split()
+            info = {}
+            for p in parts[2:]:
+                k, v = p.split("=")
+                info[k] = v
+            logger.info("CC1101 initialized: %s", info)
+            return info
+        else:
+            raise RadioInitError(resp)
+
+    async def send(self, data):
+        """Transmit raw bytes via CC1101."""
+        if not self._initialized:
+            raise RadioError("Radio not initialized")
+        hex_data = data.hex()
+        resp = await self._transport.send_command(f"TX:{hex_data}", timeout=2.0)
+        if resp.startswith("OK TX"):
+            self._tx_count += 1
+            logger.debug("TX %d bytes OK", len(data))
+        else:
+            self._tx_errors += 1
+            raise RadioPicoError(resp)
+
+    async def receive(self, timeout_ms=2000):
+        """Receive raw bytes from CC1101."""
+        if not self._initialized:
+            raise RadioError("Radio not initialized")
+        resp = await self._transport.send_command(
+            f"RX:{timeout_ms}", timeout=(timeout_ms / 1000) + 1.0
+        )
+        if resp.startswith("OK RX"):
+            hex_data = resp.split(" ", 2)[2]
+            self._rx_count += 1
+            data = bytes.fromhex(hex_data)
+            logger.debug("RX %d bytes OK", len(data))
+            return data
+        elif "timeout" in resp.lower():
+            self._rx_errors += 1
+            raise RadioTimeoutError(resp)
+        else:
+            self._rx_errors += 1
+            raise RadioPicoError(resp)
+
+    async def get_rssi(self):
+        """Get current RSSI in dBm."""
+        resp = await self._transport.send_command("RSSI")
+        if resp.startswith("OK RSSI"):
+            parts = resp.split()
+            for p in parts[2:]:
+                k, v = p.split("=")
+                if k == "dbm":
+                    return float(v)
+        return -120.0
+
+    async def get_stats(self):
+        """Get radio statistics."""
+        resp = await self._transport.send_command("STATUS")
+        return {
+            "tx_count": self._tx_count,
+            "rx_count": self._rx_count,
+            "tx_errors": self._tx_errors,
+            "rx_errors": self._rx_errors,
+            "status": resp,
+        }
+
+    async def close(self):
+        """Close serial connection to Pico."""
+        await self._transport.send_command("SLEEP")
+        await self._transport.close()
+        self._initialized = False
+
+
+class RadioManager:
+    """Orchestrates the radio + link + transport layers for PTAC."""
+
+    def __init__(self, radio):
+        self.radio = radio
+        self._initialized = False
+
+    async def initialize(self):
+        """Initialize the full radio stack."""
+        info = await self.radio.initialize()
+        self._initialized = True
+        return info
+
+    async def send_raw(self, data):
+        """Send raw bytes over the radio."""
+        await self.radio.send(data)
+
+    async def recv_raw(self, timeout_ms=2000):
+        """Receive raw bytes from the radio."""
+        return await self.radio.receive(timeout_ms=timeout_ms)
+
+    async def close(self):
+        """Shut down the radio stack."""
+        await self.radio.close()
+        self._initialized = False
