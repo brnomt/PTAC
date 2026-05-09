@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-PTAC — Exception Hierarchy
-
-Per-layer exceptions for precise error handling.
+PTAC Custom Exceptions
+========================
+Centralised exception hierarchy for the protocol stack.
+Unified: simulation names + hardware-specific additions.
 """
 
 
@@ -10,14 +11,18 @@ class PTACError(Exception):
     """Base exception for all PTAC errors."""
 
 
-# ── Radio Layer ──────────────────────────────────────────────────────────────
+# ── Radio Layer ──────────────────────────────────────────────────────
 
 class RadioError(PTACError):
-    """Base exception for radio-layer errors."""
+    """Hardware / SPI communication error with CC1101."""
 
 
 class RadioTimeoutError(RadioError):
-    """No response received within timeout."""
+    """Timeout waiting for radio response."""
+
+
+class RadioConfigError(RadioError):
+    """Invalid CC1101 configuration."""
 
 
 class RadioHardwareError(RadioError):
@@ -32,50 +37,58 @@ class RadioInitError(RadioError):
     """Radio initialization failed."""
 
 
-# ── Link Layer ───────────────────────────────────────────────────────────────
+# ── Link Layer ───────────────────────────────────────────────────────
 
 class LinkError(PTACError):
-    """Base exception for link-layer errors."""
+    """Error in link-layer framing or encoding."""
 
 
-class CRCError(LinkError):
-    """CRC-16 check failed on received frame."""
+class CRCCheckError(LinkError):
+    """CRC-16 verification failed — corrupted frame."""
 
 
 class FECDecodeError(LinkError):
-    """Reed-Solomon could not correct all errors."""
+    """Reed-Solomon decoding failed — too many symbol errors."""
 
 
-class FrameDecodeError(LinkError):
-    """Malformed or unparseable frame."""
+class InterleaveError(LinkError):
+    """Interleaving / de-interleaving error."""
 
 
-# ── Transport Layer ──────────────────────────────────────────────────────────
+# ── Transport Layer ──────────────────────────────────────────────────
 
 class TransportError(PTACError):
-    """Base exception for transport-layer errors."""
+    """Error in transport-layer ARQ or flow control."""
 
 
 class ARQTimeoutError(TransportError):
-    """ARQ ACK timeout — max retries exceeded."""
+    """Timeout waiting for ACK in ARQ protocol."""
 
 
-class SessionError(TransportError):
-    """Invalid or expired session."""
+class ARQMaxRetriesError(TransportError):
+    """Maximum retransmission attempts exceeded."""
 
 
-# ── Application Layer ────────────────────────────────────────────────────────
+class WindowOverflowError(TransportError):
+    """Sliding window overflow."""
+
+
+# ── Application Layer ────────────────────────────────────────────────
 
 class AppError(PTACError):
-    """Base exception for application-layer errors."""
+    """Error in application-layer processing."""
 
 
 class CompressionError(AppError):
-    """LZ4 compression/decompression failure."""
+    """LZ4 compression / decompression failure."""
 
 
 class IntegrityError(AppError):
-    """SHA-256 hash mismatch."""
+    """SHA-256 hash mismatch — file integrity compromised."""
+
+
+class MetadataError(AppError):
+    """Invalid or missing file metadata."""
 
 
 class TransferError(AppError):
@@ -84,3 +97,13 @@ class TransferError(AppError):
 
 class AbortError(AppError):
     """Transfer was aborted by peer."""
+
+
+# ── Session ──────────────────────────────────────────────────────────
+
+class SessionError(PTACError):
+    """Session management error."""
+
+
+class SessionNotFoundError(SessionError):
+    """Referenced session does not exist."""
