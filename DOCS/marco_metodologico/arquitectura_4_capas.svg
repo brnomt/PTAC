@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 540" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#f8fafc"/>
+      <stop offset="100%" style="stop-color:#e2e8f0"/>
+    </linearGradient>
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="110%">
+      <feDropShadow dx="2" dy="2" stdDeviation="3" flood-opacity="0.2"/>
+    </filter>
+  </defs>
+
+  <rect width="700" height="540" fill="url(#bg)" rx="8"/>
+  <text x="350" y="36" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">Arquitectura de 4 Capas — PTAC</text>
+  <text x="350" y="54" text-anchor="middle" font-size="11" fill="#64748b">Cada capa es independiente y verificable (modelo V)</text>
+
+  <!-- Layer 1: Application -->
+  <rect x="150" y="80" width="400" height="85" fill="#3b82f6" rx="6" filter="url(#shadow)"/>
+  <text x="350" y="108" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE APLICACIÓN</text>
+  <text x="350" y="128" text-anchor="middle" font-size="11" fill="#dbeafe">LZ4 compression · SHA-256 integrity · FileMetadata</text>
+  <text x="350" y="146" text-anchor="middle" font-size="11" fill="#dbeafe">HMAC-SHA256/64 (opcional)</text>
+
+  <!-- Arrow down -->
+  <line x1="350" y1="165" x2="350" y2="195" stroke="#64748b" stroke-width="2" marker-end="url(#arrowhead)"/>
+  <polygon id="arrowhead" points="345,190 355,190 350,200" fill="#64748b"/>
+
+  <!-- Layer 2: Transport -->
+  <rect x="150" y="200" width="400" height="85" fill="#10b981" rx="6" filter="url(#shadow)"/>
+  <text x="350" y="228" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE TRANSPORTE</text>
+  <text x="350" y="248" text-anchor="middle" font-size="11" fill="#d1fae5">Selective-Repeat ARQ · Sliding window (size 8)</text>
+  <text x="350" y="266" text-anchor="middle" font-size="11" fill="#d1fae5">Fragmentación y reensamblaje (chunks ≤ 193 bytes)</text>
+
+  <!-- Arrow down -->
+  <line x1="350" y1="285" x2="350" y2="315" stroke="#64748b" stroke-width="2"/>
+  <polygon points="345,310 355,310 350,320" fill="#64748b"/>
+
+  <!-- Layer 3: Link -->
+  <rect x="150" y="320" width="400" height="85" fill="#f59e0b" rx="6" filter="url(#shadow)"/>
+  <text x="350" y="348" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE ENLACE</text>
+  <text x="350" y="368" text-anchor="middle" font-size="11" fill="#fef3c7">Reed-Solomon (255,193) FEC · Block interleaving (depth=16)</text>
+  <text x="350" y="386" text-anchor="middle" font-size="11" fill="#fef3c7">CRC-16-CCITT (polinomio 0x1021)</text>
+
+  <!-- Arrow down -->
+  <line x1="350" y1="405" x2="350" y2="435" stroke="#64748b" stroke-width="2"/>
+  <polygon points="345,430 355,430 350,440" fill="#64748b"/>
+
+  <!-- Layer 4: Physical -->
+  <rect x="150" y="440" width="400" height="85" fill="#ef4444" rx="6" filter="url(#shadow)"/>
+  <text x="350" y="468" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA FÍSICA</text>
+  <text x="350" y="488" text-anchor="middle" font-size="11" fill="#fee2e2">CC1101 driver · Async TX/RX · LoopbackRadio simulator</text>
+  <text x="350" y="506" text-anchor="middle" font-size="11" fill="#fee2e2">433.95 MHz · 4-GFSK · 250 kbps</text>
+
+  <!-- Side labels -->
+  <text x="120" y="125" text-anchor="end" font-size="9" fill="#64748b">lib-application</text>
+  <text x="120" y="245" text-anchor="end" font-size="9" fill="#64748b">lib-transport</text>
+  <text x="120" y="365" text-anchor="end" font-size="9" fill="#64748b">lib-link</text>
+  <text x="120" y="485" text-anchor="end" font-size="9" fill="#64748b">lib-physical</text>
+</svg>
