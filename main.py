@@ -605,6 +605,11 @@ class PTACNode:
 
 async def cmd_send(args) -> int:
     """Handle the 'send' subcommand."""
+    from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
+    from ptac.ui import print_banner, format_transfer_summary
+
+    print_banner()
+
     radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
     await radio.initialize()
 
@@ -615,21 +620,64 @@ async def cmd_send(args) -> int:
         hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
     )
 
+    # Pre-read file info for UI setup
+    file_path = args.file
+    file_name = os.path.basename(file_path)
+    file_size = os.path.getsize(file_path)
+
+    # Estimate total frames
+    from ptac.app.file_transfer import compress
+    with open(file_path, "rb") as f:
+        raw_data = f.read()
+    if args.compression == "lz4":
+        compressed_size = len(compress(raw_data))
+    else:
+        compressed_size = len(raw_data)
+    est_frames = max(1, (compressed_size + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE)
+    compression_ratio = compressed_size / file_size if file_size > 0 else 0
+
+    DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
+    display = DisplayClass(
+        mode="TX",
+        file_name=file_name,
+        file_size=file_size,
+        total_frames=est_frames,
+    )
+
+    display.start()
+    display.set_status("CONNECTING")
+    display.add_log(f"Radio initialized on {args.port}", level="INFO")
+    display.update_stats(compression_ratio=compression_ratio)
+
     try:
-        metrics = await node.send_file(args.file, peer_address=args.peer)
-        print(f"\n{'═' * 60}")
-        print(f"  PTAC Transfer Complete")
-        print(f"{'═' * 60}")
-        print(f"  File:        {os.path.basename(args.file)}")
-        print(f"  Size:        {metrics.bytes_payload:,} bytes")
-        print(f"  Frames:      {metrics.frames_sent} sent, {metrics.frames_acked} acked")
-        print(f"  Retransmits: {metrics.frames_retransmitted}")
-        print(f"  Throughput:  {metrics.throughput_bps / 1000:.1f} kbps")
-        print(f"  Duration:    {(metrics.end_time - metrics.start_time):.1f}s")
-        print(f"  FER:         {metrics.fer:.4f}")
-        print(f"  PDR:         {metrics.pdr:.4f}")
-        print(f"  Session:     {metrics.session_id[:16]}…")
-        print(f"{'═' * 60}")
+        display.set_status("TRANSFERRING")
+        display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
+        metrics = await node.send_file(file_path, peer_address=args.peer)
+
+        display.update_progress(file_size, est_frames)
+        display.update_stats(
+            frames_sent=metrics.frames_sent,
+            frames_acked=metrics.frames_acked,
+            retransmissions=metrics.frames_retransmitted,
+            fer=metrics.fer,
+            pdr=metrics.pdr,
+            throughput_bps=metrics.throughput_bps,
+        )
+
+        # Try to get RSSI
+        try:
+            rssi = await radio.get_rssi()
+            display.update_stats(rssi_dbm=rssi)
+        except Exception:
+            pass
+
+        display.set_status("COMPLETE")
+        display.add_log("Transfer complete ✓", level="INFO")
+        import time as _t; _t.sleep(1)
+        display.stop()
+
+        # Print formatted summary
+        format_transfer_summary(metrics, mode="TX")
 
         # Export metrics to JSON
         os.makedirs(args.metrics_dir, exist_ok=True)
@@ -639,10 +687,13 @@ async def cmd_send(args) -> int:
         )
         with open(metrics_path, "w") as f:
             json.dump(metrics.to_dict(), f, indent=2)
-        print(f"  Metrics:     {metrics_path}")
         return 0
 
     except Exception as e:
+        display.set_status("FAILED")
+        display.add_log(f"Send failed: {e}", level="ERROR")
+        import time as _t; _t.sleep(1)
+        display.stop()
         logger.error("Send failed: %s", e)
         return 1
     finally:
@@ -651,6 +702,11 @@ async def cmd_send(args) -> int:
 
 async def cmd_receive(args) -> int:
     """Handle the 'receive' subcommand."""
+    from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
+    from ptac.ui import print_banner, format_transfer_summary
+
+    print_banner()
+
     radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
     await radio.initialize()
 
@@ -662,19 +718,57 @@ async def cmd_receive(args) -> int:
         receive_dir=args.output_dir,
     )
 
+    # RX display — we don't know file details yet, so start with placeholders
+    DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
+    display = DisplayClass(
+        mode="RX",
+        file_name="(waiting…)",
+        file_size=1,  # placeholder
+        total_frames=1,  # placeholder
+    )
+
+    display.start()
+    display.set_status("WAITING")
+    display.add_log(f"Listening on {args.port} (timeout: {args.timeout}s)", level="INFO")
+    display.add_log("Waiting for incoming SYN…", level="INFO")
+
     try:
         outpath = await node.receive_file(
             output_dir=args.output_dir,
             timeout_s=args.timeout,
         )
-        print(f"\n{'═' * 60}")
-        print(f"  PTAC File Received")
-        print(f"{'═' * 60}")
-        print(f"  Saved to: {outpath}")
-        print(f"{'═' * 60}")
+
+        display.set_status("COMPLETE")
+        display.add_log(f"File saved: {outpath}", level="INFO")
+        display.add_log("Transfer complete ✓", level="INFO")
+        import time as _t; _t.sleep(1)
+        display.stop()
+
+        # Print a simple completion message (receive_file doesn't return full metrics)
+        if RICH_AVAILABLE:
+            from rich.console import Console
+            from rich.panel import Panel
+            console = Console()
+            console.print(Panel(
+                f"[bold green]File received successfully![/]\n\n"
+                f"  [bold]Saved to:[/] {outpath}",
+                title="[bold magenta]━━━ PTAC Transfer Complete ━━━[/]",
+                border_style="magenta",
+                padding=(1, 2),
+            ))
+        else:
+            print(f"\n{'═' * 60}")
+            print(f"  PTAC File Received")
+            print(f"{'═' * 60}")
+            print(f"  Saved to: {outpath}")
+            print(f"{'═' * 60}")
         return 0
 
     except Exception as e:
+        display.set_status("FAILED")
+        display.add_log(f"Receive failed: {e}", level="ERROR")
+        import time as _t; _t.sleep(1)
+        display.stop()
         logger.error("Receive failed: %s", e)
         return 1
     finally:
