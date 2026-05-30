@@ -224,6 +224,7 @@ class CC1101:
             miso=Pin(4),
         )
         self._cs = Pin(cs_pin, Pin.OUT, value=1)
+        self._gdo0_pin_num = gdo0_pin
         self._gdo0 = Pin(gdo0_pin, Pin.IN)
         self._gdo2 = Pin(gdo2_pin, Pin.IN)
         self._initialized = False
@@ -438,6 +439,61 @@ class CC1101:
         time.sleep_ms(1)
         self._command_strobe(CC1101_SCAL)
         time.sleep_ms(1)
+
+    def send_morse(self, callsign: str, wpm: int = 20):
+        """Send a callsign via CW (Morse code) using OOK/ASK modulation.
+        
+        Temporarily reconfigures the CC1101 to asynchronous serial mode
+        and directly toggles the TX carrier via the GDO0 pin.
+        """
+        MORSE_CODE = {
+            'A': '.-', 'B': '-...', 'C': '-.-.', 'D': '-..', 'E': '.',
+            'F': '..-.', 'G': '--.', 'H': '....', 'I': '..', 'J': '.---',
+            'K': '-.-', 'L': '.-..', 'M': '--', 'N': '-.', 'O': '---',
+            'P': '.--.', 'Q': '--.-', 'R': '.-.', 'S': '...', 'T': '-',
+            'U': '..-', 'V': '...-', 'W': '.--', 'X': '-..-', 'Y': '-.--',
+            'Z': '--..', '0': '-----', '1': '.----', '2': '..---',
+            '3': '...--', '4': '....-', '5': '.....', '6': '-....',
+            '7': '--...', '8': '---..', '9': '----.', '/': '-..-.',
+        }
+        
+        # Calculate dot time based on WPM (PARIS standard)
+        dot_ms = int(1200 / wpm)
+        
+        # Save old configuration
+        old_mdmcfg2 = self._spi_write(CC1101_MDMCFG2 | 0x80)
+        old_pktctrl0 = self._spi_write(CC1101_PKTCTRL0 | 0x80)
+        
+        # Set CC1101 to OOK (0x30) and Asynchronous serial mode (0x32)
+        self._spi_write(CC1101_MDMCFG2, 0x30)
+        self._spi_write(CC1101_PKTCTRL0, 0x32)
+        
+        # Configure GDO0 as an output to drive the TX signal directly
+        self._gdo0 = Pin(self._gdo0_pin_num, Pin.OUT, value=0)
+        
+        # Start TX (will output pure carrier when GDO0 is HIGH)
+        self._command_strobe(CC1101_STX)
+        time.sleep_ms(10) # Wait for PLL lock
+        
+        for char in callsign.upper():
+            if char in MORSE_CODE:
+                code = MORSE_CODE[char]
+                for symbol in code:
+                    self._gdo0.value(1) # Carrier ON
+                    time.sleep_ms(dot_ms if symbol == '.' else dot_ms * 3)
+                    self._gdo0.value(0) # Carrier OFF
+                    time.sleep_ms(dot_ms) # Intra-character gap
+                time.sleep_ms(dot_ms * 2) # Inter-character gap (1 + 2 = 3 total)
+            elif char == ' ':
+                time.sleep_ms(dot_ms * 6) # Inter-word gap (1 + 6 = 7 total)
+                
+        # Return to IDLE
+        self._command_strobe(CC1101_SIDLE)
+        
+        # Restore pin and registers
+        self._gdo0 = Pin(self._gdo0_pin_num, Pin.IN)
+        self._spi_write(CC1101_MDMCFG2, old_mdmcfg2)
+        self._spi_write(CC1101_PKTCTRL0, old_pktctrl0)
 
     def close(self):
         """Power down the CC1101."""

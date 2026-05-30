@@ -238,6 +238,10 @@ class CC1101RadioBase(ABC):
     async def get_stats(self):
         ...
 
+    @abstractmethod
+    async def send_morse(self, callsign: str):
+        ...
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  PicoCC1101Radio — Hardware Radio Driver
@@ -362,6 +366,18 @@ class PicoCC1101Radio(CC1101RadioBase):
         resp = await self._transport.send_command("WAKE")
         if resp.startswith("OK WAKE"):
             logger.info("CC1101 wake OK")
+        else:
+            raise RadioPicoError(resp)
+
+    async def send_morse(self, callsign: str):
+        """Send a callsign via Morse CW by commanding the Pico."""
+        if not self._initialized:
+            raise RadioError("Radio not initialized")
+        # Morse command can take several seconds depending on length
+        # Approximate 5 seconds max for a typical callsign at 20WPM
+        resp = await self._transport.send_command(f"MORSE:{callsign}", timeout=10.0)
+        if resp.startswith("OK MORSE"):
+            logger.info("Morse ID sent successfully")
         else:
             raise RadioPicoError(resp)
 

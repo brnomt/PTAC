@@ -162,6 +162,14 @@ class LoopbackRadio(CC1101RadioBase):
             "name": self._name,
         }
 
+    async def send_morse(self, callsign: str):
+        """Simulate sending Morse code ID."""
+        if not self._initialized:
+            raise RadioError(f"[{self._name}] Radio not initialized")
+        logger.info("[%s] Simulating Morse CW for %s", self._name, callsign)
+        # Just sleep a bit to simulate transmission time
+        await asyncio.sleep(0.5)
+
     async def close(self):
         """Shut down the loopback radio."""
         self._initialized = False

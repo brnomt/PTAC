@@ -605,6 +605,26 @@ class PTACNode:
 #  CLI Commands
 # ═══════════════════════════════════════════════════════════════════════════════
 
+async def cmd_identify(args) -> int:
+    """Handle the 'identify' subcommand — send Morse CW ID and exit."""
+    from ptac.ui import print_banner
+    print_banner()
+
+    radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
+    await radio.initialize()
+
+    print(f"Transmitting Morse ID: {args.callsign} ...")
+    try:
+        await radio.send_morse(args.callsign)
+        print("Transmission complete ✓")
+        return 0
+    except Exception as e:
+        logger.error("Identify failed: %s", e)
+        return 1
+    finally:
+        await radio.close()
+
+
 async def cmd_send(args) -> int:
     """Handle the 'send' subcommand."""
     from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
@@ -653,6 +673,10 @@ async def cmd_send(args) -> int:
 
     try:
         display.set_status("TRANSFERRING")
+        if args.identify:
+            display.add_log(f"Transmitting Morse ID: {args.identify}", level="INFO")
+            await radio.send_morse(args.identify)
+
         display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
         metrics = await node.send_file(file_path, peer_address=args.peer)
 
@@ -1034,6 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ── send ──
     send_p = subparsers.add_parser("send", help="Send a file via PTAC")
     send_p.add_argument("file", type=str, help="Path to file to send")
+    send_p.add_argument("--identify", type=str, default="", help="Identify station via Morse code before sending")
     send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name")
     send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
     send_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
@@ -1043,6 +1068,13 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
     send_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
     send_p.add_argument("--metrics-dir", type=str, default=METRICS_DIR, help="Metrics output dir")
+
+    # ── identify ──
+    id_p = subparsers.add_parser("identify", help="Send Morse code ID only")
+    id_p.add_argument("callsign", type=str, help="Callsign to transmit in Morse")
+    id_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
+    id_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
+    id_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
 
     # ── receive ──
     recv_p = subparsers.add_parser("receive", help="Receive files via PTAC")
@@ -1109,6 +1141,8 @@ def main() -> int:
     # Dispatch
     if args.command == "send":
         return asyncio.run(cmd_send(args))
+    elif args.command == "identify":
+        return asyncio.run(cmd_identify(args))
     elif args.command == "receive":
         return asyncio.run(cmd_receive(args))
     elif args.command == "status":

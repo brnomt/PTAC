@@ -16,6 +16,7 @@ Commands:
   SLEEP             — Sleep mode
   WAKE              — Wake from sleep
   VER               — Firmware version
+  MORSE:<text>      — Send text as CW (Morse code) over RF
 """
 
 from machine import Pin
@@ -107,6 +108,15 @@ def cmd_ver():
     return f"OK VER {FIRMWARE_VERSION}"
 
 
+def cmd_morse(text: str):
+    """Send CW Morse code."""
+    try:
+        radio.send_morse(text)
+        return "OK MORSE"
+    except Exception as e:
+        return f"ERR MORSE {e}"
+
+
 # ── Command dispatch ────────────────────────────────────────────────────────
 
 COMMANDS = {
@@ -119,6 +129,7 @@ COMMANDS = {
     "SLEEP": cmd_sleep,
     "WAKE": cmd_wake,
     "VER": cmd_ver,
+    "MORSE": cmd_morse,
 }
 
 
@@ -143,6 +154,8 @@ def dispatch(line: str) -> str:
         elif cmd_name == "RX":
             timeout = int(arg) if arg else 2000
             return handler(timeout)
+        elif cmd_name == "MORSE":
+            return handler(arg)
         else:
             return handler()
     except Exception as e:
