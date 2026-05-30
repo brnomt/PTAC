@@ -1135,8 +1135,18 @@ def main() -> int:
     setup_logging(level=args.log_level, log_file=args.log_file)
 
     if not args.command:
-        parser.print_help()
-        return 0
+        try:
+            from ptac.tui import run_tui
+            tui_args = run_tui()
+            if not tui_args:
+                return 0
+            
+            # Update args namespace with TUI results
+            for k, v in tui_args.items():
+                setattr(args, k, v)
+        except ImportError:
+            parser.print_help()
+            return 0
 
     # Dispatch
     if args.command == "send":

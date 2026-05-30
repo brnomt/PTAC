@@ -9,3 +9,4 @@ pyyaml>=6.0
 
 # Optional: Rich terminal UI (falls back to plain print if absent)
 rich>=13.0
+textual>=0.40.0
