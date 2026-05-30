@@ -1,21 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-PTAC — CC1101 Radio Driver (Pi Zero 2W side)
+PTAC — CC1101 Radio Driver (Host side)
 
 Communicates with the Pi Pico firmware via UART serial.
 Implements CC1101RadioBase abstract interface for the protocol stack.
+
+Cross-platform: works on Linux, Windows, and macOS.
+Uses synchronous pyserial + asyncio.to_thread() for maximum compatibility.
 """
 
 import asyncio
 import logging
+import sys
 from abc import ABC, abstractmethod
-
-# serial_asyncio is only needed for real hardware (PicoCC1101Radio).
-# Imported lazily so testing with LoopbackRadio works without it.
-try:
-    import serial_asyncio
-except ImportError:
-    serial_asyncio = None  # type: ignore[assignment]
 
 from ptac.exceptions import (
     RadioError,
@@ -28,11 +25,68 @@ from ptac.config import PICO_UART_PORT, PICO_UART_BAUDRATE, PICO_UART_TIMEOUT
 logger = logging.getLogger(__name__)
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Port Auto-Detection
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def detect_pico_port() -> str:
+    """Auto-detect the serial port where a Raspberry Pi Pico is connected.
+
+    Scans all available serial ports and returns the first one that looks
+    like a Pico (USB VID:PID 2E8A:0005 for MicroPython CDC).
+
+    Falls back to platform-appropriate defaults if no Pico is found:
+      - Linux:   /dev/ttyACM0
+      - Windows: COM3
+      - macOS:   /dev/cu.usbmodem*
+
+    Returns
+    -------
+    str
+        The serial port path (e.g. '/dev/ttyACM0' or 'COM3').
+    """
+    try:
+        import serial.tools.list_ports
+        ports = list(serial.tools.list_ports.comports())
+
+        # Raspberry Pi Pico MicroPython USB VID:PID
+        PICO_VID = 0x2E8A
+        PICO_PIDS = {0x0005, 0x000A}  # CDC and composite
+
+        for port in ports:
+            if port.vid == PICO_VID and port.pid in PICO_PIDS:
+                logger.info("Auto-detected Pico on %s (%s)", port.device, port.description)
+                return port.device
+
+        # Fallback: look for any ACM/USB-serial device
+        for port in ports:
+            desc = (port.description or "").lower()
+            if "usb" in desc or "acm" in desc or "serial" in desc:
+                logger.info("Using serial port %s (%s)", port.device, port.description)
+                return port.device
+
+    except ImportError:
+        pass
+
+    # Platform-based fallback
+    if sys.platform == "win32":
+        return "COM3"
+    elif sys.platform == "darwin":
+        return "/dev/cu.usbmodem1101"
+    else:
+        return "/dev/ttyACM0"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Serial Transport (cross-platform, sync pyserial + asyncio.to_thread)
+# ═══════════════════════════════════════════════════════════════════════════════
+
 class PicoSerialTransport:
     """Async serial transport to the Pi Pico running PTAC firmware.
-    
-    Uses asyncio.to_thread + synchronous PySerial to bypass the numerous
-    bugs with pyserial-asyncio on Windows (ProactorEventLoop).
+
+    Uses synchronous pyserial wrapped in asyncio.to_thread() for maximum
+    cross-platform compatibility. This avoids all the known issues with
+    pyserial-asyncio on Windows (ProactorEventLoop, DTR resets, OSError 995).
     """
 
     def __init__(self, port=PICO_UART_PORT, baudrate=PICO_UART_BAUDRATE):
@@ -42,72 +96,114 @@ class PicoSerialTransport:
         self._lock = asyncio.Lock()
 
     def _blocking_connect(self):
+        """Open the serial port and verify the Pico is responding.
+
+        This runs in a worker thread via asyncio.to_thread().
+        """
         import serial
         import time
-        # Open serial port
+
+        port = self._port
+        # Auto-detect if port is the Pi Zero default and we're not on a Pi
+        if port == "/dev/serial0" and not _is_raspberry_pi():
+            port = detect_pico_port()
+            logger.info("Auto-detected port: %s", port)
+
         ser = serial.Serial()
-        ser.port = self._port
+        ser.port = port
         ser.baudrate = self._baudrate
         ser.timeout = 5.0
+        ser.write_timeout = 5.0
         ser.open()
-        
-        # Send a newline to flush any garbage in Pico's RX buffer (prevents 'unknown command: READVER' type errors)
+
+        # The Pico prints "READY" once at boot. If we connect later,
+        # that message is already gone. Additionally, stale bytes from
+        # previous sessions may be sitting in both the Pico's and the
+        # host's serial buffers.
+        #
+        # Strategy:
+        #   1. Send a bare newline to flush any partial command in Pico's RX buffer
+        #   2. Wait briefly for the Pico to respond with "ERR empty command"
+        #   3. Flush the host's input buffer to discard all stale data
+        #   4. Send "VER\n" and read the response
         ser.write(b"\n")
         ser.flush()
-        time.sleep(0.1)
-        
-        # Flush PC's input buffer
+        time.sleep(0.15)
         ser.reset_input_buffer()
-        ser.reset_output_buffer()
-        
+
         # Send VER probe
         ser.write(b"VER\n")
         ser.flush()
-        
-        line = ser.readline().decode('utf-8', errors='replace').strip()
-        # Ignore empty lines or the error from the newline we just sent
-        while not line or "empty command" in line:
-            line = ser.readline().decode('utf-8', errors='replace').strip()
-            
-        if "OK VER" not in line and "READY" not in line:
-            ser.close()
-            raise RadioInitError(f"Pico not responding properly: {line}")
-            
-        return ser, line
+
+        # Read response with retry (max 3 attempts)
+        for attempt in range(3):
+            line = ser.readline().decode("utf-8", errors="replace").strip()
+            if "OK VER" in line or "READY" in line:
+                self._port = port  # Save the resolved port
+                return ser, line
+            if not line:
+                # Timeout on readline — Pico might not be responding
+                break
+
+        ser.close()
+        raise RadioInitError(
+            f"Pico not responding on {port}. "
+            f"Last response: '{line}'. "
+            f"Check USB cable and verify firmware is flashed."
+        )
 
     async def connect(self):
         """Open serial connection to Pico."""
         try:
-            import serial
+            import serial  # noqa: F401
         except ImportError:
-            raise ImportError("pyserial is required. Install with: pip install pyserial")
-            
+            raise ImportError(
+                "pyserial is required for hardware radio. "
+                "Install with: pip install pyserial"
+            )
+
         try:
             self._serial, line = await asyncio.to_thread(self._blocking_connect)
             logger.info("Pico connected: %s", line)
+        except RadioInitError:
+            raise
         except Exception as e:
             raise RadioInitError(f"Pico connection failed: {e}")
 
     def _blocking_send_command(self, cmd: str, timeout: float) -> str:
+        """Send a command and read the response. Runs in a worker thread."""
         self._serial.timeout = timeout
-        self._serial.write((cmd + "\n").encode('utf-8'))
+        self._serial.write((cmd + "\n").encode("utf-8"))
         self._serial.flush()
-        return self._serial.readline().decode('utf-8', errors='replace').strip()
+        return self._serial.readline().decode("utf-8", errors="replace").strip()
 
     async def send_command(self, cmd, timeout=PICO_UART_TIMEOUT):
-        """Send a command and read the response."""
+        """Send a command and read the response (async)."""
         async with self._lock:
-            # Handle empty responses or timeouts inside blocking call
             response = await asyncio.to_thread(self._blocking_send_command, cmd, timeout)
             if not response:
-                raise asyncio.TimeoutError()
+                raise asyncio.TimeoutError(f"No response from Pico for command: {cmd}")
             return response
 
     async def close(self):
         """Close serial connection."""
-        if self._serial:
+        if self._serial and self._serial.is_open:
             await asyncio.to_thread(self._serial.close)
+            self._serial = None
 
+
+def _is_raspberry_pi() -> bool:
+    """Check if we're running on a Raspberry Pi."""
+    try:
+        with open("/proc/device-tree/model", "r") as f:
+            return "raspberry pi" in f.read().lower()
+    except (FileNotFoundError, PermissionError):
+        return False
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Abstract Radio Interface
+# ═══════════════════════════════════════════════════════════════════════════════
 
 class CC1101RadioBase(ABC):
     """Abstract interface for CC1101 radio implementations."""
@@ -137,6 +233,10 @@ class CC1101RadioBase(ABC):
         ...
 
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  PicoCC1101Radio — Hardware Radio Driver
+# ═══════════════════════════════════════════════════════════════════════════════
+
 class PicoCC1101Radio(CC1101RadioBase):
     """CC1101 radio driver that communicates with Pi Pico firmware via UART."""
 
@@ -157,9 +257,19 @@ class PicoCC1101Radio(CC1101RadioBase):
             parts = resp.split()
             info = {}
             for p in parts[2:]:
-                k, v = p.split("=")
-                info[k] = v
+                if "=" in p:
+                    k, v = p.split("=", 1)
+                    info[k] = v
             logger.info("CC1101 initialized: %s", info)
+
+            # Validate that the CC1101 chip is actually responding via SPI
+            version = info.get("version", "0x00")
+            if version == "0x00":
+                logger.warning(
+                    "CC1101 version=0x00 — SPI communication may have failed. "
+                    "Check wiring: MISO(GP4), MOSI(GP3), SCLK(GP2), CSN(GP5), VCC(3V3)."
+                )
+
             return info
         else:
             raise RadioInitError(resp)
@@ -203,9 +313,10 @@ class PicoCC1101Radio(CC1101RadioBase):
         if resp.startswith("OK RSSI"):
             parts = resp.split()
             for p in parts[2:]:
-                k, v = p.split("=")
-                if k == "dbm":
-                    return float(v)
+                if "=" in p:
+                    k, v = p.split("=", 1)
+                    if k == "dbm":
+                        return float(v)
         return -120.0
 
     async def get_stats(self):
@@ -221,10 +332,17 @@ class PicoCC1101Radio(CC1101RadioBase):
 
     async def close(self):
         """Close serial connection to Pico."""
-        await self._transport.send_command("SLEEP")
+        try:
+            await self._transport.send_command("SLEEP")
+        except Exception:
+            pass  # Don't fail if Pico is already disconnected
         await self._transport.close()
         self._initialized = False
 
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Radio Manager (convenience wrapper)
+# ═══════════════════════════════════════════════════════════════════════════════
 
 class RadioManager:
     """Orchestrates the radio + link + transport layers for PTAC."""

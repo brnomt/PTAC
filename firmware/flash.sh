@@ -14,6 +14,8 @@ if ! command -v mpremote &> /dev/null; then
     python3 -m pip install mpremote
 fi
 
+cd "$(dirname "$0")"
+
 echo "[*] Buscando dispositivos MicroPython conectados..."
 mpremote connect list
 

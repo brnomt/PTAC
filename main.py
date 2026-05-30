@@ -131,20 +131,25 @@ def decompress_data(data: bytes, algo: str = "lz4") -> bytes:
 
 def create_radio(
     use_loopback: bool = False,
-    port: str = PICO_UART_PORT,
+    port: str = "auto",
     baudrate: int = PICO_UART_BAUDRATE,
 ):
     """Create the appropriate radio instance.
 
     Returns a LoopbackRadio pair (for testing) or a PicoCC1101Radio
     (for real hardware).
+
+    If port is 'auto', the Pico serial port is auto-detected.
     """
     if use_loopback:
         from ptac.radio.loopback import create_loopback_pair
         radio_a, radio_b = create_loopback_pair(error_rate=0.0)
         return radio_a, radio_b
     else:
-        from ptac.radio.cc1101 import PicoCC1101Radio
+        from ptac.radio.cc1101 import PicoCC1101Radio, detect_pico_port
+        if port == "auto":
+            port = detect_pico_port()
+            logger.info("Auto-detected Pico port: %s", port)
         radio = PicoCC1101Radio(port=port, baudrate=baudrate)
         return radio, None
 
@@ -263,6 +268,11 @@ class PTACNode:
             "timestamp": time.time(),
             "sha256": file_hash,
         }
+        # Include HMAC tag in metadata for sender authentication
+        if self.hmac_key:
+            hmac_tag = compute_hmac(original_data, self.hmac_key)
+            metadata["hmac"] = hmac_tag.hex()
+            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
         meta_bytes = json.dumps(metadata).encode("utf-8")
 
         # ── 5. Create session ──
@@ -344,12 +354,7 @@ class PTACNode:
         frames_acked += 2
         logger.info("FILE_END sent")
 
-        # ── 10. HMAC (optional) ──
-        if self.hmac_key:
-            hmac_tag = compute_hmac(original_data, self.hmac_key)
-            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
-
-        # ── 11. Metrics ──
+        # ── 10. Metrics ──
         end_time = time.time()
         duration = end_time - start_time or 1e-6
         metrics = TransferMetrics(
@@ -495,8 +500,19 @@ class PTACNode:
 
         # ── 7. HMAC verification (optional) ──
         if self.hmac_key:
-            # HMAC tag would need to be sent in a separate frame in production
-            logger.info("HMAC verification skipped (tag not received in this mode)")
+            hmac_tag_hex = metadata.get("hmac", "")
+            if not hmac_tag_hex:
+                logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
+            else:
+                hmac_tag = bytes.fromhex(hmac_tag_hex)
+                if verify_hmac(data, hmac_tag, self.hmac_key):
+                    logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
+                else:
+                    self.session_mgr.close_session(session_id, status="failed")
+                    raise IntegrityError(
+                        "HMAC-SHA256/64 verification FAILED — "
+                        "sender authenticity cannot be confirmed (Error 0x06)"
+                    )
 
         # ── 8. Write to disk ──
         outpath = os.path.join(output_dir, metadata["name"])
@@ -924,7 +940,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("file", type=str, help="Path to file to send")
     send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name")
     send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
-    send_p.add_argument("--port", type=str, default=PICO_UART_PORT, help="UART port")
+    send_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
     send_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
     send_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
@@ -937,7 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--output-dir", type=str, default=RECEIVE_DIR, help="Output directory")
     recv_p.add_argument("--timeout", type=float, default=300.0, help="Receive timeout (seconds)")
     recv_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
-    recv_p.add_argument("--port", type=str, default=PICO_UART_PORT, help="UART port")
+    recv_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
     recv_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
     recv_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
@@ -1013,6 +1029,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     sys.exit(main())
