@@ -43,15 +43,20 @@ class PicoSerialTransport:
 
     def _blocking_connect(self):
         import serial
-        # Open serial port. Disabling DTR to prevent Pico soft reboots on Windows.
+        import time
+        # Open serial port
         ser = serial.Serial()
         ser.port = self._port
         ser.baudrate = self._baudrate
-        ser.dtr = False
         ser.timeout = 5.0
         ser.open()
         
-        # Flush any stale data
+        # Send a newline to flush any garbage in Pico's RX buffer (prevents 'unknown command: READVER' type errors)
+        ser.write(b"\n")
+        ser.flush()
+        time.sleep(0.1)
+        
+        # Flush PC's input buffer
         ser.reset_input_buffer()
         ser.reset_output_buffer()
         
@@ -60,6 +65,10 @@ class PicoSerialTransport:
         ser.flush()
         
         line = ser.readline().decode('utf-8', errors='replace').strip()
+        # Ignore empty lines or the error from the newline we just sent
+        while not line or "empty command" in line:
+            line = ser.readline().decode('utf-8', errors='replace').strip()
+            
         if "OK VER" not in line and "READY" not in line:
             ser.close()
             raise RadioInitError(f"Pico not responding properly: {line}")
