@@ -20,3 +20,4 @@ test_received/
 .pytest_cache/
 .codegraph/
 .commandcode/
+/DOCS/node_modules
