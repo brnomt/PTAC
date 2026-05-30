@@ -29,61 +29,75 @@ logger = logging.getLogger(__name__)
 
 
 class PicoSerialTransport:
-    """Async serial transport to the Pi Pico running PTAC firmware."""
+    """Async serial transport to the Pi Pico running PTAC firmware.
+    
+    Uses asyncio.to_thread + synchronous PySerial to bypass the numerous
+    bugs with pyserial-asyncio on Windows (ProactorEventLoop).
+    """
 
     def __init__(self, port=PICO_UART_PORT, baudrate=PICO_UART_BAUDRATE):
         self._port = port
         self._baudrate = baudrate
-        self._reader = None
-        self._writer = None
+        self._serial = None
         self._lock = asyncio.Lock()
+
+    def _blocking_connect(self):
+        import serial
+        # Open serial port. Disabling DTR to prevent Pico soft reboots on Windows.
+        ser = serial.Serial()
+        ser.port = self._port
+        ser.baudrate = self._baudrate
+        ser.dtr = False
+        ser.timeout = 5.0
+        ser.open()
+        
+        # Flush any stale data
+        ser.reset_input_buffer()
+        ser.reset_output_buffer()
+        
+        # Send VER probe
+        ser.write(b"VER\n")
+        ser.flush()
+        
+        line = ser.readline().decode('utf-8', errors='replace').strip()
+        if "OK VER" not in line and "READY" not in line:
+            ser.close()
+            raise RadioInitError(f"Pico not responding properly: {line}")
+            
+        return ser, line
 
     async def connect(self):
         """Open serial connection to Pico."""
-        if serial_asyncio is None:
-            raise ImportError(
-                "pyserial-asyncio is required for hardware radio. "
-                "Install with: pip install pyserial-asyncio"
-            )
         try:
-            self._reader, self._writer = await serial_asyncio.open_serial_connection(
-                url=self._port, baudrate=self._baudrate
-            )
+            import serial
+        except ImportError:
+            raise ImportError("pyserial is required. Install with: pip install pyserial")
             
-            # Flush any stale data
-            try:
-                while True:
-                    await asyncio.wait_for(self._reader.read(1024), timeout=0.2)
-            except asyncio.TimeoutError:
-                pass
-
-            # Send a probe command to check if Pico is alive
-            self._writer.write(b"VER\n")
-            await self._writer.drain()
-
-            line = await asyncio.wait_for(self._reader.readline(), timeout=5.0)
-            line = line.decode().strip()
-            if "OK VER" not in line and "READY" not in line:
-                raise RadioInitError(f"Pico not responding properly: {line}")
+        try:
+            self._serial, line = await asyncio.to_thread(self._blocking_connect)
             logger.info("Pico connected: %s", line)
-        except asyncio.TimeoutError:
-            raise RadioInitError("Pico connection timeout (no response to VER probe)")
         except Exception as e:
             raise RadioInitError(f"Pico connection failed: {e}")
+
+    def _blocking_send_command(self, cmd: str, timeout: float) -> str:
+        self._serial.timeout = timeout
+        self._serial.write((cmd + "\n").encode('utf-8'))
+        self._serial.flush()
+        return self._serial.readline().decode('utf-8', errors='replace').strip()
 
     async def send_command(self, cmd, timeout=PICO_UART_TIMEOUT):
         """Send a command and read the response."""
         async with self._lock:
-            self._writer.write((cmd + "\n").encode())
-            await self._writer.drain()
-            response = await asyncio.wait_for(self._reader.readline(), timeout=timeout)
-            return response.decode().strip()
+            # Handle empty responses or timeouts inside blocking call
+            response = await asyncio.to_thread(self._blocking_send_command, cmd, timeout)
+            if not response:
+                raise asyncio.TimeoutError()
+            return response
 
     async def close(self):
         """Close serial connection."""
-        if self._writer:
-            self._writer.close()
-            await self._writer.wait_closed()
+        if self._serial:
+            await asyncio.to_thread(self._serial.close)
 
 
 class CC1101RadioBase(ABC):
