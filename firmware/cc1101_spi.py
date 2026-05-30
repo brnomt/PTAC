@@ -258,12 +258,27 @@ class CC1101:
         self._deselect()
 
     def _spi_read_status(self, addr):
-        """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0)."""
+        """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0).
+        
+        Implements CC1101 Silicon Errata workaround:
+        Read the register until two consecutive reads match to avoid corrupted
+        bytes caused by SPI/Crystal clock domain crossing.
+        """
         self._select()
         time.sleep_us(1)
-        result = self._spi.read(1, addr | 0xC0)
+        res1 = self._spi.read(1, addr | 0xC0)
         self._deselect()
-        return result[0] if result else None
+        
+        while True:
+            self._select()
+            time.sleep_us(1)
+            res2 = self._spi.read(1, addr | 0xC0)
+            self._deselect()
+            if res1 == res2:
+                break
+            res1 = res2
+            
+        return res1[0] if res1 else None
 
     def _spi_read_burst(self, addr, n):
         """Burst read from FIFO or configuration."""
@@ -302,18 +317,18 @@ class CC1101:
 
     def verify_chip(self):
         """Verify CC1101 is present by reading PARTNUM and VERSION."""
-        partnum = self._spi_write(CC1101_PARTNUM | 0x80)
-        version = self._spi_write(CC1101_VERSION | 0x80)
+        partnum = self._spi_read_status(CC1101_PARTNUM)
+        version = self._spi_read_status(CC1101_VERSION)
         return partnum, version  # Expected: partnum=0x00, version=0x14 (or similar)
 
     def get_marcstate(self):
         """Read the current MARCSTATE (radio state machine)."""
-        state = self._spi_write(CC1101_MARCSTATE | 0x80)
+        state = self._spi_read_status(CC1101_MARCSTATE)
         return state, MARCSTATE_NAMES.get(state, "UNKNOWN")
 
     def get_rssi(self):
         """Read RSSI register (raw value)."""
-        raw = self._spi_write(CC1101_RSSI | 0x80)
+        raw = self._spi_read_status(CC1101_RSSI)
         # RSSI_dBm = (raw / 2) - RSSI_offset (typically ~74 for 433 MHz)
         if raw >= 128:
             rssi_dbm = (raw - 256) / 2.0 - 74.0
