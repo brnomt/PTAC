@@ -170,10 +170,19 @@ class SessionManager:
             status=r["status"],
         )
 
+    # Allowed columns for update_session() to prevent SQL injection
+    _ALLOWED_SESSION_COLUMNS = frozenset({
+        "peer_address", "file_name", "file_size", "file_hash", "status",
+    })
+
     def update_session(self, session_id: str, **kwargs) -> None:
         """Update arbitrary session fields (file_name, file_size, status, etc.)."""
         if not kwargs:
             return
+        # Validate column names against whitelist to prevent SQL injection
+        invalid = set(kwargs.keys()) - self._ALLOWED_SESSION_COLUMNS
+        if invalid:
+            raise SessionError(f"Invalid column names: {invalid}")
         set_clause = ", ".join(f"{k} = ?" for k in kwargs)
         values = tuple(kwargs.values()) + (session_id,)
         self._execute(

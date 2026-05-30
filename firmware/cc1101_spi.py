@@ -170,7 +170,7 @@ class CC1101:
         (CC1101_SYNC0,    0x91),   # Sync word low byte (0xD391)
         (CC1101_PKTLEN,   0xFF),   # Max packet length (variable length mode)
         (CC1101_PKTCTRL1, 0x04),   # Append status, no addr check
-        (CC1101_PKTCTRL0, 0x01),   # Variable length mode, no whitening
+        (CC1101_PKTCTRL0, 0x04),   # Fixed length mode, CRC-16 enabled
         (CC1101_ADDR,     0x00),   # Device address (not used)
         (CC1101_CHANNR,   0x00),   # Channel 0
         (CC1101_FSCTRL1,  0x06),   # IF = 152.3 kHz
@@ -239,6 +239,7 @@ class CC1101:
     def _spi_write(self, addr, data=None):
         """Write to a register. If data is None, read the register."""
         self._select()
+        time.sleep_us(1)
         if data is None:
             # Read: send addr | 0x80, read one byte
             result = self._spi.read(1, addr | 0x80)
@@ -255,9 +256,18 @@ class CC1101:
         self._spi.write(bytes([addr | 0x40]) + data)
         self._deselect()
 
+    def _spi_read_status(self, addr):
+        """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0)."""
+        self._select()
+        time.sleep_us(1)
+        result = self._spi.read(1, addr | 0xC0)
+        self._deselect()
+        return result[0] if result else None
+
     def _spi_read_burst(self, addr, n):
         """Burst read from FIFO or configuration."""
         self._select()
+        time.sleep_us(1)
         self._spi.write(bytes([addr | 0xC0]))
         result = self._spi.read(n)
         self._deselect()
@@ -404,7 +414,8 @@ class CC1101:
 
         # Read RX FIFO
         # First byte = packet length (in variable length mode)
-        rxbytes = self._spi_write(CC1101_RXBYTES | 0x80)
+        rxbytes = self._spi_read_status(CC1101_RXBYTES)
+        rxbytes &= 0x7F  # Mask overflow bit (bit 7)
         if rxbytes == 0:
             self._command_strobe(CC1101_SIDLE)
             return b""

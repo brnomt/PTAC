@@ -93,7 +93,13 @@ class PicoSerialTransport:
         self._port = port
         self._baudrate = baudrate
         self._serial = None
-        self._lock = asyncio.Lock()
+        self._lock = None
+
+    def _get_lock(self):
+        """Lazily create the asyncio lock (must be called within a running event loop)."""
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def _blocking_connect(self):
         """Open the serial port and verify the Pico is responding.
@@ -179,7 +185,7 @@ class PicoSerialTransport:
 
     async def send_command(self, cmd, timeout=PICO_UART_TIMEOUT):
         """Send a command and read the response (async)."""
-        async with self._lock:
+        async with self._get_lock():
             response = await asyncio.to_thread(self._blocking_send_command, cmd, timeout)
             if not response:
                 raise asyncio.TimeoutError(f"No response from Pico for command: {cmd}")
@@ -338,6 +344,26 @@ class PicoCC1101Radio(CC1101RadioBase):
             pass  # Don't fail if Pico is already disconnected
         await self._transport.close()
         self._initialized = False
+
+    async def reset(self):
+        """Reset the CC1101 radio via Pico firmware."""
+        if not self._initialized:
+            raise RadioError("Radio not initialized")
+        resp = await self._transport.send_command("RESET")
+        if resp.startswith("OK RESET"):
+            logger.info("CC1101 reset OK")
+        else:
+            raise RadioPicoError(resp)
+
+    async def wake(self):
+        """Wake the CC1101 from sleep mode."""
+        if not self._initialized:
+            raise RadioError("Radio not initialized")
+        resp = await self._transport.send_command("WAKE")
+        if resp.startswith("OK WAKE"):
+            logger.info("CC1101 wake OK")
+        else:
+            raise RadioPicoError(resp)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

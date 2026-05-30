@@ -91,8 +91,8 @@ class LoopbackRadio(CC1101RadioBase):
         """Transmit data through the loopback channel."""
         if not self._initialized:
             raise RadioError(f"[{self._name}] Radio not initialized")
-        if len(data) > 260:
-            raise RadioError(f"[{self._name}] Packet too large: {len(data)} > 260")
+        if len(data) > 255:
+            raise RadioError(f"[{self._name}] Packet too large: {len(data)} > 255")
 
         # Simulate propagation delay
         if self._latency_ms > 0:

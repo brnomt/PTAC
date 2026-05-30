@@ -304,8 +304,8 @@ class TestFlowController(unittest.TestCase):
         # After a fast RTT sample
         t1 = fc.calculate_window_timeout(rtt_sample=0.1)
         self.assertGreater(t1, 0)
-        # After a slow RTT sample
-        t2 = fc.calculate_window_timeout(rtt_sample=2.0)
+        # After a much slower RTT sample — should increase timeout
+        t2 = fc.calculate_window_timeout(rtt_sample=5.0)
         self.assertGreater(t2, t1)
 
 

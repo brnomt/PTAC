@@ -157,14 +157,15 @@ class Interleaver:
         """
         if self.depth < 2:
             raise InterleaveError("Interleave depth must be >= 2")
+        original_len = len(data)
         data = self._pad(data, self.depth)
         n_cols = len(data) // self.depth
         out = bytearray(len(data))
         for row in range(self.depth):
             for col in range(n_cols):
                 out[col * self.depth + row] = data[row * n_cols + col]
-        # Append 2-byte length header so deinterleave can strip padding
-        return struct.pack(">H", len(data)) + bytes(out)
+        # Append 2-byte length header with original (pre-padding) length
+        return struct.pack(">H", original_len) + bytes(out)
 
     def deinterleave(self, data: bytes) -> bytes:
         """De-interleave *data* (column-write, row-read).
@@ -238,7 +239,7 @@ class LinkFrame:
 
         Raises :class:`CRCCheckError` if the CRC is invalid.
         """
-        if len(data) < 7:  # SOH + type + seq(2) + len(2) + CRC(2)
+        if len(data) < 8:  # SOH + type + seq(2) + len(2) + CRC(2)
             raise CRCCheckError(f"Frame too short: {len(data)} bytes")
         if data[0] != _SOH:
             raise CRCCheckError(f"Invalid SOH byte: 0x{data[0]:02X}")
@@ -256,7 +257,7 @@ class LinkFrame:
     def encode_for_tx(self, payload: bytes) -> bytes:
         """Full TX pipeline: RS encode → interleave → CRC → frame wrap.
 
-        Returns the wire-ready byte buffer.
+        Returns the wire-ready byte buffer. Does not mutate this frame.
         """
         rs = self._get_rs()
         il = self._get_il()
@@ -264,9 +265,13 @@ class LinkFrame:
         rs_encoded = rs.encode(payload)
         # 2) Interleave
         interleaved = il.interleave(rs_encoded)
-        # 3) Build the link frame with the protected payload
-        self.payload = interleaved
-        return self.to_bytes()
+        # 3) Build a new frame with the protected payload (avoid mutating self)
+        tx_frame = LinkFrame(
+            frame_type=self.frame_type,
+            seq=self.seq,
+            payload=interleaved,
+        )
+        return tx_frame.to_bytes()
 
     @classmethod
     def decode_from_rx(cls, raw: bytes) -> Tuple["LinkFrame", bytes]:

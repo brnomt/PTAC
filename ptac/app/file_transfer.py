@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import tempfile
@@ -29,6 +30,8 @@ from ptac.config import (
     TransferMetrics,
 )
 from ptac.exceptions import CompressionError, IntegrityError, MetadataError
+
+logger = logging.getLogger(__name__)
 
 # ── Try to import lz4 ------------------------------------------------
 try:
@@ -283,8 +286,9 @@ class FileTransfer:
         arq = self._arq or self._build_arq()
         try:
             await arq.send(chunks, session_id="")
-        except Exception:
-            pass  # ARQ reports failures via metrics
+        except Exception as exc:
+            logger.error("ARQ send failed: %s", exc)
+            raise
 
         # 5) Send end marker
         await self._send(FrameType.FILE_END, len(chunks), b"")
