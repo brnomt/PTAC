@@ -39,9 +39,9 @@ USE_LOOPBACK = False                # Use LoopbackRadio for testing
 # ═══════════════════════════════════════════════════════════════════════════════
 
 MAX_PACKET_SIZE = 255               # Max CC1101 packet (bytes)
-PAYLOAD_MAX_SIZE = 127              # Data payload size to allow for headers + parity
-RS_NSymbols = 255                   # Reed-Solomon codeword length
-RS_NDATA = 193                      # Reed-Solomon data symbols
+PAYLOAD_MAX_SIZE = 178              # Data payload size to allow for headers + parity
+RS_NSymbols = 240                   # Shortened Reed-Solomon codeword length
+RS_NDATA = 178                      # Reed-Solomon data symbols
 RS_PARITY = RS_NSymbols - RS_NDATA  # 62 parity symbols
 RS_MAX_CORRECT = RS_PARITY // 2     # 31 byte correction capability
 CRC_POLY = 0x1021                   # CRC-16-CCITT polynomial

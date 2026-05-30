@@ -30,11 +30,11 @@ hardware:
 
 # ── Link Layer (FEC + CRC + Interleaving) ───────────────────────────────────
 link:
-  max_packet_size: 255          # CC1101 max packet bytes
-  rs_n: 255                     # Reed-Solomon codeword length
-  rs_k: 193                     # Reed-Solomon data symbols
-  rs_parity: 62                 # Parity symbols (n - k)
-  rs_max_correct: 31            # Correctable byte errors (parity / 2)
+  max_packet_size: 255
+  rs_n: 240
+  rs_k: 178
+  rs_parity: 62
+  rs_max_correct: 31
   crc_polynomial: 0x1021        # CRC-16-CCITT
   crc_init: 0xFFFF              # CRC initial value
   interleave_depth: 16          # Block interleaving depth
