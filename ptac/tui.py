@@ -72,6 +72,10 @@ if TEXTUAL_AVAILABLE:
         Button {
             margin-left: 2;
         }
+        .dim-label {
+            color: $text-muted;
+            width: 22;
+        }
         """
 
         BINDINGS = [
@@ -125,12 +129,12 @@ if TEXTUAL_AVAILABLE:
                             with Horizontal(classes="row"):
                                 yield Label("Frequency (Hz):")
                                 yield Input(value="433950000", id="input_freq", disabled=True)
-                                yield Label("(Req. Firmware Mod)", style="dim; width: 18")
+                                yield Label("(Req. Firmware Mod)", classes="dim-label")
 
                             with Horizontal(classes="row"):
                                 yield Label("Modulation:")
                                 yield Input(value="4-GFSK", id="input_mod", disabled=True)
-                                yield Label("(Req. Firmware Mod)", style="dim; width: 18")
+                                yield Label("(Req. Firmware Mod)", classes="dim-label")
 
                             with Horizontal(classes="row"):
                                 yield Label("Loopback Mode:")
