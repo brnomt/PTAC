@@ -259,13 +259,13 @@ class PTACNode:
         )
 
         # ── 4. Build metadata ──
-        import mimetypes
-        mime_type = mimetypes.guess_type(filepath)[0] or "application/octet-stream"
+        # Truncate filename if needed to ensure metadata fits in one RS block (171 bytes max)
+        max_name_len = 30
+        short_name = file_name if len(file_name) <= max_name_len else file_name[:max_name_len-3] + "..."
         metadata = {
-            "name": file_name,
+            "name": short_name,
             "size": file_size,
-            "mime_type": mime_type,
-            "timestamp": time.time(),
+            "timestamp": int(time.time()),
             "sha256": file_hash,
         }
         # Include HMAC tag in metadata for sender authentication
@@ -273,7 +273,9 @@ class PTACNode:
             hmac_tag = compute_hmac(original_data, self.hmac_key)
             metadata["hmac"] = hmac_tag.hex()
             logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
-        meta_bytes = json.dumps(metadata).encode("utf-8")
+        
+        # Use compact JSON to minimise payload size
+        meta_bytes = json.dumps(metadata, separators=(',', ':')).encode("utf-8")
 
         # ── 5. Create session ──
         session_id = self._generate_session_id()
@@ -897,8 +899,8 @@ async def cmd_test(args) -> int:
     print(f"  Latency:      {args.latency}ms")
     print()
 
-    node_tx = PTACNode(radio=radio_a, compression=args.compression)
-    node_rx = PTACNode(radio=radio_b, compression=args.compression)
+    node_tx = PTACNode(radio=radio_a, compression=args.compression, db_path=":memory:")
+    node_rx = PTACNode(radio=radio_b, compression=args.compression, db_path=":memory:")
 
     try:
         # Run sender and receiver concurrently

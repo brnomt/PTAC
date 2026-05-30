@@ -177,7 +177,7 @@ class SelectiveRepeatARQ:
             except asyncio.CancelledError:
                 pass
 
-        if self._acked.__len__() < total:
+        if self.frames_acked < total:
             raise ARQMaxRetriesError(
                 f"Transfer incomplete: {self.frames_acked}/{total} frames acked"
             )
