@@ -39,7 +39,7 @@ USE_LOOPBACK = False                # Use LoopbackRadio for testing
 # ═══════════════════════════════════════════════════════════════════════════════
 
 MAX_PACKET_SIZE = 255               # Max CC1101 packet (bytes)
-PAYLOAD_MAX_SIZE = 178              # Data payload size to allow for headers + parity
+PAYLOAD_MAX_SIZE = 159              # Data payload size to allow for ARQ(19) + RS + Link headers
 RS_NSymbols = 240                   # Shortened Reed-Solomon codeword length
 RS_NDATA = 178                      # Reed-Solomon data symbols
 RS_PARITY = RS_NSymbols - RS_NDATA  # 62 parity symbols

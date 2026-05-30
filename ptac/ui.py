@@ -55,9 +55,12 @@ _PTAC_BANNER = r"""
   ██╔═══╝    ██║   ██╔══██║██║
   ██║        ██║   ██║  ██║╚██████╗
   ╚═╝        ╚═╝   ╚═╝  ╚═╝ ╚═════╝
+
+  Protocolo de Transmisión de Archivos Críticos
+  Bruno Moraga T.
 """
 
-_LOG_MAX = 5  # Máximo de mensajes de log visibles
+_LOG_MAX = 15  # Máximo de mensajes de log visibles
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -680,15 +683,14 @@ def print_banner() -> None:
             ("  │  ", "dim"),
             (f"v{__version__}", "bold cyan"),
             ("  │  ", "dim"),
-            ("433.95 MHz  •  CC1101  •  RS(255,193)", "dim"),
+            ("433.95 MHz  •  CC1101  •  RS(240,178)", "dim"),
         )
         console.print(banner_text, justify="center")
         console.print(subtitle, justify="center")
         console.print()
     else:
         print(_PTAC_BANNER)
-        print(f"  Protocolo de Transmisión de Archivos Críticos  |  v{__version__}")
-        print("  433.95 MHz  •  CC1101  •  RS(255,193)")
+        print(f"    Protocolo de Transmisión de Archivos Críticos  │  v1.0.0  │  433.95 MHz  •  CC1101  •  RS(240,178)")
         print()
 
 
