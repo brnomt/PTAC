@@ -49,13 +49,25 @@ class PicoSerialTransport:
             self._reader, self._writer = await serial_asyncio.open_serial_connection(
                 url=self._port, baudrate=self._baudrate
             )
+            
+            # Flush any stale data
+            try:
+                while True:
+                    await asyncio.wait_for(self._reader.read(1024), timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+
+            # Send a probe command to check if Pico is alive
+            self._writer.write(b"VER\n")
+            await self._writer.drain()
+
             line = await asyncio.wait_for(self._reader.readline(), timeout=5.0)
             line = line.decode().strip()
-            if "READY" not in line:
-                raise RadioInitError(f"Pico not ready: {line}")
+            if "OK VER" not in line and "READY" not in line:
+                raise RadioInitError(f"Pico not responding properly: {line}")
             logger.info("Pico connected: %s", line)
         except asyncio.TimeoutError:
-            raise RadioInitError("Pico connection timeout")
+            raise RadioInitError("Pico connection timeout (no response to VER probe)")
         except Exception as e:
             raise RadioInitError(f"Pico connection failed: {e}")
 
