@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+env.bak/
+venv.bak/
+
+# Project specifics
+*.db
+*.db-shm
+*.db-wal
+metrics/
+received/
+test_received/
+*.json
+.pytest_cache/
+.codegraph/
+.commandcode/

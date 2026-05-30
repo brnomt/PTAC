@@ -7,9 +7,15 @@ Implements CC1101RadioBase abstract interface for the protocol stack.
 """
 
 import asyncio
-import serial_asyncio
 import logging
 from abc import ABC, abstractmethod
+
+# serial_asyncio is only needed for real hardware (PicoCC1101Radio).
+# Imported lazily so testing with LoopbackRadio works without it.
+try:
+    import serial_asyncio
+except ImportError:
+    serial_asyncio = None  # type: ignore[assignment]
 
 from ptac.exceptions import (
     RadioError,
@@ -34,6 +40,11 @@ class PicoSerialTransport:
 
     async def connect(self):
         """Open serial connection to Pico."""
+        if serial_asyncio is None:
+            raise ImportError(
+                "pyserial-asyncio is required for hardware radio. "
+                "Install with: pip install pyserial-asyncio"
+            )
         try:
             self._reader, self._writer = await serial_asyncio.open_serial_connection(
                 url=self._port, baudrate=self._baudrate

@@ -60,7 +60,7 @@ def crc16_append(data: bytes) -> bytes:
 def crc16_check(data_with_crc: bytes) -> bool:
     """Verify that the last 2 bytes of *data_with_crc* match the CRC-16
     of the preceding bytes.  Returns True on match."""
-    if len(data_with_crc) < 3:
+    if len(data_with_crc) < 2:
         return False
     payload, expected = data_with_crc[:-2], struct.unpack(">H", data_with_crc[-2:])[0]
     return crc16(payload) == expected
@@ -90,9 +90,6 @@ class ReedSolomonCodec:
 
     def encode(self, data: bytes) -> bytes:
         """Encode *data* with RS parity, returning the full codeword."""
-        # Pad short payloads to RS_NDATA length
-        if len(data) < RS_NDATA:
-            data = data + b"\x00" * (RS_NDATA - len(data))
         result = self._rs.encode(data)
         # reedsolo returns bytearray — normalise to bytes
         return bytes(result) if isinstance(result, (bytes, bytearray)) else bytes(bytearray(result))

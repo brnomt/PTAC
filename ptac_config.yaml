@@ -1,0 +1,74 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# PTAC Configuration File — ptac_config.yaml
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Runtime configuration for the PTAC protocol stack.
+# All values have sensible defaults; only override what you need.
+#
+# Usage:
+#   python main.py send file.pdf --config ptac_config.yaml
+#   python main.py receive --config ptac_config.yaml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# ── Physical / RF Layer (CC1101) ─────────────────────────────────────────────
+radio:
+  frequency_hz: 433950000       # 433.95 MHz (Chile ISM band 430-440 MHz)
+  modulation: "4-GFSK"
+  data_rate_bps: 250000         # 250 kbps raw bitrate
+  deviation_hz: 158000          # ±158 kHz deviation for 4-GFSK
+  tx_power_dbm: 0               # 0 dBm (lab mode, Aspirant CD3ILE)
+  channel_bw_khz: 200           # 200 kHz channel bandwidth
+  sync_word: 0xD391             # 16-bit sync word
+
+# ── Hardware (Pico UART) ────────────────────────────────────────────────────
+hardware:
+  uart_port: "/dev/serial0"     # Pi Zero 2W UART to Pico
+  uart_baudrate: 115200         # 115200 bps
+  uart_timeout: 0.5             # seconds
+  use_loopback: false           # true = use LoopbackRadio (testing mode)
+
+# ── Link Layer (FEC + CRC + Interleaving) ───────────────────────────────────
+link:
+  max_packet_size: 255          # CC1101 max packet bytes
+  rs_n: 255                     # Reed-Solomon codeword length
+  rs_k: 193                     # Reed-Solomon data symbols
+  rs_parity: 62                 # Parity symbols (n - k)
+  rs_max_correct: 31            # Correctable byte errors (parity / 2)
+  crc_polynomial: 0x1021        # CRC-16-CCITT
+  crc_init: 0xFFFF              # CRC initial value
+  interleave_depth: 16          # Block interleaving depth
+
+# ── Transport Layer (ARQ) ──────────────────────────────────────────────────
+transport:
+  window_size: 8                # Sliding window size (frames)
+  max_retries: 5                # Max retransmission attempts per frame
+  ack_timeout_ms: 2000          # ACK timeout (milliseconds)
+  keepalive_interval_ms: 5000   # Keepalive interval
+  ewma_alpha: 0.125             # EWMA smoothing factor for RTT
+  session_id_bytes: 16          # Random session ID length
+
+# ── Application Layer ──────────────────────────────────────────────────────
+application:
+  compression: "lz4"            # Compression algorithm: "lz4" or "none"
+  lz4_block_size: 65536         # 64 KiB compression block
+  sha256_digest_bytes: 32       # SHA-256 hash length
+  max_file_size: 7864320        # ~7.5 MB (2^16 * 193 practical limit)
+  hmac_enabled: false           # HMAC-SHA256/64 authentication (optional)
+  hmac_key: ""                  # Pre-shared key (hex string, leave empty to disable)
+
+# ── Session / Database ─────────────────────────────────────────────────────
+session:
+  db_path: "ptac_sessions.db"   # SQLite database file path
+  db_wal_mode: true             # Use WAL journal mode for concurrency
+
+# ── Logging ────────────────────────────────────────────────────────────────
+logging:
+  level: "INFO"                 # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  file: ""                      # Log to file (empty = stdout only)
+  format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+# ── Output ─────────────────────────────────────────────────────────────────
+output:
+  receive_dir: "./received"     # Directory for received files
+  metrics_dir: "./metrics"      # Directory for exported metrics

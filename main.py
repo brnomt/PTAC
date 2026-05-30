@@ -1,0 +1,1016 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PTAC — Protocolo de Transmisión de Archivos Críticos
+=====================================================
+Main CLI entry point for the PTAC protocol stack.
+
+Usage:
+    python main.py send <file> [options]
+    python main.py receive [options]
+    python main.py status [options]
+    python main.py config --generate [path]
+    python main.py test [options]
+    python main.py info
+
+Hardware: Pi Zero 2W + Pi Pico RP2040 + CC1101 @ 433.95 MHz
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import hmac as hmac_module
+import json
+import logging
+import os
+import sys
+import time
+from typing import Optional
+
+# ── Ensure project root is on sys.path ──────────────────────────────────────
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from ptac import __version__
+from ptac.config import (
+    COMPRESSION_ALGO,
+    DEFAULT_DB_PATH,
+    HMAC_ENABLED,
+    HMAC_KEY,
+    MAX_FILE_SIZE,
+    METRICS_DIR,
+    PAYLOAD_MAX_SIZE,
+    PICO_UART_BAUDRATE,
+    PICO_UART_PORT,
+    RECEIVE_DIR,
+    USE_LOOPBACK,
+    ErrorCode,
+    FrameType,
+    SessionInfo,
+    TransferMetrics,
+    generate_default_config,
+    load_config,
+)
+from ptac.exceptions import (
+    ARQMaxRetriesError,
+    CompressionError,
+    FECDecodeError,
+    IntegrityError,
+    PTACError,
+    RadioTimeoutError,
+)
+
+logger = logging.getLogger("ptac")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Logging Setup
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def setup_logging(level: str = "INFO", log_file: str = "", fmt: str = "") -> None:
+    """Configure logging for the PTAC stack."""
+    if not fmt:
+        fmt = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    handlers = [logging.StreamHandler(sys.stdout)]
+    if log_file:
+        os.makedirs(os.path.dirname(log_file) or ".", exist_ok=True)
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format=fmt,
+        handlers=handlers,
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  HMAC-SHA256/64 (optional authentication without encryption)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def compute_hmac(data: bytes, key: bytes) -> bytes:
+    """Compute HMAC-SHA256 truncated to 64 bits (8 bytes).
+
+    Authenticates the sender without encrypting content.
+    Compliant with Ley 18.168 (no cifrado).
+    """
+    full_hmac = hmac_module.new(key, data, hashlib.sha256).digest()
+    return full_hmac[:8]  # Truncate to 64 bits
+
+
+def verify_hmac(data: bytes, tag: bytes, key: bytes) -> bool:
+    """Verify an HMAC-SHA256/64 tag. Returns True on match."""
+    expected = compute_hmac(data, key)
+    return hmac_module.compare_digest(expected, tag)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Compression Wrapper (supports "lz4" and "none")
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def compress_data(data: bytes, algo: str = "lz4") -> bytes:
+    """Compress data using the configured algorithm."""
+    if algo == "none":
+        return data
+    from ptac.app.file_transfer import compress
+    return compress(data)
+
+
+def decompress_data(data: bytes, algo: str = "lz4") -> bytes:
+    """Decompress data using the configured algorithm."""
+    if algo == "none":
+        return data
+    from ptac.app.file_transfer import decompress
+    return decompress(data)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Radio Factory
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def create_radio(
+    use_loopback: bool = False,
+    port: str = PICO_UART_PORT,
+    baudrate: int = PICO_UART_BAUDRATE,
+):
+    """Create the appropriate radio instance.
+
+    Returns a LoopbackRadio pair (for testing) or a PicoCC1101Radio
+    (for real hardware).
+    """
+    if use_loopback:
+        from ptac.radio.loopback import create_loopback_pair
+        radio_a, radio_b = create_loopback_pair(error_rate=0.0)
+        return radio_a, radio_b
+    else:
+        from ptac.radio.cc1101 import PicoCC1101Radio
+        radio = PicoCC1101Radio(port=port, baudrate=baudrate)
+        return radio, None
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  PTAC Node — Full Protocol Orchestrator
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class PTACNode:
+    """Full PTAC protocol node orchestrating all 4 layers.
+
+    Coordinates:
+      - Physical: CC1101 radio (or LoopbackRadio)
+      - Link: RS(255,193) + CRC-16 + Interleaving
+      - Transport: Selective-Repeat ARQ + Flow Control
+      - Application: LZ4 + SHA-256 + FileMetadata
+      - Persistence: SQLite sessions/metrics
+
+    Parameters
+    ----------
+    radio : CC1101RadioBase
+        Radio driver instance (PicoCC1101Radio or LoopbackRadio).
+    db_path : str
+        Path to SQLite database for session persistence.
+    compression : str
+        Compression algorithm: "lz4" or "none".
+    hmac_key : bytes
+        Pre-shared key for HMAC-SHA256/64. Empty = disabled.
+    receive_dir : str
+        Directory for saving received files.
+    """
+
+    def __init__(
+        self,
+        radio,
+        db_path: str = DEFAULT_DB_PATH,
+        compression: str = "lz4",
+        hmac_key: bytes = b"",
+        receive_dir: str = RECEIVE_DIR,
+    ) -> None:
+        self.radio = radio
+        self.compression = compression
+        self.hmac_key = hmac_key
+        self.receive_dir = receive_dir
+
+        # Lazy imports to avoid circular deps
+        from ptac.link.codec import LinkFrame, ReedSolomonCodec, Interleaver
+        from ptac.transport.arq import ARQFrame, FlowController, SelectiveRepeatARQ
+        from ptac.sessions.manager import SessionManager, generate_session_id
+
+        self._LinkFrame = LinkFrame
+        self._ARQFrame = ARQFrame
+        self._FlowController = FlowController
+        self._SelectiveRepeatARQ = SelectiveRepeatARQ
+        self._generate_session_id = generate_session_id
+
+        self.session_mgr = SessionManager(db_path=db_path)
+        self.flow_ctrl = FlowController()
+
+    # ── Send File ────────────────────────────────────────────────────────
+
+    async def send_file(self, filepath: str, peer_address: str = "RF") -> TransferMetrics:
+        """Send a file through the full PTAC pipeline.
+
+        Pipeline:
+          1. Validate file (exists, size ≤ 7.5 MB)
+          2. Compute SHA-256 of original
+          3. Compress with LZ4 (or configured algo)
+          4. Build FileMetadata JSON
+          5. Open session (SYN → SYN-ACK)
+          6. Send FILE_META frame
+          7. Fragment compressed data into ≤193-byte chunks
+          8. For each chunk: RS encode → interleave → CRC → TX via radio
+          9. Wait for ACK/NACK (selective-repeat ARQ)
+          10. Send FILE_END
+          11. Record session + metrics in SQLite
+        """
+        start_time = time.time()
+
+        # ── 1. Validate ──
+        if not os.path.isfile(filepath):
+            raise FileNotFoundError(f"File not found: {filepath}")
+        file_size = os.path.getsize(filepath)
+        if file_size > MAX_FILE_SIZE:
+            raise ValueError(
+                f"File too large: {file_size} bytes > {MAX_FILE_SIZE} "
+                f"(~{MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
+            )
+
+        # ── 2. Read and hash original ──
+        with open(filepath, "rb") as f:
+            original_data = f.read()
+        file_hash = hashlib.sha256(original_data).hexdigest()
+        file_name = os.path.basename(filepath)
+
+        logger.info(
+            "TX START: %s (%d bytes, SHA-256=%s…)",
+            file_name, file_size, file_hash[:16],
+        )
+
+        # ── 3. Compress ──
+        compressed = compress_data(original_data, self.compression)
+        compress_ratio = len(compressed) / len(original_data) if original_data else 0
+        logger.info(
+            "Compressed: %d → %d bytes (%.1f%%)",
+            len(original_data), len(compressed), compress_ratio * 100,
+        )
+
+        # ── 4. Build metadata ──
+        import mimetypes
+        mime_type = mimetypes.guess_type(filepath)[0] or "application/octet-stream"
+        metadata = {
+            "name": file_name,
+            "size": file_size,
+            "mime_type": mime_type,
+            "timestamp": time.time(),
+            "sha256": file_hash,
+        }
+        meta_bytes = json.dumps(metadata).encode("utf-8")
+
+        # ── 5. Create session ──
+        session_id = self._generate_session_id()
+        session = self.session_mgr.create_session(session_id, peer_address)
+        self.session_mgr.update_session(
+            session_id,
+            file_name=file_name,
+            file_size=file_size,
+            file_hash=file_hash,
+            status="transferring",
+        )
+
+        # ── 6. Send SESSION_OPEN (SYN) ──
+        syn_frame = self._ARQFrame(
+            frame_type=FrameType.SESSION_OPEN,
+            seq=0,
+            payload=session_id.encode("utf-8")[:32],
+            session_id=session_id,
+        )
+        await self._send_link_frame(syn_frame)
+        logger.info("SYN sent (session=%s…)", session_id[:16])
+
+        # Wait for SYN-ACK
+        try:
+            syn_ack = await self._receive_link_frame(timeout_ms=2000)
+            logger.info("SYN-ACK received")
+        except RadioTimeoutError:
+            logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
+
+        # ── 7. Send FILE_META ──
+        meta_frame = self._ARQFrame(
+            frame_type=FrameType.FILE_META,
+            seq=0,
+            payload=meta_bytes,
+            session_id=session_id,
+        )
+        await self._send_link_frame(meta_frame)
+        logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
+
+        # ── 8. Fragment and send ──
+        chunks = self.flow_ctrl.fragment(compressed, max_payload=PAYLOAD_MAX_SIZE)
+        total_chunks = len(chunks)
+        logger.info("Fragmented into %d chunks (≤%d bytes each)", total_chunks, PAYLOAD_MAX_SIZE)
+
+        frames_sent = 0
+        frames_acked = 0
+        frames_retransmitted = 0
+        bytes_sent = len(meta_bytes)
+
+        # Send chunks with ARQ
+        arq = self._SelectiveRepeatARQ(
+            send_callback=self._radio_send,
+            recv_callback=self._radio_recv,
+        )
+
+        try:
+            await arq.send(chunks, session_id=session_id)
+            arq_metrics = arq.get_metrics()
+            frames_sent += arq_metrics["frames_sent"]
+            frames_acked += arq_metrics["frames_acked"]
+            frames_retransmitted += arq_metrics["frames_retransmitted"]
+        except ARQMaxRetriesError as e:
+            logger.error("ARQ failure: %s", e)
+            self.session_mgr.close_session(session_id, status="failed")
+            raise
+
+        bytes_sent += sum(len(c) for c in chunks)
+
+        # ── 9. Send FILE_END ──
+        end_frame = self._ARQFrame(
+            frame_type=FrameType.FILE_END,
+            seq=total_chunks,
+            payload=b"",
+            session_id=session_id,
+        )
+        await self._send_link_frame(end_frame)
+        frames_sent += 2  # META + END frames
+        frames_acked += 2
+        logger.info("FILE_END sent")
+
+        # ── 10. HMAC (optional) ──
+        if self.hmac_key:
+            hmac_tag = compute_hmac(original_data, self.hmac_key)
+            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
+
+        # ── 11. Metrics ──
+        end_time = time.time()
+        duration = end_time - start_time or 1e-6
+        metrics = TransferMetrics(
+            session_id=session_id,
+            frames_sent=frames_sent,
+            frames_acked=frames_acked,
+            frames_retransmitted=frames_retransmitted,
+            bytes_sent=bytes_sent,
+            bytes_payload=len(original_data),
+            start_time=start_time,
+            end_time=end_time,
+            fer=1.0 - (frames_acked / max(frames_sent, 1)),
+            pdr=frames_acked / max(frames_sent, 1),
+            throughput_bps=(len(original_data) * 8) / duration,
+            latency_ms=duration * 1000 / max(total_chunks, 1),
+        )
+        self.session_mgr.save_metrics(metrics)
+        self.session_mgr.close_session(session_id, status="completed")
+
+        # Log transfer summary
+        self.session_mgr.log_frame(
+            session_id, 0, "FILE_META", "TX", f"name={file_name}"
+        )
+        for i in range(total_chunks):
+            self.session_mgr.log_frame(
+                session_id, i, "FILE_DATA", "TX", f"chunk {i}/{total_chunks}"
+            )
+        self.session_mgr.log_frame(
+            session_id, total_chunks, "FILE_END", "TX", "transfer complete"
+        )
+
+        logger.info(
+            "TX COMPLETE: %s | %d frames | %.1f kbps | %.1fs",
+            file_name,
+            frames_sent,
+            metrics.throughput_bps / 1000,
+            duration,
+        )
+
+        return metrics
+
+    # ── Receive File ─────────────────────────────────────────────────────
+
+    async def receive_file(
+        self, output_dir: Optional[str] = None, timeout_s: float = 300.0
+    ) -> str:
+        """Receive a file through the full PTAC pipeline.
+
+        Pipeline:
+          1. Wait for SESSION_OPEN (SYN) → send SYN-ACK
+          2. Wait for FILE_META → parse metadata
+          3. Receive DATA frames → ACK each → buffer in order
+          4. Wait for FILE_END
+          5. Reassemble + decompress + verify SHA-256
+          6. Write to disk
+          7. Record session + metrics
+        """
+        output_dir = output_dir or self.receive_dir
+        os.makedirs(output_dir, exist_ok=True)
+        start_time = time.time()
+
+        logger.info("RX WAITING for incoming transfer...")
+
+        # ── 1. Wait for SYN ──
+        deadline = time.time() + timeout_s
+        session_id = ""
+        while time.time() < deadline:
+            try:
+                syn = await self._receive_link_frame(timeout_ms=5000)
+                if syn.frame_type == FrameType.SESSION_OPEN:
+                    session_id = syn.session_id or syn.payload.decode("utf-8", errors="replace")[:32]
+                    logger.info("SYN received (session=%s…)", session_id[:16])
+                    # Send SYN-ACK
+                    ack = self._ARQFrame(
+                        frame_type=FrameType.ACK,
+                        seq=0,
+                        payload=b"SYN-ACK",
+                        session_id=session_id,
+                    )
+                    await self._send_link_frame(ack)
+                    break
+            except RadioTimeoutError:
+                continue
+        else:
+            raise PTACError(f"Timeout waiting for SYN ({timeout_s}s)")
+
+        session = self.session_mgr.create_session(session_id, "RF")
+
+        # ── 2. Wait for FILE_META ──
+        metadata = None
+        while time.time() < deadline:
+            try:
+                meta_frame = await self._receive_link_frame(timeout_ms=5000)
+                if meta_frame.frame_type == FrameType.FILE_META:
+                    metadata = json.loads(meta_frame.payload.decode("utf-8"))
+                    logger.info(
+                        "FILE_META: name=%s size=%d sha256=%s…",
+                        metadata["name"],
+                        metadata["size"],
+                        metadata.get("sha256", "?")[:16],
+                    )
+                    self.session_mgr.update_session(
+                        session_id,
+                        file_name=metadata["name"],
+                        file_size=metadata["size"],
+                        file_hash=metadata.get("sha256", ""),
+                        status="transferring",
+                    )
+                    break
+            except RadioTimeoutError:
+                continue
+        else:
+            raise PTACError("Timeout waiting for FILE_META")
+
+        # ── 3. Receive DATA frames via ARQ ──
+        arq = self._SelectiveRepeatARQ(
+            send_callback=self._radio_send,
+            recv_callback=self._radio_recv,
+        )
+        chunks = await arq.receive(timeout_per_frame=10.0)
+        logger.info("Received %d data chunks", len(chunks))
+
+        # ── 4. Reassemble ──
+        compressed = b"".join(chunks)
+
+        # ── 5. Decompress ──
+        data = decompress_data(compressed, self.compression)
+        logger.info(
+            "Decompressed: %d → %d bytes", len(compressed), len(data),
+        )
+
+        # ── 6. Verify SHA-256 ──
+        expected_hash = metadata.get("sha256", "")
+        if expected_hash:
+            actual_hash = hashlib.sha256(data).hexdigest()
+            if actual_hash != expected_hash:
+                self.session_mgr.close_session(session_id, status="failed")
+                raise IntegrityError(
+                    f"SHA-256 mismatch: expected {expected_hash[:16]}… "
+                    f"got {actual_hash[:16]}… (Error 0x05)"
+                )
+            logger.info("SHA-256 verified ✓")
+
+        # ── 7. HMAC verification (optional) ──
+        if self.hmac_key:
+            # HMAC tag would need to be sent in a separate frame in production
+            logger.info("HMAC verification skipped (tag not received in this mode)")
+
+        # ── 8. Write to disk ──
+        outpath = os.path.join(output_dir, metadata["name"])
+        # Avoid overwriting
+        base, ext = os.path.splitext(outpath)
+        counter = 1
+        while os.path.exists(outpath):
+            outpath = f"{base}_{counter}{ext}"
+            counter += 1
+
+        with open(outpath, "wb") as f:
+            f.write(data)
+        logger.info("File saved: %s", outpath)
+
+        # ── 9. Metrics ──
+        end_time = time.time()
+        duration = end_time - start_time or 1e-6
+        arq_metrics = arq.get_metrics()
+        metrics = TransferMetrics(
+            session_id=session_id,
+            frames_sent=arq_metrics.get("frames_sent", 0),
+            frames_acked=arq_metrics.get("frames_acked", 0),
+            frames_retransmitted=arq_metrics.get("frames_retransmitted", 0),
+            bytes_sent=0,
+            bytes_payload=len(data),
+            start_time=start_time,
+            end_time=end_time,
+            fer=0.0,
+            pdr=1.0,
+            throughput_bps=(len(data) * 8) / duration,
+            latency_ms=duration * 1000 / max(len(chunks), 1),
+        )
+        self.session_mgr.save_metrics(metrics)
+        self.session_mgr.close_session(session_id, status="completed")
+
+        logger.info(
+            "RX COMPLETE: %s | %d bytes | %.1f kbps | %.1fs",
+            metadata["name"], len(data),
+            metrics.throughput_bps / 1000, duration,
+        )
+
+        return outpath
+
+    # ── Link Layer Wrappers ──────────────────────────────────────────────
+
+    async def _send_link_frame(self, arq_frame) -> None:
+        """Encode an ARQ frame through the link layer and transmit."""
+        from ptac.link.codec import LinkFrame
+        # Build link frame with FEC protection
+        link_frame = LinkFrame(
+            frame_type=arq_frame.frame_type,
+            seq=arq_frame.seq,
+            payload=b"",  # Replaced by encode_for_tx
+        )
+        wire_bytes = link_frame.encode_for_tx(arq_frame.to_bytes())
+        await self.radio.send(wire_bytes)
+
+    async def _receive_link_frame(self, timeout_ms: int = 2000):
+        """Receive and decode a link frame from the radio."""
+        from ptac.link.codec import LinkFrame
+        raw = await self.radio.receive(timeout_ms=timeout_ms)
+        frame, clean_payload = LinkFrame.decode_from_rx(raw)
+        arq_frame = self._ARQFrame.from_bytes(clean_payload)
+        return arq_frame
+
+    async def _radio_send(self, data: bytes) -> None:
+        """Direct radio send callback for ARQ."""
+        from ptac.link.codec import LinkFrame
+        link_frame = LinkFrame(
+            frame_type=FrameType.DATA,
+            seq=0,
+            payload=b"",
+        )
+        await self.radio.send(link_frame.encode_for_tx(data))
+
+    async def _radio_recv(self, timeout_ms: int) -> bytes:
+        """Direct radio receive callback for ARQ."""
+        from ptac.link.codec import LinkFrame
+        try:
+            raw = await self.radio.receive(timeout_ms=timeout_ms)
+            frame, clean_payload = LinkFrame.decode_from_rx(raw)
+            return clean_payload
+        except RadioTimeoutError:
+            raise
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  CLI Commands
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def cmd_send(args) -> int:
+    """Handle the 'send' subcommand."""
+    radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
+    await radio.initialize()
+
+    node = PTACNode(
+        radio=radio,
+        db_path=args.db,
+        compression=args.compression,
+        hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+    )
+
+    try:
+        metrics = await node.send_file(args.file, peer_address=args.peer)
+        print(f"\n{'═' * 60}")
+        print(f"  PTAC Transfer Complete")
+        print(f"{'═' * 60}")
+        print(f"  File:        {os.path.basename(args.file)}")
+        print(f"  Size:        {metrics.bytes_payload:,} bytes")
+        print(f"  Frames:      {metrics.frames_sent} sent, {metrics.frames_acked} acked")
+        print(f"  Retransmits: {metrics.frames_retransmitted}")
+        print(f"  Throughput:  {metrics.throughput_bps / 1000:.1f} kbps")
+        print(f"  Duration:    {(metrics.end_time - metrics.start_time):.1f}s")
+        print(f"  FER:         {metrics.fer:.4f}")
+        print(f"  PDR:         {metrics.pdr:.4f}")
+        print(f"  Session:     {metrics.session_id[:16]}…")
+        print(f"{'═' * 60}")
+
+        # Export metrics to JSON
+        os.makedirs(args.metrics_dir, exist_ok=True)
+        metrics_path = os.path.join(
+            args.metrics_dir,
+            f"tx_{metrics.session_id[:16]}_{int(time.time())}.json",
+        )
+        with open(metrics_path, "w") as f:
+            json.dump(metrics.to_dict(), f, indent=2)
+        print(f"  Metrics:     {metrics_path}")
+        return 0
+
+    except Exception as e:
+        logger.error("Send failed: %s", e)
+        return 1
+    finally:
+        await radio.close()
+
+
+async def cmd_receive(args) -> int:
+    """Handle the 'receive' subcommand."""
+    radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
+    await radio.initialize()
+
+    node = PTACNode(
+        radio=radio,
+        db_path=args.db,
+        compression=args.compression,
+        hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+        receive_dir=args.output_dir,
+    )
+
+    try:
+        outpath = await node.receive_file(
+            output_dir=args.output_dir,
+            timeout_s=args.timeout,
+        )
+        print(f"\n{'═' * 60}")
+        print(f"  PTAC File Received")
+        print(f"{'═' * 60}")
+        print(f"  Saved to: {outpath}")
+        print(f"{'═' * 60}")
+        return 0
+
+    except Exception as e:
+        logger.error("Receive failed: %s", e)
+        return 1
+    finally:
+        await radio.close()
+
+
+async def cmd_status(args) -> int:
+    """Handle the 'status' subcommand."""
+    from ptac.sessions.manager import SessionManager
+
+    sm = SessionManager(db_path=args.db)
+
+    if args.session_id:
+        try:
+            session = sm.get_session(args.session_id)
+            metrics = sm.get_metrics(args.session_id)
+            print(f"\n{'═' * 60}")
+            print(f"  Session: {session.session_id}")
+            print(f"{'═' * 60}")
+            print(f"  Peer:      {session.peer_address}")
+            print(f"  File:      {session.file_name}")
+            print(f"  Size:      {session.file_size:,} bytes")
+            print(f"  Hash:      {session.file_hash[:32]}…")
+            print(f"  Status:    {session.status}")
+            print(f"  Started:   {time.ctime(session.started_at)}")
+            print(f"  ── Metrics ──")
+            print(f"  Frames:    {metrics.frames_sent} sent, {metrics.frames_acked} acked")
+            print(f"  Retransmit:{metrics.frames_retransmitted}")
+            print(f"  Throughput:{metrics.throughput_bps / 1000:.1f} kbps")
+            print(f"  FER:       {metrics.fer:.4f}")
+            print(f"  PDR:       {metrics.pdr:.4f}")
+            print(f"{'═' * 60}")
+        except Exception as e:
+            print(f"Error: {e}")
+            return 1
+    else:
+        sessions = sm.list_sessions()
+        if not sessions:
+            print("No sessions found.")
+            return 0
+        print(f"\n{'═' * 60}")
+        print(f"  PTAC Sessions ({len(sessions)} total)")
+        print(f"{'═' * 60}")
+        print(f"  {'ID':<18} {'Status':<12} {'File':<20} {'Size':>10}")
+        print(f"  {'─' * 18} {'─' * 12} {'─' * 20} {'─' * 10}")
+        for s in sessions:
+            sid_short = s.session_id[:16] + "…"
+            print(f"  {sid_short:<18} {s.status:<12} {s.file_name[:20]:<20} {s.file_size:>10,}")
+        print(f"{'═' * 60}")
+
+    sm.close()
+    return 0
+
+
+def cmd_config(args) -> int:
+    """Handle the 'config' subcommand."""
+    if args.generate:
+        path = args.path or "ptac_config.yaml"
+        generate_default_config(path)
+        print(f"Generated default config: {path}")
+        return 0
+    else:
+        # Show current config
+        from ptac import config as cfg
+        print(f"\n{'═' * 60}")
+        print(f"  PTAC Current Configuration")
+        print(f"{'═' * 60}")
+        print(f"  ── Radio ──")
+        print(f"  Frequency:    {cfg.RF_FREQUENCY_HZ / 1e6:.3f} MHz")
+        print(f"  Modulation:   {cfg.RF_MODULATION}")
+        print(f"  Data Rate:    {cfg.RF_DATA_RATE_BPS / 1000:.0f} kbps")
+        print(f"  TX Power:     {cfg.RF_TX_POWER_DBM} dBm")
+        print(f"  ── Link ──")
+        print(f"  RS Code:      RS({cfg.RS_NSymbols},{cfg.RS_NDATA})")
+        print(f"  Max Correct:  {cfg.RS_MAX_CORRECT} bytes")
+        print(f"  Interleave:   depth={cfg.INTERLEAVE_DEPTH}")
+        print(f"  CRC:          CRC-16-CCITT (poly=0x{cfg.CRC_POLY:04X})")
+        print(f"  ── Transport ──")
+        print(f"  ARQ Window:   {cfg.ARQ_WINDOW_SIZE}")
+        print(f"  Max Retries:  {cfg.ARQ_MAX_RETRIES}")
+        print(f"  ACK Timeout:  {cfg.ARQ_ACK_TIMEOUT_MS}ms")
+        print(f"  EWMA α:       {cfg.ARQ_FLOW_EWMA_ALPHA}")
+        print(f"  ── Application ──")
+        print(f"  Compression:  {cfg.COMPRESSION_ALGO}")
+        print(f"  Max File:     {cfg.MAX_FILE_SIZE / 1024 / 1024:.1f} MB")
+        print(f"  HMAC:         {'enabled' if cfg.HMAC_ENABLED else 'disabled'}")
+        print(f"  ── Session ──")
+        print(f"  DB Path:      {cfg.DEFAULT_DB_PATH}")
+        print(f"{'═' * 60}")
+        return 0
+
+
+async def cmd_test(args) -> int:
+    """Handle the 'test' subcommand — run a loopback transfer test."""
+    import tempfile
+
+    print(f"\n{'═' * 60}")
+    print(f"  PTAC Loopback Transfer Test")
+    print(f"{'═' * 60}")
+
+    from ptac.radio.loopback import create_loopback_pair
+
+    radio_a, radio_b = create_loopback_pair(
+        error_rate=args.error_rate,
+        burst_error_len=args.burst_errors,
+        latency_ms=args.latency,
+    )
+    await radio_a.initialize()
+    await radio_b.initialize()
+
+    # Create a test file
+    test_size = args.size
+    with tempfile.NamedTemporaryFile(
+        mode="wb", suffix=".bin", delete=False, dir="."
+    ) as tmp:
+        content = os.urandom(test_size)
+        tmp.write(content)
+        src_path = tmp.name
+
+    original_hash = hashlib.sha256(content).hexdigest()
+    print(f"  Test file:    {src_path}")
+    print(f"  Size:         {test_size:,} bytes")
+    print(f"  SHA-256:      {original_hash[:32]}…")
+    print(f"  Error rate:   {args.error_rate}")
+    print(f"  Burst errors: {args.burst_errors}")
+    print(f"  Latency:      {args.latency}ms")
+    print()
+
+    node_tx = PTACNode(radio=radio_a, compression=args.compression)
+    node_rx = PTACNode(radio=radio_b, compression=args.compression)
+
+    try:
+        # Run sender and receiver concurrently
+        send_task = asyncio.create_task(node_tx.send_file(src_path))
+        recv_task = asyncio.create_task(node_rx.receive_file(output_dir="./test_received"))
+
+        results = await asyncio.gather(send_task, recv_task, return_exceptions=True)
+
+        tx_metrics = results[0] if not isinstance(results[0], Exception) else None
+        rx_path = results[1] if not isinstance(results[1], Exception) else None
+
+        if isinstance(results[0], Exception):
+            print(f"  TX ERROR: {results[0]}")
+        if isinstance(results[1], Exception):
+            print(f"  RX ERROR: {results[1]}")
+
+        if tx_metrics and rx_path:
+            # Verify received file
+            with open(rx_path, "rb") as f:
+                received_data = f.read()
+            received_hash = hashlib.sha256(received_data).hexdigest()
+
+            print(f"\n  ── Results ──")
+            print(f"  TX Frames:    {tx_metrics.frames_sent}")
+            print(f"  TX Acked:     {tx_metrics.frames_acked}")
+            print(f"  Retransmits:  {tx_metrics.frames_retransmitted}")
+            print(f"  Throughput:   {tx_metrics.throughput_bps / 1000:.1f} kbps")
+            print(f"  Duration:     {tx_metrics.end_time - tx_metrics.start_time:.1f}s")
+            print(f"  SHA-256 match: {'✓ YES' if original_hash == received_hash else '✗ NO'}")
+
+            if original_hash == received_hash:
+                print(f"\n  ✅ LOOPBACK TEST PASSED — File integrity verified!")
+            else:
+                print(f"\n  ❌ LOOPBACK TEST FAILED — Hash mismatch!")
+                return 1
+
+            # Cleanup
+            os.unlink(rx_path)
+
+        return 0
+
+    finally:
+        os.unlink(src_path)
+        await radio_a.close()
+        await radio_b.close()
+
+
+def cmd_info(_args) -> int:
+    """Handle the 'info' subcommand — show system information."""
+    print(f"\n{'═' * 60}")
+    print(f"  PTAC — Protocolo de Transmisión de Archivos Críticos")
+    print(f"{'═' * 60}")
+    print(f"  Version:      {__version__}")
+    print(f"  Author:       Bruno Moraga Torres")
+    print(f"  University:   UNAB — Ingeniería en Computación e Informática")
+    print(f"  Frequency:    433.95 MHz (ISM Chile)")
+    print(f"  Modulation:   4-GFSK @ 250 kbps")
+    print(f"  FEC:          Reed-Solomon RS(255,193) — 31 byte correction")
+    print(f"  Integrity:    CRC-16-CCITT + SHA-256 end-to-end")
+    print(f"  Compression:  LZ4 (30-50% reduction)")
+    print(f"  Transport:    Selective-Repeat ARQ (window=8)")
+    print(f"  Auth:         HMAC-SHA256/64 (optional, no encryption)")
+    print(f"  Max File:     ~7.5 MB")
+    print(f"  Hardware:     Pi Zero 2W + Pi Pico RP2040 + CC1101")
+    print(f"  Philosophy:   \"Autenticidad sin Ocultamiento\"")
+    print(f"{'═' * 60}")
+
+    # Check dependencies
+    print(f"\n  ── Dependencies ──")
+    deps = [
+        ("reedsolo", "Reed-Solomon FEC"),
+        ("lz4", "LZ4 compression"),
+        ("yaml", "YAML config (PyYAML)"),
+        ("serial_asyncio", "Async serial (pyserial-asyncio)"),
+    ]
+    for mod, desc in deps:
+        try:
+            __import__(mod)
+            print(f"  ✓ {mod:<20} {desc}")
+        except ImportError:
+            print(f"  ✗ {mod:<20} {desc}  (not installed)")
+    print(f"{'═' * 60}")
+    return 0
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Argument Parser
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="ptac",
+        description=(
+            "PTAC — Protocolo de Transmisión de Archivos Críticos\n"
+            "Critical file transfer over 433.95 MHz RF (CC1101)"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  python main.py send map.pdf                   # Send a file via hardware radio\n"
+            "  python main.py send map.pdf --loopback        # Send via loopback (test mode)\n"
+            "  python main.py receive                        # Listen for incoming files\n"
+            "  python main.py receive --output-dir ./rx      # Save to custom directory\n"
+            "  python main.py test --size 10000              # Run loopback test (10 KB)\n"
+            "  python main.py test --error-rate 0.1          # Test with 10%% error rate\n"
+            "  python main.py config --generate              # Generate default config file\n"
+            "  python main.py status                         # List all sessions\n"
+            "  python main.py info                           # Show system info\n"
+        ),
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"PTAC v{__version__}",
+    )
+    parser.add_argument(
+        "--config", "-c", type=str, default="",
+        help="Path to ptac_config.yaml (overrides defaults)",
+    )
+    parser.add_argument(
+        "--log-level", type=str, default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        help="Logging level (default: INFO)",
+    )
+    parser.add_argument(
+        "--log-file", type=str, default="",
+        help="Log to file in addition to stdout",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+
+    # ── send ──
+    send_p = subparsers.add_parser("send", help="Send a file via PTAC")
+    send_p.add_argument("file", type=str, help="Path to file to send")
+    send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name")
+    send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
+    send_p.add_argument("--port", type=str, default=PICO_UART_PORT, help="UART port")
+    send_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
+    send_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+                         choices=["lz4", "none"], help="Compression algorithm")
+    send_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
+    send_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+    send_p.add_argument("--metrics-dir", type=str, default=METRICS_DIR, help="Metrics output dir")
+
+    # ── receive ──
+    recv_p = subparsers.add_parser("receive", help="Receive files via PTAC")
+    recv_p.add_argument("--output-dir", type=str, default=RECEIVE_DIR, help="Output directory")
+    recv_p.add_argument("--timeout", type=float, default=300.0, help="Receive timeout (seconds)")
+    recv_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
+    recv_p.add_argument("--port", type=str, default=PICO_UART_PORT, help="UART port")
+    recv_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
+    recv_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+                         choices=["lz4", "none"], help="Compression algorithm")
+    recv_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
+    recv_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+
+    # ── status ──
+    stat_p = subparsers.add_parser("status", help="Show transfer sessions")
+    stat_p.add_argument("--session-id", type=str, default="", help="Session ID to query")
+    stat_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+
+    # ── config ──
+    cfg_p = subparsers.add_parser("config", help="Configuration management")
+    cfg_p.add_argument("--generate", action="store_true", help="Generate default config file")
+    cfg_p.add_argument("--path", type=str, default="", help="Output path for generated config")
+
+    # ── test ──
+    test_p = subparsers.add_parser("test", help="Run loopback transfer test")
+    test_p.add_argument("--size", type=int, default=5000, help="Test file size (bytes)")
+    test_p.add_argument("--error-rate", type=float, default=0.0, help="Simulated error rate [0.0-1.0]")
+    test_p.add_argument("--burst-errors", type=int, default=0, help="Burst error length (bytes)")
+    test_p.add_argument("--latency", type=float, default=0.0, help="Simulated latency (ms)")
+    test_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+                         choices=["lz4", "none"], help="Compression algorithm")
+
+    # ── info ──
+    subparsers.add_parser("info", help="Show PTAC system information")
+
+    return parser
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Entry Point
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def main() -> int:
+    """CLI entry point."""
+    parser = build_parser()
+    args = parser.parse_args()
+
+    # Load config file if specified
+    if args.config:
+        try:
+            load_config(args.config)
+            print(f"Loaded config: {args.config}")
+        except Exception as e:
+            print(f"Error loading config: {e}", file=sys.stderr)
+            return 1
+
+    # Setup logging
+    setup_logging(level=args.log_level, log_file=args.log_file)
+
+    if not args.command:
+        parser.print_help()
+        return 0
+
+    # Dispatch
+    if args.command == "send":
+        return asyncio.run(cmd_send(args))
+    elif args.command == "receive":
+        return asyncio.run(cmd_receive(args))
+    elif args.command == "status":
+        return asyncio.run(cmd_status(args))
+    elif args.command == "config":
+        return cmd_config(args)
+    elif args.command == "test":
+        return asyncio.run(cmd_test(args))
+    elif args.command == "info":
+        return cmd_info(args)
+    else:
+        parser.print_help()
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

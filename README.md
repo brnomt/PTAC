@@ -1,243 +1,178 @@
-# PTAC - Protocolo de Transmisión de Archivos Críticos
+# 🎯 PTAC - Protocolo de Transmisión de Archivos Críticos
 
-> A radio-frequency emergency file transfer system using low-cost hardware
+> **A resilient, decentralized, and transparent radio-frequency file transfer system for emergency responders.**
+> 
+> *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed.
+
+![PTAC](https://img.shields.io/badge/PTAC-Protocol-blue.svg) ![Hardware](https://img.shields.io/badge/Hardware-Pi_Zero_2W_+_Pico-green.svg) ![RF](https://img.shields.io/badge/RF-433.95_MHz-orange.svg)
 
 ---
 
-## What is PTAC?
+## 📖 Table of Contents
+1. [Overview](#-overview)
+2. [Hardware Architecture](#-hardware-architecture)
+3. [Installation & Flashing](#-installation--flashing)
+   - [Host Setup (Raspberry Pi Zero 2W)](#host-setup-raspberry-pi-zero-2w)
+   - [Firmware Setup (Raspberry Pi Pico)](#firmware-setup-raspberry-pi-pico)
+4. [CLI Usage Guide](#-cli-usage-guide)
+5. [How It Works (The 4-Layer Stack)](#-how-it-works)
+6. [Development & Testing](#-development--testing)
 
-PTAC is a multi-layer communication protocol designed for reliable file transfer over radio-frequency links during emergencies. It runs on affordable hardware (Raspberry Pi Zero 2W + Pi Pico + CC1101 transceiver) and uses forward error correction, ARQ retransmission, and compression to ensure critical data gets through even on degraded links.
+---
 
-## Hardware
+## 🌋 Overview
 
-| Component | Role |
-|---|---|
-| **Raspberry Pi Zero 2W** | Main controller — runs the PTAC Python stack |
-| **Raspberry Pi Pico (RP2040)** | Firmware for SPI control of the CC1101 |
-| **CC1101** | Sub-GHz RF transceiver @ 433.95 MHz, 4-GFSK, 250 kbps |
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an embedded RF system designed to guarantee the **integral, decentralized, and transparent** transmission of critical binary files (like tactical maps, structural plans, medical reports) during natural disasters when conventional telecommunications have collapsed.
 
-## Protocol Stack
+Operating in the **433.95 MHz** ISM band using **4-GFSK at 250 kbps**, PTAC uses an advanced 4-layer protocol stack to prioritize data integrity over speed, ensuring that a file received is **identical bit-by-bit** to the file sent, using cryptographic hashes (SHA-256) and Forward Error Correction (Reed-Solomon).
 
-```
-+---------------------------+
-|       Application         |  LZ4 compression, SHA-256 integrity, file metadata
-+---------------------------+
-|       Transport           |  Selective-Repeat ARQ, sliding window, flow control
-+---------------------------+
-|       Link                |  Reed-Solomon (255,193) FEC, block interleaving, CRC-16
-+---------------------------+
-|       Radio               |  CC1101 driver, async TX/RX, loopback simulator
-+---------------------------+
-```
+---
 
-### Key Specifications
+## 🔩 Hardware Architecture
 
-- **Physical Layer**: 433.95 MHz (Chile ISM), 4-GFSK modulation, 250 kbps
-- **Link Layer**: RS(255,193) correcting up to 31 byte errors, CRC-16-CCITT, block interleaving (depth 16)
-- **Transport Layer**: Selective-Repeat ARQ with window size 8, adaptive timeout (EWMA), max 5 retries
-- **Application Layer**: LZ4 compression, SHA-256 file integrity, JSON metadata
+Each PTAC node costs under **$50 USD** and consists of three main components:
 
-## Project Structure
-
-```
-PTAC/
-  ptac/
-    __init__.py            # Public API, version, config constants
-    config.py              # All protocol constants, FrameType enum, dataclasses
-    exceptions.py          # Custom exception hierarchy
-    radio/
-      __init__.py
-      cc1101.py            # CC1101Config, CC1101RadioBase, LoopbackRadio, RadioManager
-    link/
-      __init__.py
-      codec.py             # CRC-16, ReedSolomonCodec, Interleaver, LinkFrame
-    transport/
-      __init__.py
-      arq.py               # ARQFrame, SelectiveRepeatARQ, FlowController
-    sessions/
-      __init__.py
-      manager.py           # SessionManager (SQLite), generate_session_id
-    app/
-      __init__.py
-      file_transfer.py     # compress/decompress, compute/verify hash, FileMetadata, FileTransfer
-  tests/
-    __init__.py
-    test_e2e.py            # End-to-end integration test
-  smoke_test.py            # Quick 10-point health check
-  README.md
-```
-
-## Quick Start
-
-### 1. Install dependencies
-
-```bash
-pip install reedsolo lz4
-```
-
-### 2. Run the smoke test
-
-```bash
-cd PTAC
-python smoke_test.py
-```
-
-This validates all 10 core components: config, CRC-16, Reed-Solomon, interleaving, link framing, ARQ frames, flow control, session management, LZ4/SHA-256, and loopback radio.
-
-### 3. Run the end-to-end integration test
-
-```bash
-python -m tests.test_e2e
-```
-
-This performs a full-stack file transfer through the LoopbackRadio simulator with simulated loss and errors.
-
-## Testing Without Hardware
-
-The `LoopbackRadio` class simulates a radio link — no CC1101 needed:
-
-```python
-import asyncio
-from ptac.radio.cc1101 import LoopbackRadio
-
-async def demo():
-    # Create a paired TX/RX simulator (0% loss for demo)
-    tx, rx = LoopbackRadio.pair(loss_rate=0.0, delay_ms=5, error_rate=0.0)
-    await tx.initialize()
-    await rx.initialize()
-
-    # Send a message
-    await tx.send(b"HELLO-PTAC")
-    data = await rx.receive(timeout_ms=2000)
-    print(f"Received: {data!r}")
-
-    tx.close()
-    rx.close()
-
-asyncio.run(demo())
-```
-
-### Simulating adverse conditions
-
-```python
-# 10% packet loss, 5ms delay, 3% bit errors
-tx, rx = LoopbackRadio.pair(loss_rate=0.10, delay_ms=5, error_rate=0.03)
-```
-
-## Layer-by-Layer Usage
-
-### Link Layer — CRC, FEC, Interleaving
-
-```python
-from ptac.link.codec import crc16, crc16_append, crc16_check, ReedSolomonCodec, Interleaver
-
-# CRC-16
-crc = crc16(b"hello")
-wrapped = crc16_append(b"hello")  # data + 2-byte CRC
-assert crc16_check(wrapped)
-
-# Reed-Solomon (255,193) — corrects up to 31 byte errors
-rs = ReedSolomonCodec()
-encoded = rs.encode(b"payload data")
-decoded = rs.decode(encoded)  # auto-corrects errors
-
-# Block interleaving (depth=16) — protects against burst errors
-il = Interleaver(depth=16)
-protected = il.interleave(raw_data)
-recovered = il.deinterleave(protected)
-```
-
-### Transport Layer — ARQ & Flow Control
-
-```python
-from ptac.transport.arq import ARQFrame, FlowController
-
-# Fragment data into payload-sized chunks
-fc = FlowController()
-chunks = fc.fragment(large_data, max_payload=193)
-
-# Adaptive timeout (EWMA-based)
-timeout = fc.calculate_window_timeout(rtt_sample=0.15)
-```
-
-### Application Layer — Compression & Integrity
-
-```python
-from ptac.app.file_transfer import compress, decompress, compute_file_hash, verify_hash, FileMetadata
-
-# LZ4 compression
-compressed = compress(raw_data)
-original = decompress(compressed)
-
-# SHA-256 integrity
-file_hash = compute_file_hash("document.pdf")
-verify_hash(file_content, expected_hash)  # raises IntegrityError on mismatch
-
-# File metadata
-meta = FileMetadata.from_file("document.pdf")
-wire_bytes = meta.to_bytes()          # JSON for transmission
-meta_back = FileMetadata.from_bytes(wire_bytes)
-```
-
-### Session Persistence
-
-```python
-from ptac.sessions.manager import SessionManager, generate_session_id
-
-sm = SessionManager(db_path="ptac_sessions.db")
-sid = generate_session_id()
-sm.create_session(sid, peer_address="RADIO-PEER-01")
-sm.update_session(sid, file_name="report.pdf", file_size=2048, status="transferring")
-sm.close_session(sid, status="completed")
-sm.close()
-```
-
-## Running Specific Layer Tests
-
-Each module has a `__main__` self-test block:
-
-```bash
-python -m ptac.link.codec       # Link layer: CRC, RS, interleaving
-python -m ptac.transport.arq    # Transport: ARQ, flow control
-python -m ptac.sessions.manager # Session manager: SQLite CRUD
-python -m ptac.app.file_transfer # App: LZ4, SHA-256, metadata
-python -m ptac.radio.cc1101     # Radio: loopback pair, loss/error injection
-```
-
-## Thesis Timeline
-
-| Phase | Weeks | Focus |
+| Component | Role | Specifications |
 |---|---|---|
-| Documentation & Design | 1-2 (Apr) | Theory, State of the Art, RS+interleaving specs |
-| Python Simulation | 3-5 (Apr) | Reed-Solomon, CRC-32, fragmentation, loopback |
-| Pi Pico Firmware | 6-8 (May) | CC1101 SPI driver, physical frames, RTL-SDR debugging |
-| End-to-End Integration | 9-11 (May-Jun) | Pi Zero + Pi Pico, file transfers, link budget |
-| Validation & Testing | 12-14 (Jun) | FER, PDR, throughput, latency metrics |
-| Final Writing | 15-18 (Jun-Jul) | Proofreading, submission |
+| **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
+| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware to manage real-time SPI communication with the radio. |
+| **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 4-GFSK, 250 kbps, 0 dBm. |
 
-## License
+### Wiring Diagram (Pico ↔ CC1101)
 
-MIT © Bruno (@brnomt)
+| Raspberry Pi Pico | CC1101 | Function |
+|-------------------|--------|---------|
+| `GP2` (Pin 4)     | `SCLK` | SPI Clock |
+| `GP3` (Pin 5)     | `MOSI` | SPI Master Out Slave In |
+| `GP4` (Pin 6)     | `MISO` | SPI Master In Slave Out |
+| `GP5` (Pin 7)     | `CSN`  | SPI Chip Select |
+| `GP6` (Pin 9)     | `GDO0` | Interrupt / Sync word detection |
+| `3V3(OUT)` (Pin 36)| `VCC` | Power (3.3V, **DO NOT USE 5V!**) |
+| `GND` (Pin 38)    | `GND`  | Common Ground |
 
+*The Pi Zero 2W connects to the Pi Pico via USB (Serial/UART at 115200 bps).*
 
-## Test
+---
 
-This section documents the testing approach for PTAC.
+## 🛠️ Installation & Flashing
 
-### Unit Tests
+### Host Setup (Raspberry Pi Zero 2W)
 
-Each module includes a `__main__` entrypoint:
+1. Clone the repository and install the Python dependencies:
+   ```bash
+   git clone https://github.com/brnomt/PTAC.git
+   cd PTAC
+   pip install -r requirements.txt
+   ```
+   *(Dependencies include `reedsolo`, `lz4`, `pyyaml`, and `pyserial-asyncio`)*
 
+2. Generate the default configuration file:
+   ```bash
+   python3 main.py config --generate
+   ```
+
+### Firmware Setup (Raspberry Pi Pico)
+
+The Pico runs a custom MicroPython firmware that acts as a UART-to-SPI bridge for the CC1101.
+
+1. **Install MicroPython on the Pico**:
+   - Hold the `BOOTSEL` button on the Pico while plugging it into your computer via USB.
+   - Download the official MicroPython `.uf2` file from [micropython.org](https://micropython.org/download/rp2-pico/).
+   - Drag and drop the `.uf2` file onto the `RPI-RP2` drive that appears.
+
+2. **Flash the PTAC Firmware**:
+   We provide a helper script using `mpremote` to copy the firmware files to the Pico.
+   ```bash
+   cd firmware/
+   ./flash.sh
+   ```
+   *If you are on Windows, you can manually copy `cc1101_spi.py` and `main.py` using Thonny IDE or `mpremote cp cc1101_spi.py : && mpremote cp main.py :`.*
+
+3. **Verify**: The Pico's onboard LED will flash 3 times on boot, indicating the firmware is running and waiting for UART commands from the Host.
+
+---
+
+## 💻 CLI Usage Guide
+
+The `main.py` script is the primary entry point for using the PTAC protocol.
+
+### Send a File
 ```bash
-python -m ptac.link.codec       # Link layer
-python -m ptac.transport.arq    # Transport layer
-python -m ptac.sessions.manager # Session manager
-python -m ptac.app.file_transfer # Application layer
-python -m ptac.radio.cc1101     # Radio layer
+python3 main.py send /path/to/tactical_map.pdf
+```
+*Options:*
+- `--peer`: Address of the receiving node (default: "RF")
+- `--compression`: Override compression algorithm (default: `lz4`)
+- `--loopback`: Run in loopback simulation mode (no hardware required).
+
+### Receive a File
+```bash
+python3 main.py receive --output-dir ./received_files
+```
+*Listens on the radio for incoming SYN packets and automatically negotiates the transfer.*
+
+### View Transfer Status & Metrics
+All transfers are logged to a local SQLite database (`ptac_sessions.db`).
+```bash
+# List all historical sessions
+python3 main.py status
+
+# View detailed metrics for a specific session
+python3 main.py status --session-id <UUID>
 ```
 
-### Integration Tests
+### Run an End-to-End Simulation
+You can test the entire protocol stack entirely in software (without a Pi Pico or CC1101) by using the Loopback Radio simulator:
+```bash
+python3 main.py test --size 50000 --error-rate 0.01 --latency 10
+```
+
+---
+
+## 🧠 How It Works
+
+PTAC implements a custom 4-layer OSI-inspired stack tailored for critical RF environments.
+
+### 1. Application Layer
+- **Compression**: Files are compressed using LZ4 to reduce airtime.
+- **Integrity**: A complete SHA-256 hash of the *original* file is calculated before transmission.
+- **Metadata**: JSON metadata (name, size, hash) is sent in a dedicated `FILE_META` frame.
+
+### 2. Transport Layer (ARQ)
+- **Fragmentation**: The compressed file is fragmented into small chunks.
+- **Selective-Repeat ARQ**: Uses a sliding window (size 8). If a packet is lost, only that specific packet is retransmitted (NACK), up to 5 times.
+- **Adaptive Timeout**: Uses an Exponentially Weighted Moving Average (EWMA) based on the round-trip time (RTT) to dynamically adjust ACK timeouts.
+
+### 3. Link Layer (FEC & Interleaving)
+This layer ensures that corrupted bits over the air can be repaired without needing a retransmission.
+- **Reed-Solomon RS(255,193)**: Can mathematically repair up to 31 corrupted bytes per packet.
+- **Virtual Padding (Shortened Codes)**: The CC1101 hardware has a strict 255-byte FIFO limit. PTAC uses *Virtual Padding* (66 bytes) to send 127-byte data chunks. Combined with ARQ headers (22B), RS parity (62B), and Link headers (10B), the packet size over the air is exactly 221 bytes—fitting safely inside the hardware limit!
+- **Block Interleaving**: Matrix-based interleaving (depth 16) scatters burst errors across multiple packets.
+- **Software CRC-16**: Added on top of the CC1101's hardware CRC as defense-in-depth.
+
+### 4. Physical Layer
+- **CC1101 Driver**: The Pi Pico firmware configures the CC1101 registers via SPI for 4-GFSK at 250 kbps, handles variable-length packet transmission, and reads RSSI/LQI metrics.
+
+---
+
+## 🧪 Development & Testing
+
+We use `pytest` for rigorous unit and integration testing.
 
 ```bash
-python -m tests.test_e2e       # End-to-end test with LoopbackRadio
+# Run all unit tests
+python3 -m pytest tests/test_ptac.py -v
+
+# Run the End-to-End (E2E) protocol pipeline test
+python3 tests/test_e2e.py --suite
 ```
+
+### Self-Tests
+Each layer module contains an executable `__main__` block that acts as a standalone sandbox test:
+```bash
+python3 -m ptac.link.codec       # Tests CRC, RS, and Interleaving
+python3 -m ptac.transport.arq    # Tests ARQ logic and Window management
+```
+
+---
+*Developed by Bruno Moraga Torres — Ingeniería en Computación e Informática, UNAB (2026).*

@@ -4,15 +4,19 @@ PTAC Configuration Constants
 =============================
 Central configuration for all protocol layers.
 Hardware: CC1101 @ 433.95 MHz, 4-GFSK, 250 kbps.
-Unified: simulation constants + hardware-specific additions.
+
+Supports runtime override via ``ptac_config.yaml``.
+Call ``load_config(path)`` to load a YAML config file.
 """
 
+import os
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import Any, Dict, Optional
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Physical / RF Layer (CC1101)
+# Physical / RF Layer (CC1101) — defaults
 # ═══════════════════════════════════════════════════════════════════════════════
 
 RF_FREQUENCY_HZ = 433_950_000       # 433.95 MHz (Chile ISM band)
@@ -21,11 +25,13 @@ RF_DATA_RATE_BPS = 250_000          # 250 kbps
 RF_DEVIATION_HZ = 158_000           # ±158 kHz deviation (4-GFSK)
 RF_TX_POWER_DBM = 0                 # 0 dBm (lab mode, Aspirant CD3ILE)
 RF_CHANNEL_BW_KHZ = 200             # 200 kHz channel bandwidth
+RF_SYNC_WORD = 0xD391               # Sync word
 
 # Pico UART connection (hardware-only)
 PICO_UART_PORT = "/dev/serial0"     # Pi Zero 2W UART
 PICO_UART_BAUDRATE = 115200
 PICO_UART_TIMEOUT = 0.5             # seconds
+USE_LOOPBACK = False                # Use LoopbackRadio for testing
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -33,7 +39,7 @@ PICO_UART_TIMEOUT = 0.5             # seconds
 # ═══════════════════════════════════════════════════════════════════════════════
 
 MAX_PACKET_SIZE = 255               # Max CC1101 packet (bytes)
-PAYLOAD_MAX_SIZE = 193              # Reed-Solomon (255,193) data capacity
+PAYLOAD_MAX_SIZE = 127              # Data payload size to allow for headers + parity
 RS_NSymbols = 255                   # Reed-Solomon codeword length
 RS_NDATA = 193                      # Reed-Solomon data symbols
 RS_PARITY = RS_NSymbols - RS_NDATA  # 62 parity symbols
@@ -59,9 +65,13 @@ SESSION_ID_BYTES = 16               # Random session ID length
 # Application Layer
 # ═══════════════════════════════════════════════════════════════════════════════
 
+COMPRESSION_ALGO = "lz4"            # "lz4" or "none"
 LZ4_BLOCK_SIZE = 65536              # 64 KiB compression block
 SHA256_DIGEST_BYTES = 32            # SHA-256 hash length
-FILE_METADATA_FIELDS = ["name", "size", "mime_type", "timestamp"]
+FILE_METADATA_FIELDS = ["name", "size", "mime_type", "timestamp", "sha256"]
+MAX_FILE_SIZE = 7_864_320           # ~7.5 MB practical limit (2^16 * 193 - overhead)
+HMAC_ENABLED = False                # HMAC-SHA256/64 authentication
+HMAC_KEY = b""                      # Pre-shared key (bytes)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -69,6 +79,31 @@ FILE_METADATA_FIELDS = ["name", "size", "mime_type", "timestamp"]
 # ═══════════════════════════════════════════════════════════════════════════════
 
 DEFAULT_DB_PATH = "ptac_sessions.db"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Output Directories
+# ═══════════════════════════════════════════════════════════════════════════════
+
+RECEIVE_DIR = "./received"
+METRICS_DIR = "./metrics"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Error Codes (from PTAC.md §CÓDIGOS DE ERROR)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class ErrorCode(IntEnum):
+    """PTAC error codes."""
+    SUCCESS = 0x00
+    TIMEOUT_SYN_ACK = 0x01
+    TIMEOUT_END_ACK = 0x02
+    MAX_RETRANSMISSIONS = 0x03
+    RS_IRREPARABLE = 0x04
+    SHA256_MISMATCH = 0x05
+    HMAC_INVALID = 0x06
+    SESSION_ABORTED = 0x07
+    BUFFER_FULL = 0x08
+    UNKNOWN = 0xFF
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -124,3 +159,208 @@ class TransferMetrics:
 
     def to_dict(self) -> dict:
         return self.__dict__
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# YAML Config Loader
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _deep_get(d: dict, *keys, default=None):
+    """Safely navigate nested dicts."""
+    for key in keys:
+        if isinstance(d, dict):
+            d = d.get(key, default)
+        else:
+            return default
+    return d
+
+
+def load_config(path: str) -> Dict[str, Any]:
+    """Load a YAML config file and apply overrides to module globals.
+
+    Parameters
+    ----------
+    path : str
+        Path to the ``ptac_config.yaml`` file.
+
+    Returns
+    -------
+    dict
+        The parsed YAML configuration.
+    """
+    try:
+        import yaml
+    except ImportError:
+        raise ImportError(
+            "PyYAML is required to load config files. "
+            "Install with: pip install pyyaml"
+        )
+
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Config file not found: {path}")
+
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+
+    # Apply overrides to module globals
+    g = globals()
+
+    # Radio
+    radio = cfg.get("radio", {})
+    if radio.get("frequency_hz") is not None:
+        g["RF_FREQUENCY_HZ"] = int(radio["frequency_hz"])
+    if radio.get("modulation") is not None:
+        g["RF_MODULATION"] = str(radio["modulation"])
+    if radio.get("data_rate_bps") is not None:
+        g["RF_DATA_RATE_BPS"] = int(radio["data_rate_bps"])
+    if radio.get("deviation_hz") is not None:
+        g["RF_DEVIATION_HZ"] = int(radio["deviation_hz"])
+    if radio.get("tx_power_dbm") is not None:
+        g["RF_TX_POWER_DBM"] = int(radio["tx_power_dbm"])
+    if radio.get("channel_bw_khz") is not None:
+        g["RF_CHANNEL_BW_KHZ"] = int(radio["channel_bw_khz"])
+    if radio.get("sync_word") is not None:
+        g["RF_SYNC_WORD"] = int(radio["sync_word"])
+
+    # Hardware
+    hw = cfg.get("hardware", {})
+    if hw.get("uart_port") is not None:
+        g["PICO_UART_PORT"] = str(hw["uart_port"])
+    if hw.get("uart_baudrate") is not None:
+        g["PICO_UART_BAUDRATE"] = int(hw["uart_baudrate"])
+    if hw.get("uart_timeout") is not None:
+        g["PICO_UART_TIMEOUT"] = float(hw["uart_timeout"])
+    if hw.get("use_loopback") is not None:
+        g["USE_LOOPBACK"] = bool(hw["use_loopback"])
+
+    # Link
+    link = cfg.get("link", {})
+    if link.get("max_packet_size") is not None:
+        g["MAX_PACKET_SIZE"] = int(link["max_packet_size"])
+    if link.get("rs_k") is not None:
+        g["RS_NDATA"] = int(link["rs_k"])
+        g["PAYLOAD_MAX_SIZE"] = int(link["rs_k"])
+    if link.get("rs_n") is not None:
+        g["RS_NSymbols"] = int(link["rs_n"])
+    if link.get("rs_parity") is not None:
+        g["RS_PARITY"] = int(link["rs_parity"])
+        g["RS_MAX_CORRECT"] = int(link["rs_parity"]) // 2
+    if link.get("crc_polynomial") is not None:
+        g["CRC_POLY"] = int(link["crc_polynomial"])
+    if link.get("crc_init") is not None:
+        g["CRC_INIT"] = int(link["crc_init"])
+    if link.get("interleave_depth") is not None:
+        g["INTERLEAVE_DEPTH"] = int(link["interleave_depth"])
+
+    # Transport
+    transport = cfg.get("transport", {})
+    if transport.get("window_size") is not None:
+        g["ARQ_WINDOW_SIZE"] = int(transport["window_size"])
+    if transport.get("max_retries") is not None:
+        g["ARQ_MAX_RETRIES"] = int(transport["max_retries"])
+    if transport.get("ack_timeout_ms") is not None:
+        g["ARQ_ACK_TIMEOUT_MS"] = int(transport["ack_timeout_ms"])
+    if transport.get("keepalive_interval_ms") is not None:
+        g["ARQ_KEEPALIVE_INTERVAL_MS"] = int(transport["keepalive_interval_ms"])
+    if transport.get("ewma_alpha") is not None:
+        g["ARQ_FLOW_EWMA_ALPHA"] = float(transport["ewma_alpha"])
+    if transport.get("session_id_bytes") is not None:
+        g["SESSION_ID_BYTES"] = int(transport["session_id_bytes"])
+
+    # Application
+    app = cfg.get("application", {})
+    if app.get("compression") is not None:
+        g["COMPRESSION_ALGO"] = str(app["compression"])
+    if app.get("lz4_block_size") is not None:
+        g["LZ4_BLOCK_SIZE"] = int(app["lz4_block_size"])
+    if app.get("max_file_size") is not None:
+        g["MAX_FILE_SIZE"] = int(app["max_file_size"])
+    if app.get("hmac_enabled") is not None:
+        g["HMAC_ENABLED"] = bool(app["hmac_enabled"])
+    if app.get("hmac_key") is not None:
+        key_str = str(app["hmac_key"])
+        g["HMAC_KEY"] = bytes.fromhex(key_str) if key_str else b""
+
+    # Session
+    session = cfg.get("session", {})
+    if session.get("db_path") is not None:
+        g["DEFAULT_DB_PATH"] = str(session["db_path"])
+
+    # Output
+    output = cfg.get("output", {})
+    if output.get("receive_dir") is not None:
+        g["RECEIVE_DIR"] = str(output["receive_dir"])
+    if output.get("metrics_dir") is not None:
+        g["METRICS_DIR"] = str(output["metrics_dir"])
+
+    return cfg
+
+
+def generate_default_config(path: str) -> None:
+    """Write a default ``ptac_config.yaml`` to *path*.
+
+    Reads the bundled default template and writes it.
+    """
+    import shutil
+    default_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "ptac_config.yaml")
+    if os.path.isfile(default_path):
+        shutil.copy2(default_path, path)
+    else:
+        # Generate inline
+        content = f"""# PTAC Configuration File (auto-generated)
+radio:
+  frequency_hz: {RF_FREQUENCY_HZ}
+  modulation: "{RF_MODULATION}"
+  data_rate_bps: {RF_DATA_RATE_BPS}
+  deviation_hz: {RF_DEVIATION_HZ}
+  tx_power_dbm: {RF_TX_POWER_DBM}
+  channel_bw_khz: {RF_CHANNEL_BW_KHZ}
+  sync_word: 0x{RF_SYNC_WORD:04X}
+
+hardware:
+  uart_port: "{PICO_UART_PORT}"
+  uart_baudrate: {PICO_UART_BAUDRATE}
+  uart_timeout: {PICO_UART_TIMEOUT}
+  use_loopback: {str(USE_LOOPBACK).lower()}
+
+link:
+  max_packet_size: {MAX_PACKET_SIZE}
+  rs_n: {RS_NSymbols}
+  rs_k: {RS_NDATA}
+  rs_parity: {RS_PARITY}
+  rs_max_correct: {RS_MAX_CORRECT}
+  crc_polynomial: 0x{CRC_POLY:04X}
+  crc_init: 0x{CRC_INIT:04X}
+  interleave_depth: {INTERLEAVE_DEPTH}
+
+transport:
+  window_size: {ARQ_WINDOW_SIZE}
+  max_retries: {ARQ_MAX_RETRIES}
+  ack_timeout_ms: {ARQ_ACK_TIMEOUT_MS}
+  keepalive_interval_ms: {ARQ_KEEPALIVE_INTERVAL_MS}
+  ewma_alpha: {ARQ_FLOW_EWMA_ALPHA}
+  session_id_bytes: {SESSION_ID_BYTES}
+
+application:
+  compression: "{COMPRESSION_ALGO}"
+  lz4_block_size: {LZ4_BLOCK_SIZE}
+  sha256_digest_bytes: {SHA256_DIGEST_BYTES}
+  max_file_size: {MAX_FILE_SIZE}
+  hmac_enabled: {str(HMAC_ENABLED).lower()}
+  hmac_key: ""
+
+session:
+  db_path: "{DEFAULT_DB_PATH}"
+  db_wal_mode: true
+
+logging:
+  level: "INFO"
+  file: ""
+  format: "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+output:
+  receive_dir: "{RECEIVE_DIR}"
+  metrics_dir: "{METRICS_DIR}"
+"""
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
