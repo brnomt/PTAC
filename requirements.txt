@@ -1,0 +1,11 @@
+# PTAC — Protocolo de Transmisión de Archivos Críticos
+# Core dependencies
+reedsolo>=1.7.0
+lz4>=4.0.0
+pyserial>=3.5
+
+# Optional: YAML config file support
+pyyaml>=6.0
+
+# Optional: Rich terminal UI (falls back to plain print if absent)
+rich>=13.0
