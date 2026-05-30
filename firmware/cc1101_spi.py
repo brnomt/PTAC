@@ -26,6 +26,10 @@ Comandos:
   WAKE              — despertar CC1101
 """
 
+class TimeoutError(Exception):
+    """Exception raised when an operation times out."""
+    pass
+
 from machine import Pin, SPI
 import time
 import select

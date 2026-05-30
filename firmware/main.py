@@ -19,7 +19,7 @@ Commands:
 """
 
 from machine import Pin
-from cc1101_spi import CC1101
+from cc1101_spi import CC1101, TimeoutError
 import time
 import sys
 import select
