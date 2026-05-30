@@ -21,3 +21,5 @@ test_received/
 .codegraph/
 .commandcode/
 /DOCS/node_modules
+__pycache__/
+*.bin
