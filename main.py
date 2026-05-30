@@ -259,20 +259,20 @@ class PTACNode:
         )
 
         # ── 4. Build metadata ──
-        # Truncate filename if needed to ensure metadata fits in one RS block (171 bytes max)
-        max_name_len = 30
+        # Truncate filename to ensure metadata fits in one RS block (max ~140 bytes total)
+        max_name_len = 20
         short_name = file_name if len(file_name) <= max_name_len else file_name[:max_name_len-3] + "..."
         metadata = {
-            "name": short_name,
-            "size": file_size,
-            "timestamp": int(time.time()),
-            "sha256": file_hash,
+            "n": short_name,
+            "s": file_size,
+            "t": int(time.time()),
+            "h": file_hash[:16], # Shortened hash to fit in single packet
         }
         # Include HMAC tag in metadata for sender authentication
         if self.hmac_key:
             hmac_tag = compute_hmac(original_data, self.hmac_key)
-            metadata["hmac"] = hmac_tag.hex()
-            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
+            metadata["m"] = hmac_tag.hex()[:16]
+            logger.info("HMAC-SHA256 tag: %s", hmac_tag.hex()[:16])
         
         # Use compact JSON to minimise payload size
         meta_bytes = json.dumps(metadata, separators=(',', ':')).encode("utf-8")
@@ -452,17 +452,20 @@ class PTACNode:
                 meta_frame = await self._receive_link_frame(timeout_ms=5000)
                 if meta_frame.frame_type == FrameType.FILE_META:
                     metadata = json.loads(meta_frame.payload.decode("utf-8"))
+                    name = metadata.get("name") or metadata.get("n", "unknown")
+                    size = metadata.get("size") or metadata.get("s", 0)
+                    sha256 = metadata.get("sha256") or metadata.get("h", "")
                     logger.info(
                         "FILE_META: name=%s size=%d sha256=%s…",
-                        metadata["name"],
-                        metadata["size"],
-                        metadata.get("sha256", "?")[:16],
+                        name,
+                        size,
+                        sha256[:16] if sha256 else "?",
                     )
                     self.session_mgr.update_session(
                         session_id,
-                        file_name=metadata["name"],
-                        file_size=metadata["size"],
-                        file_hash=metadata.get("sha256", ""),
+                        file_name=name,
+                        file_size=size,
+                        file_hash=sha256,
                         status="transferring",
                     )
                     break
