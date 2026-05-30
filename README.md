@@ -24,7 +24,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) is an embedded RF system designed to guarantee the **integral, decentralized, and transparent** transmission of critical binary files (like tactical maps, structural plans, medical reports) during natural disasters when conventional telecommunications have collapsed.
 
-Operating in the **433.95 MHz** ISM band using **4-GFSK at 250 kbps**, PTAC uses an advanced 4-layer protocol stack to prioritize data integrity over speed, ensuring that a file received is **identical bit-by-bit** to the file sent, using cryptographic hashes (SHA-256) and Forward Error Correction (Reed-Solomon).
+Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, PTAC uses an advanced 4-layer protocol stack to prioritize data integrity over speed, ensuring that a file received is **identical bit-by-bit** to the file sent, using cryptographic hashes (SHA-256) and Forward Error Correction (Reed-Solomon).
 
 ---
 
@@ -36,7 +36,7 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 |---|---|---|
 | **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
 | **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware to manage real-time SPI communication with the radio. |
-| **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 4-GFSK, 250 kbps, 0 dBm. |
+| **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm. |
 
 ### Wiring Diagram (Pico ↔ CC1101)
 
@@ -151,7 +151,7 @@ This layer ensures that corrupted bits over the air can be repaired without need
 - **Software CRC-16**: Added on top of the CC1101's hardware CRC as defense-in-depth.
 
 ### 4. Physical Layer
-- **CC1101 Driver**: The Pi Pico firmware configures the CC1101 registers via SPI for 4-GFSK at 250 kbps, handles variable-length packet transmission, and reads RSSI/LQI metrics.
+- **CC1101 Driver**: The Pi Pico firmware configures the CC1101 registers via SPI for 2-GFSK at 250 kbps, handles variable-length packet transmission, and reads RSSI/LQI metrics.
 
 ---
 

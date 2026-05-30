@@ -14,7 +14,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) es un sistema embebido de radiofrecuencia diseñado para permitir la transmisión **íntegra, descentralizada y transparente** de archivos binarios críticos entre equipos de primera respuesta durante catástrofes naturales, cuando las infraestructuras de telecomunicaciones convencionales han colapsado (zonas de "silencio digital").
 
-El sistema opera en la banda ISM de **433.95 MHz** usando modulación **4-GFSK a 250 kbps**, con un stack de **4 capas** propietarias que priorizan integridad y robustez sobre velocidad. Cada nodo cuesta menos de **USD 50** en componentes y emplea hardware de código abierto ampliamente disponible.
+El sistema opera en la banda ISM de **433.95 MHz** usando modulación **2-GFSK a 250 kbps**, con un stack de **4 capas** propietarias que priorizan integridad y robustez sobre velocidad. Cada nodo cuesta menos de **USD 50** en componentes y emplea hardware de código abierto ampliamente disponible.
 
 **Frase que resume el proyecto:** *"Autenticidad sin Ocultamiento"* — la información viaja en texto plano (cumpliendo la Ley 18.168 chilena), pero es verificable bit a bit mediante hash criptográfico SHA-256.
 
@@ -69,7 +69,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 3. **Fragmenta** los datos comprimidos en chunks de ≤193 bytes
 4. **Codifica** cada chunk con Reed-Solomon RS(255,193) — corrige hasta 31 bytes erróneos
 5. **Aplica interleaving** (profundidad 16) para dispersar errores en ráfaga
-6. **Transmite** vía radio en 433.95 MHz con 4-GFSK a 250 kbps
+6. **Transmite** vía radio en 433.95 MHz con 2-GFSK a 250 kbps
 7. **Verifica** CRC-16 por trama + SHA-256 end-to-end
 8. **Retransmite** selectivamente (ARQ) solo los paquetes que fallaron
 9. **Registra** toda la sesión en SQLite para trazabilidad
@@ -96,7 +96,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 |---|---|---|---|
 | **Computador embebido** | Raspberry Pi Zero 2W | Orquestador principal | Quad-core ARM A53, 512 MB RAM, ejecuta Python 3.x |
 | **Microcontrolador** | Raspberry Pi Pico (RP2040) | Control del transceptor | Cortex-M0+ @ 133 MHz, 264 KB SRAM, 2 MB Flash |
-| **Transceptor RF** | CC1101 (Texas Instruments) | Modulación/demodulación | Sub-1 GHz, 4-GFSK, 250 kbps, SPI |
+| **Transceptor RF** | CC1101 (Texas Instruments) | Modulación/demodulación | Sub-1 GHz, 2-GFSK, 250 kbps, SPI |
 | **Antena** | Omnidireccional 433 MHz | Radiación/recepción | Sintonizada a banda 430-440 MHz |
 
 ### Interconexiones
@@ -131,7 +131,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 |---|---|---|---|
 | Pi Zero 2W ↔ RP2040 | UART | 115200 bps | Bidireccional |
 | RP2040 ↔ CC1101 | SPI | ≤4 MHz | Bidireccional |
-| CC1101 ↔ Aire | RF 4-GFSK | 250 kbps | Semi-dúplex TDD |
+| CC1101 ↔ Aire | RF 2-GFSK | 250 kbps | Semi-dúplex TDD |
 | PC Diagnóstico ↔ Nodo | UART via USB | 115200 bps | Bidireccional |
 
 ### Topología de despliegue
@@ -142,7 +142,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 │                        │  RF Link │                        │
 │  Pi Zero 2W            │◄───────►│  Pi Zero 2W            │
 │  + RP2040              │433.95 MHz│  + RP2040              │
-│  + CC1101              │ 4-GFSK   │  + CC1101              │
+│  + CC1101              │ 2-GFSK   │  + CC1101              │
 │  + Antena              │250 kbps  │  + Antena              │
 │                        │ TDD      │                        │
 │  PTAC-Node-App         │         │  PTAC-Node-App         │
@@ -182,7 +182,7 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 │  Responsabilidad: corrección de errores, detección corrupción│
 ├────────────────────────────────────────────────────────────┤
 │  CAPA 1 — FÍSICA (RADIO)                                    │
-│  CC1101 · 433.95 MHz · 4-GFSK · 250 kbps · SPI · UART      │
+│  CC1101 · 433.95 MHz · 2-GFSK · 250 kbps · SPI · UART      │
 │  Sync Word: 0xD391 · CRC-16 por hardware                    │
 │  Responsabilidad: transmisión/recepción de paquetes crudos  │
 └────────────────────────────────────────────────────────────┘
@@ -217,9 +217,9 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 | Parámetro | Valor | Justificación |
 |---|---|---|
 | **Frecuencia** | 433.95 MHz | Banda ISM en Chile, atribución primaria 430-440 MHz |
-| **Modulación** | 4-GFSK | 2 bits por símbolo (vs 1 bit en 2-GFSK) |
-| **Deviation** | ±158 kHz | Optimizado para 250 kbps en 4-GFSK |
-| **Raw bitrate** | 250 kbps | Máximo práctico para CC1101 en 4-GFSK |
+| **Modulación** | 2-GFSK | 2 bits por símbolo (vs 1 bit en 2-GFSK) |
+| **Deviation** | ±158 kHz | Optimizado para 250 kbps en 2-GFSK |
+| **Raw bitrate** | 250 kbps | Máximo práctico para CC1101 en 2-GFSK |
 | **Ancho de canal** | 200 kHz | Canalización estándar |
 | **Potencia TX** | 0 dBm (lab) | Modo laboratorio, licencia Aspirant CD3ILE |
 | **Sync Word** | 0xD391 | 16 bits, robusta contra falsos positivos |
@@ -231,7 +231,7 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 
 | Transceptor | Ventaja | ¿Por qué no? |
 |---|---|---|
-| CC1101 | Económico, bien documentado, 4-GFSK nativo | — (seleccionado) |
+| CC1101 | Económico, bien documentado, 2-GFSK nativo | — (seleccionado) |
 | SX1276 (LoRa) | Largo alcance | Solo ~300 bps en modo LoRa; modos FSK limitados |
 | Si4463 | Alta potencia (+20 dBm) | Más caro, documentación más escasa |
 

@@ -21,7 +21,7 @@ Protocolo de Transmisión de Archivos Críticos - a radio-frequency communicatio
 
 - Raspberry Pi Zero 2W: Main controller, runs the application software
 - Raspberry Pi Pico (RP2040): Firmware for controlling the transceiver via SPI
-- CC1101: RF transceiver, 433.95 MHz, 4-GFSK modulation, 250 kbps
+- CC1101: RF transceiver, 433.95 MHz, 2-GFSK modulation, 250 kbps
 
 ## Software Stack
 
@@ -47,7 +47,7 @@ The thesis should follow this standard engineering structure:
 ## Physical Layer
 
 - Frequency: 433.95 MHz (Chile ISM band)
-- Modulation: 4-GFSK
+- Modulation: 2-GFSK
 - Rate: 250 kbps
 - Power: Laboratory mode (low power, Aspirant license CD3ILE)
 
