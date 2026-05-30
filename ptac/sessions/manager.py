@@ -140,10 +140,14 @@ class SessionManager:
     # ── Session CRUD ─────────────────────────────────────────────
 
     def create_session(self, session_id: str, peer_address: str) -> SessionInfo:
-        """Insert a new session and return its :class:`SessionInfo`."""
+        """Insert a new session and return its :class:`SessionInfo`.
+
+        Uses ``INSERT OR IGNORE`` so it is safe to call from both TX and RX
+        sides when they share the same database (e.g. loopback testing).
+        """
         now = time.time()
         self._execute(
-            "INSERT INTO sessions (session_id, peer_address, started_at, status) VALUES (?, ?, ?, 'open')",
+            "INSERT OR IGNORE INTO sessions (session_id, peer_address, started_at, status) VALUES (?, ?, ?, 'open')",
             (session_id, peer_address, now),
         )
         return SessionInfo(

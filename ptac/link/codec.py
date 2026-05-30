@@ -287,9 +287,8 @@ class LinkFrame:
         # 2) De-interleave
         deinterleaved = il.deinterleave(frame.payload)
         # 3) RS decode (correct errors)
+        # reedsolo.decode() returns the original unpadded message — no rstrip needed
         clean_payload = rs.decode(deinterleaved)
-        # Strip potential RS padding (null bytes at end)
-        clean_payload = clean_payload.rstrip(b"\x00")
         return frame, clean_payload
 
 

@@ -133,18 +133,46 @@ def create_radio(
     use_loopback: bool = False,
     port: str = "auto",
     baudrate: int = PICO_UART_BAUDRATE,
+    loopback_role: str = "pair",
+    loopback_port: int = 17012,
 ):
     """Create the appropriate radio instance.
 
-    Returns a LoopbackRadio pair (for testing) or a PicoCC1101Radio
-    (for real hardware).
+    Parameters
+    ----------
+    use_loopback : bool
+        If True, use software loopback instead of real hardware.
+    port : str
+        Serial port for hardware radio (auto-detect if 'auto').
+    baudrate : int
+        UART baudrate for hardware radio.
+    loopback_role : str
+        - ``"pair"`` — in-process LoopbackRadio pair (for ``test`` subcommand).
+        - ``"server"`` — TCP server, binds and waits for client (RX).
+        - ``"client"`` — TCP client, connects to server (TX).
+    loopback_port : int
+        TCP port for inter-process loopback (default 17012).
 
-    If port is 'auto', the Pico serial port is auto-detected.
+    Returns
+    -------
+    (radio, radio_b_or_None) : tuple
+        For in-process pair mode both radios are returned.
+        For TCP/hardware mode only the first radio is returned; second is None.
     """
     if use_loopback:
-        from ptac.radio.loopback import create_loopback_pair
-        radio_a, radio_b = create_loopback_pair(error_rate=0.0)
-        return radio_a, radio_b
+        if loopback_role in ("server", "client"):
+            from ptac.radio.loopback import TCPLoopbackRadio
+            radio = TCPLoopbackRadio(
+                port=loopback_port,
+                server=(loopback_role == "server"),
+                error_rate=0.0,
+                name=f"Node-{'RX' if loopback_role == 'server' else 'TX'}",
+            )
+            return radio, None
+        else:
+            from ptac.radio.loopback import create_loopback_pair
+            radio_a, radio_b = create_loopback_pair(error_rate=0.0)
+            return radio_a, radio_b
     else:
         from ptac.radio.cc1101 import PicoCC1101Radio, detect_pico_port
         if port == "auto":
@@ -492,20 +520,19 @@ class PTACNode:
         )
 
         # ── 6. Verify SHA-256 ──
-        expected_hash = metadata.get("sha256", "")
-        if expected_hash:
+        if sha256:
             actual_hash = hashlib.sha256(data).hexdigest()
-            if actual_hash != expected_hash:
+            if not actual_hash.startswith(sha256):
                 self.session_mgr.close_session(session_id, status="failed")
                 raise IntegrityError(
-                    f"SHA-256 mismatch: expected {expected_hash[:16]}… "
+                    f"SHA-256 mismatch: expected {sha256}… "
                     f"got {actual_hash[:16]}… (Error 0x05)"
                 )
             logger.info("SHA-256 verified ✓")
 
         # ── 7. HMAC verification (optional) ──
         if self.hmac_key:
-            hmac_tag_hex = metadata.get("hmac", "")
+            hmac_tag_hex = metadata.get("hmac") or metadata.get("m", "")
             if not hmac_tag_hex:
                 logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
             else:
@@ -520,7 +547,7 @@ class PTACNode:
                     )
 
         # ── 8. Write to disk ──
-        outpath = os.path.join(output_dir, metadata["name"])
+        outpath = os.path.join(output_dir, name)
         # Avoid overwriting
         base, ext = os.path.splitext(outpath)
         counter = 1
@@ -555,7 +582,7 @@ class PTACNode:
 
         logger.info(
             "RX COMPLETE: %s | %d bytes | %.1f kbps | %.1fs",
-            metadata["name"], len(data),
+            name, len(data),
             metrics.throughput_bps / 1000, duration,
         )
 
@@ -635,7 +662,10 @@ async def cmd_send(args) -> int:
 
     print_banner()
 
-    radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
+    radio, _ = create_radio(
+        use_loopback=args.loopback, port=args.port, baudrate=args.baudrate,
+        loopback_role="client", loopback_port=args.loopback_port,
+    )
     await radio.initialize()
 
     node = PTACNode(
@@ -736,7 +766,10 @@ async def cmd_receive(args) -> int:
 
     print_banner()
 
-    radio, _ = create_radio(use_loopback=args.loopback, port=args.port, baudrate=args.baudrate)
+    radio, _ = create_radio(
+        use_loopback=args.loopback, port=args.port, baudrate=args.baudrate,
+        loopback_role="server", loopback_port=args.loopback_port,
+    )
     await radio.initialize()
 
     node = PTACNode(
@@ -1064,6 +1097,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--identify", type=str, default="", help="Identify station via Morse code before sending")
     send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name")
     send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
+    send_p.add_argument("--loopback-port", type=int, default=17012, help="TCP port for inter-process loopback")
     send_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
     send_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
     send_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
@@ -1084,6 +1118,7 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--output-dir", type=str, default=RECEIVE_DIR, help="Output directory")
     recv_p.add_argument("--timeout", type=float, default=300.0, help="Receive timeout (seconds)")
     recv_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
+    recv_p.add_argument("--loopback-port", type=int, default=17012, help="TCP port for inter-process loopback")
     recv_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
     recv_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
     recv_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,

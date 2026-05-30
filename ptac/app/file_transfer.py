@@ -23,9 +23,6 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 from ptac.config import (
-    LZ4_BLOCK_SIZE,
-    SHA256_DIGEST_BYTES,
-    FILE_METADATA_FIELDS,
     FrameType,
     TransferMetrics,
 )
@@ -56,7 +53,7 @@ def compress(data: bytes) -> bytes:
     try:
         return lz4frame.compress(
             data,
-            block_size=LZ4_BLOCK_SIZE,
+            block_size=lz4frame.BLOCKSIZE_MAX64KB,
             block_linked=True,
             content_checksum=True,
         )

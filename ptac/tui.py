@@ -247,6 +247,7 @@ if TEXTUAL_AVAILABLE:
                 "port": self.query_one("#input_port", Input).value.strip() or "auto",
                 "baudrate": baud,
                 "loopback": self.query_one("#switch_loopback", Switch).value,
+                "loopback_port": 17012,
                 "timeout": timeout_val,
                 "compression": compression,
                 "hmac_key": self.query_one("#input_hmac", Input).value.strip(),
