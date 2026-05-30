@@ -86,7 +86,7 @@ class ReedSolomonCodec:
                 "Install with:  pip install reedsolo"
             )
         self.nsym = nsym
-        self._rs = reedsolo.RSCodec(nsym)
+        self._rs = reedsolo.RSCodec(nsym, nsize=RS_NSymbols)
 
     def encode(self, data: bytes) -> bytes:
         """Encode *data* with RS parity, returning the full codeword."""
