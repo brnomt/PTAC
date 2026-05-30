@@ -3,7 +3,7 @@
 PTAC Configuration Constants
 =============================
 Central configuration for all protocol layers.
-Hardware: CC1101 @ 433.95 MHz, 4-GFSK, 250 kbps.
+Hardware: CC1101 @ 433.95 MHz, 2-GFSK, 250 kbps.
 
 Supports runtime override via ``ptac_config.yaml``.
 Call ``load_config(path)`` to load a YAML config file.
@@ -20,9 +20,9 @@ from typing import Any, Dict, Optional
 # ═══════════════════════════════════════════════════════════════════════════════
 
 RF_FREQUENCY_HZ = 433_950_000       # 433.95 MHz (Chile ISM band)
-RF_MODULATION = "4-GFSK"
+RF_MODULATION = "2-GFSK"
 RF_DATA_RATE_BPS = 250_000          # 250 kbps
-RF_DEVIATION_HZ = 158_000           # ±158 kHz deviation (4-GFSK)
+RF_DEVIATION_HZ = 158_000           # ±158 kHz deviation (2-GFSK)
 RF_TX_POWER_DBM = 0                 # 0 dBm (lab mode, Aspirant CD3ILE)
 RF_CHANNEL_BW_KHZ = 200             # 200 kHz channel bandwidth
 RF_SYNC_WORD = 0xD391               # Sync word

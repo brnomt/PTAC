@@ -984,7 +984,7 @@ def cmd_info(_args) -> int:
     print(f"  Author:       Bruno Moraga Torres")
     print(f"  University:   UNAB — Ingeniería en Computación e Informática")
     print(f"  Frequency:    433.95 MHz (ISM Chile)")
-    print(f"  Modulation:   4-GFSK @ 250 kbps")
+    print(f"  Modulation:   2-GFSK @ 250 kbps")
     print(f"  FEC:          Reed-Solomon RS(255,193) — 31 byte correction")
     print(f"  Integrity:    CRC-16-CCITT + SHA-256 end-to-end")
     print(f"  Compression:  LZ4 (30-50% reduction)")

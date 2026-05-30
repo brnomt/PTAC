@@ -749,7 +749,7 @@ class TestConfig(unittest.TestCase):
             with open(path) as f:
                 content = f.read()
             self.assertIn("433950000", content)
-            self.assertIn("4-GFSK", content)
+            self.assertIn("2-GFSK", content)
         finally:
             os.unlink(path)
 

@@ -153,7 +153,7 @@ if TEXTUAL_AVAILABLE:
 
                     with Horizontal(classes="row"):
                         yield Label("Modulation:", classes="label-title")
-                        yield Label("4-GFSK", classes="static-value")
+                        yield Label("2-GFSK", classes="static-value")
                         yield Label("(Requires Firmware Mod to change)", classes="dim-label")
 
                     with Horizontal(classes="row"):

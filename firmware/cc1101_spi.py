@@ -7,7 +7,7 @@ Expone comandos por UART para que el Pi Zero 2W (host) envíe/reciba paquetes.
 
 Hardware:
   - Pi Pico (RP2040)
-  - CC1101 (433.95 MHz, 4-GFSK, 250 kbps)
+  - CC1101 (433.95 MHz, 2-GFSK, 250 kbps)
   - SPI0: SCK=GP2, MOSI=GP3, MISO=GP4, CSN=GP5
   - GDO0=GP6 (interrupción de paquete recibido), GDO2=GP7 (opcional)
 
@@ -160,7 +160,7 @@ MARCSTATE_NAMES = {
 class CC1101:
     """MicroPython driver for the CC1101 sub-1GHz transceiver."""
 
-    # ── PTAC Radio Configuration (433.95 MHz, 4-GFSK, 250 kbps) ──────────
+    # ── PTAC Radio Configuration (433.95 MHz, 2-GFSK, 250 kbps) ──────────
     # Generated with SmartRF Studio for 26 MHz crystal
     PTAC_CONFIG = [
         (CC1101_IOCFG0,   0x06),   # GDO0 asserts on sync word detection
@@ -180,7 +180,7 @@ class CC1101:
         (CC1101_FREQ0,    0x62),
         (CC1101_MDMCFG4,  0x2D),   # DRATE_E = 13, DRATE_M = 45 → 250 kbps
         (CC1101_MDMCFG3,  0x3B),   # DRATE_M[7:0]
-        (CC1101_MDMCFG2,  0x13),   # 4-GFSK, 30/32 sync bits
+        (CC1101_MDMCFG2,  0x13),   # 2-GFSK, 30/32 sync bits
         (CC1101_MDMCFG1,  0x22),   # FEC disabled, 4 preamble bytes
         (CC1101_MDMCFG0,  0xF8),   # Channel spacing (not critical)
         (CC1101_DEVIATN,  0x62),   # Deviation = 158 kHz
