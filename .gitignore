@@ -23,3 +23,12 @@ test_received/
 /DOCS/node_modules
 __pycache__/
 *.bin
+
+# Temporary test files
+test_*.py
+test.txt
+tmp*.bin
+
+# Generated reports
+premortem/
+compliance/

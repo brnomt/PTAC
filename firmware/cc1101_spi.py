@@ -177,7 +177,7 @@ class CC1101:
         (CC1101_FSCTRL0,  0x00),
         (CC1101_FREQ2,    0x10),   # Base frequency = 433.95 MHz
         (CC1101_FREQ1,    0xB1),
-        (CC1101_FREQ0,    0x50),
+        (CC1101_FREQ0,    0x4D),
         (CC1101_MDMCFG4,  0x2D),   # DRATE_E = 13, DRATE_M = 45 → 250 kbps
         (CC1101_MDMCFG3,  0x3B),   # DRATE_M[7:0]
         (CC1101_MDMCFG2,  0x13),   # 2-GFSK, 30/32 sync bits
@@ -473,8 +473,7 @@ class CC1101:
     def send_morse(self, callsign: str, wpm: int = 20):
         """Send a callsign via CW (Morse code) using OOK/ASK modulation.
         
-        Temporarily reconfigures the CC1101 to asynchronous serial mode
-        and directly toggles the TX carrier via the GDO0 pin.
+        Uses direct TX mode control to key the carrier on/off.
         """
         MORSE_CODE = {
             'A': '.-', 'B': '-...', 'C': '-.-.', 'D': '-..', 'E': '.',
@@ -490,44 +489,30 @@ class CC1101:
         # Calculate dot time based on WPM (PARIS standard)
         dot_ms = int(1200 / wpm)
         
-        # Save old configuration
-        old_mdmcfg2 = self._spi_write(CC1101_MDMCFG2 | 0x80)
-        old_pktctrl0 = self._spi_write(CC1101_PKTCTRL0 | 0x80)
-        
-        # Set CC1101 to OOK (0x30) and Asynchronous serial mode (0x32)
-        self._spi_write(CC1101_MDMCFG2, 0x30)
-        self._spi_write(CC1101_PKTCTRL0, 0x32)
-        
-        # Configure GDO0 as an output to drive the TX signal directly
-        self._gdo0 = Pin(self._gdo0_pin_num, Pin.OUT, value=0)
-        
-        # Start TX (will output pure carrier when GDO0 is HIGH)
-        self._command_strobe(CC1101_STX)
-        time.sleep_ms(10) # Wait for PLL lock
+        # Ensure we start in IDLE state
+        self._command_strobe(CC1101_SIDLE)
+        time.sleep_ms(1)
         
         for char in callsign.upper():
             if char in MORSE_CODE:
                 code = MORSE_CODE[char]
                 for symbol in code:
-                    self._gdo0.value(1) # Carrier ON
+                    # Key down - enter TX mode (carrier ON)
+                    self._command_strobe(CC1101_STX)
+                    time.sleep_us(500)  # Wait for PLL lock (~500 us typical)
                     time.sleep_ms(dot_ms if symbol == '.' else dot_ms * 3)
-                    self._gdo0.value(0) # Carrier OFF
+                    
+                    # Key up - exit TX mode (carrier OFF)
+                    self._command_strobe(CC1101_SIDLE)
+                    time.sleep_us(100)  # Brief settling time
                     time.sleep_ms(dot_ms) # Intra-character gap
-                time.sleep_ms(dot_ms * 2) # Inter-character gap (1 + 2 = 3 total)
+                    
+                time.sleep_ms(dot_ms * 2) # Inter-character gap (total 3 dot times)
             elif char == ' ':
-                time.sleep_ms(dot_ms * 6) # Inter-word gap (1 + 6 = 7 total)
-                
-        # Return to IDLE
-        self._command_strobe(CC1101_SIDLE)
+                time.sleep_ms(dot_ms * 6) # Inter-word gap (total 7 dot times)
         
-        # Restore pin and registers
-        self._gdo0 = Pin(self._gdo0_pin_num, Pin.IN)
-        self._spi_write(CC1101_IOCFG0, 0x06)
-        self._spi_write(CC1101_MDMCFG2, old_mdmcfg2)
-        self._spi_write(CC1101_PKTCTRL0, old_pktctrl0)
-        self._spi_write(CC1101_FREND0, old_frend0)
-        # Restore original PATABLE (single entry for normal operation)
-        self._spi_write_burst(0x7E, bytes([0xC0]))
+        # Ensure we're idle at the end
+        self._command_strobe(CC1101_SIDLE)
 
     def close(self):
         """Power down the CC1101."""
