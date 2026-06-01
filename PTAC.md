@@ -252,6 +252,103 @@ Canales de 200 kHz dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo o
 
 El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (desarrollo) y **C++ con Pico SDK** (producción). Maneja timing de radio en tiempo real. Se comunica con la Pi Zero 2W vía UART a 115200 bps mediante un protocolo de comandos texto (INIT, TX, RX, RSSI, STATUS, RESET, SLEEP, WAKE, VER).
 
+### Realidades de la Capa Física
+
+La especificación teórica asume condiciones ideales. En la práctica, el hardware RF presenta imperfecciones inherentes que todo operador y desarrollador debe conocer.
+
+#### Tolerancia del cristal oscilador
+
+El CC1101 utiliza un cristal de **26 MHz** como referencia de frecuencia. Los cristales económicos (como los usados en módulos CC1101 COTS) tienen una tolerancia típica de **±10 a ±30 ppm** (partes por millón) a 25 °C.
+
+| Calidad del cristal | Tolerancia | Offset máximo a 433.95 MHz |
+|---|---|---|
+| Estándar (económico) | ±30 ppm | ±13 kHz |
+| Intermedio | ±15 ppm | ±6.5 kHz |
+| TCXO (compensado) | ±2.5 ppm | ±1.1 kHz |
+
+**Impacto en PTAC:** Con un cristal de ±30 ppm, la frecuencia real puede estar hasta **±13 kHz** lejos de los 433.95 MHz teóricos. Esto es aceptable para operación en la banda ISM de 430-440 MHz (10 MHz de ancho), pero ambos nodos deben estar dentro del ancho de canal del receptor (200 kHz) para comunicarse.
+
+#### Offset de frecuencia observado
+
+Durante las pruebas con RTL-SDR, se observó un offset de **~40 kHz** respecto a la frecuencia teórica (433.990600 MHz vs 433.95 MHz). Esto corresponde a **~92 ppm**, lo que sugiere que el cristal del módulo probado tiene una tolerancia superior al promedio o que factores adicionales (capacidad de carga del PCB, envejecimiento) contribuyen al desvío.
+
+**Cálculo de los registros FREQ del CC1101:**
+
+```
+FREQ = (f_objetivo / f_cristal) × 2²⁴
+
+Para 433.95 MHz con cristal de 26 MHz:
+FREQ = (433.95e6 / 26e6) × 16,777,216 = 279,361,937
+     = 0x10B14D
+
+Registros: FREQ2=0x10, FREQ1=0xB1, FREQ0=0x4D
+```
+
+Un error de un solo conteo en FREQ0 equivale a **~100 kHz** de desvío. La verificación con RTL-SDR o contador de frecuencia es **obligatoria** tras cualquier cambio en estos registros.
+
+#### Emisiones armónicas y espurias
+
+Todo transmisor RF real genera energía en frecuencias distintas a la fundamental. El CC1101 no es la excepción:
+
+| Tipo | Frecuencia | Atenuación típica | Causa |
+|---|---|---|---|
+| **2° armónico** | 867.9 MHz | -40 a -50 dBc | No linealidad del PA |
+| **3° armónico** | 1,301.85 MHz | -50 a -60 dBc | No linealidad del PA |
+| **Espurias del PLL** | Fundamental ± n×f_ref | -60 a -70 dBc | Synthesizer spurs |
+| **Bandas laterales** | Fundamental ± f_data | Depende de modulación | Artifacts de modulación |
+
+> **Nota:** dBc = decibeles respecto al carrier. Un spur a -40 dBc tiene 10,000 veces menos potencia que la señal principal.
+
+Estas emisiones son **normales y esperadas**. El CC1101 cumple con los requisitos de la banda ISM según el datasheet de TI. En un analizador de espectro (o RTL-SDR con escala logarítmica), las espurias aparecen como picos pequeños alrededor de la fundamental y son **40-50 dB más débiles**. No causan interferencia a niveles de potencia normales (0 dBm en laboratorio).
+
+**Mitigación:** Para aplicaciones de campo con mayor potencia, se recomienda un filtro paso bajo (LPF) de 450 MHz a la salida del CC1101 para suprimir armónicos.
+
+#### Tiempo de bloqueo del PLL (PLL Lock Time)
+
+Cuando el CC1101 transiciona de IDLE a TX (o RX), el sintetizador de frecuencia (PLL) necesita un tiempo para estabilizarse en la frecuencia objetivo. Este es el **PLL lock time**.
+
+| Transición | Tiempo típico | Tiempo máximo |
+|---|---|---|
+| IDLE → TX | ~40 µs | ~150 µs |
+| IDLE → RX | ~40 µs | ~150 µs |
+| SLEEP → TX | ~750 µs | ~1000 µs |
+
+**Impacto en Morse code (CW):** Cada vez que se keyea el transmisor (STX), hay un retardo de ~50-150 µs antes de que la señal RF sea estable. A 20 WPM, un punto dura 60 ms — el PLL lock time es despreciable (<0.3% del punto). Sin embargo, a velocidades muy altas (>50 WPM), este retardo podría distorsionar los símbolos más cortos.
+
+**Impacto en TDD:** La transición IDLE→TX→IDLE entre paquetes introduce un overhead de ~150 µs por transición. A 250 kbps, esto equivale a ~5 bytes de overhead por paquete — negligible frente a los 255 bytes de payload.
+
+#### Deriva térmica (Temperature Drift)
+
+La frecuencia del cristal varía con la temperatura. Los cristales AT-cut (los más comunes en módulos CC1101) tienen una curva de deriva parabólica:
+
+```
+Δf/f = a₀ + a₁(T - T₀) + a₂(T - T₀)² + a₃(T - T₀)³
+```
+
+| Rango de temperatura | Deriva típica | Offset a 433.95 MHz |
+|---|---|---|
+| 0 °C a +50 °C | ±5 ppm | ±2.2 kHz |
+| -20 °C a +70 °C | ±15 ppm | ±6.5 kHz |
+| -40 °C a +85 °C | ±30 ppm | ±13 kHz |
+
+El punto de inflexión (turnover temperature) suele estar entre **+25 °C y +35 °C**, donde la deriva es mínima.
+
+**Impacto en PTAC:** En operación de campo post-desastre, las temperaturas pueden variar significativamente (día/noche, interior/exterior). Sin embargo, la deriva térmica es **lenta** (minutos a horas) y el ancho de canal de 200 kHz absorbe fácilmente offsets de ±13 kHz. El **autocal del CC1101** (habilitado por defecto en MCSM0=0x18) recalibra el VCO en cada transición IDLE→TX/RX, compensando parcialmente la deriva.
+
+**Escenario crítico:** Si dos nodos están a temperaturas muy diferentes (ej: uno en interior a 20 °C y otro en exterior a -10 °C), el offset diferencial puede ser de hasta **±20 kHz**. Esto sigue siendo muy inferior al ancho de canal de 200 kHz y no debería causar pérdida de comunicación.
+
+#### Resumen de márgenes de seguridad
+
+| Parámetro | Valor teórico | Margen real | Dentro de spec |
+|---|---|---|---|
+| Frecuencia central | 433.95 MHz | 433.95 ± 0.04 MHz | ✅ ±0.01% |
+| Ancho de canal | 200 kHz | Offset máx ~40 kHz | ✅ 20% del canal |
+| Armónicos | 0 (ideal) | -40 a -50 dBc | ✅ ISM compliant |
+| PLL lock | 0 (ideal) | ~150 µs | ✅ <0.3% del punto CW |
+| Deriva térmica | 0 (ideal) | ±13 kHz (-40 a +85 °C) | ✅ <7% del canal |
+
+**Conclusión:** Las imperfecciones físicas del hardware están **dentro de los márgenes operativos** del diseño PTAC. El ancho de canal de 200 kHz y el autocal del CC1101 proporcionan suficiente margen para absorber tolerancias de cristal, deriva térmica y offsets de registro sin pérdida de comunicación.
+
 ---
 
 ## 🔗 CAPA 2 — ENLACE
