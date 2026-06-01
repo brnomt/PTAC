@@ -525,6 +525,9 @@ class CC1101:
         self._spi_write(CC1101_IOCFG0, 0x06)
         self._spi_write(CC1101_MDMCFG2, old_mdmcfg2)
         self._spi_write(CC1101_PKTCTRL0, old_pktctrl0)
+        self._spi_write(CC1101_FREND0, old_frend0)
+        # Restore original PATABLE (single entry for normal operation)
+        self._spi_write_burst(0x7E, bytes([0xC0]))
 
     def close(self):
         """Power down the CC1101."""
