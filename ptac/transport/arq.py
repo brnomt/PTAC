@@ -89,9 +89,17 @@ class ARQFrame:
         offset = 6
         sid = data[offset : offset + sid_len].decode("utf-8") if sid_len else ""
         offset += sid_len
+        if offset + payload_len > len(data):
+            raise TransportError(
+                f"ARQ frame payload truncated: expected {payload_len}, got {len(data) - offset}"
+            )
         payload = data[offset : offset + payload_len]
+        try:
+            frame_type_enum = FrameType(frame_type)
+        except ValueError:
+            raise TransportError(f"Invalid frame type byte: 0x{frame_type:02X}")
         return cls(
-            frame_type=FrameType(frame_type),
+            frame_type=frame_type_enum,
             seq=seq,
             payload=payload,
             session_id=sid,
@@ -502,9 +510,11 @@ class FlowController:
         If *rtt_sample* is given, the internal EWMA is updated first.
         """
         if rtt_sample is not None:
+            # RFC 6298: update deviation first using current delta
             delta = rtt_sample - self._rtt_estimate
-            self._rtt_estimate += self._rtt_alpha * delta
             self._rtt_dev += self._rtt_beta * (abs(delta) - self._rtt_dev)
+            # Then update SRTT
+            self._rtt_estimate += self._rtt_alpha * delta
         return self._rtt_estimate + 4.0 * self._rtt_dev
 
     def get_metrics(self) -> dict:

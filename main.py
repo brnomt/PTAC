@@ -372,17 +372,9 @@ class PTACNode:
 
         bytes_sent += sum(len(c) for c in chunks)
 
-        # ── 9. Send FILE_END ──
-        end_frame = self._ARQFrame(
-            frame_type=FrameType.FILE_END,
-            seq=total_chunks,
-            payload=b"",
-            session_id=session_id,
-        )
-        await self._send_link_frame(end_frame)
-        frames_sent += 2  # META + END frames
-        frames_acked += 2
-        logger.info("FILE_END sent")
+        # ── 9. FILE_END already sent by arq.send() ──
+        frames_sent += 1  # META frame only
+        frames_acked += 1
 
         # ── 10. Metrics ──
         end_time = time.time()

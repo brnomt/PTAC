@@ -328,13 +328,13 @@ class FileTransfer:
           4. Write to disk
           5. Return output filepath
         """
-        chunks: List[bytes] = []
-        while True:
-            frame_type, seq, payload = await self._recv(timeout_ms=10000)
-            if frame_type == FrameType.FILE_DATA:
-                chunks.append(payload)
-            elif frame_type == FrameType.FILE_END:
-                break
+        # Use ARQ for reliable reception
+        arq = self._arq or self._build_arq()
+        try:
+            chunks = await arq.receive(timeout_per_frame=10.0)
+        except Exception as exc:
+            logger.error("ARQ receive failed: %s", exc)
+            raise
 
         # Reassemble
         compressed = b"".join(chunks)

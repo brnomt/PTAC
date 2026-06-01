@@ -170,14 +170,14 @@ class CC1101:
         (CC1101_SYNC0,    0x91),   # Sync word low byte (0xD391)
         (CC1101_PKTLEN,   0xFF),   # Max packet length (variable length mode)
         (CC1101_PKTCTRL1, 0x04),   # Append status, no addr check
-        (CC1101_PKTCTRL0, 0x04),   # Fixed length mode, CRC-16 enabled
+        (CC1101_PKTCTRL0, 0x05),   # Variable length mode, CRC-16 enabled
         (CC1101_ADDR,     0x00),   # Device address (not used)
         (CC1101_CHANNR,   0x00),   # Channel 0
         (CC1101_FSCTRL1,  0x06),   # IF = 152.3 kHz
         (CC1101_FSCTRL0,  0x00),
         (CC1101_FREQ2,    0x10),   # Base frequency = 433.95 MHz
-        (CC1101_FREQ1,    0xA7),
-        (CC1101_FREQ0,    0x62),
+        (CC1101_FREQ1,    0xB1),
+        (CC1101_FREQ0,    0x50),
         (CC1101_MDMCFG4,  0x2D),   # DRATE_E = 13, DRATE_M = 45 → 250 kbps
         (CC1101_MDMCFG3,  0x3B),   # DRATE_M[7:0]
         (CC1101_MDMCFG2,  0x13),   # 2-GFSK, 30/32 sync bits
@@ -242,14 +242,19 @@ class CC1101:
         self._select()
         time.sleep_us(1)
         if data is None:
-            # Read: send addr | 0x80, read one byte
-            result = self._spi.read(1, addr | 0x80)
+            # Read: 2-byte full-duplex transaction
+            # Byte 1: send addr|0x80, receive status byte
+            # Byte 2: send dummy 0x00, receive register value
+            wbuf = bytes([addr | 0x80, 0x00])
+            rbuf = bytearray(2)
+            self._spi.write_readinto(wbuf, rbuf)
+            self._deselect()
+            return rbuf[1]  # rbuf[0]=status, rbuf[1]=register value
         else:
             # Write: send addr, then data byte
             self._spi.write(bytes([addr, data]))
-            result = None
-        self._deselect()
-        return result[0] if result else None
+            self._deselect()
+            return None
 
     def _spi_write_burst(self, addr, data):
         """Burst write to FIFO or configuration."""
@@ -442,6 +447,16 @@ class CC1101:
         # Return to IDLE
         self._command_strobe(CC1101_SIDLE)
 
+        # PKTCTRL1=0x04 appends 2 status bytes: RSSI + LQI|CRC_OK
+        if rxbytes >= 3:
+            lqi_byte = packet[-1]
+            crc_ok = (lqi_byte & 0x80) != 0
+            if not crc_ok:
+                raise ValueError("CRC check failed on received packet")
+            # Strip length byte (first) and status bytes (last 2)
+            return bytes(packet[1:-2])
+        
+        # If packet too short for status bytes, return as-is
         return bytes(packet)
 
     def sleep(self):
@@ -507,6 +522,7 @@ class CC1101:
         
         # Restore pin and registers
         self._gdo0 = Pin(self._gdo0_pin_num, Pin.IN)
+        self._spi_write(CC1101_IOCFG0, 0x06)
         self._spi_write(CC1101_MDMCFG2, old_mdmcfg2)
         self._spi_write(CC1101_PKTCTRL0, old_pktctrl0)
 

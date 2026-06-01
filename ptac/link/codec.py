@@ -261,6 +261,10 @@ class LinkFrame:
         """
         rs = self._get_rs()
         il = self._get_il()
+        if len(payload) > RS_NDATA:
+            raise ValueError(
+                f"Payload length {len(payload)} exceeds RS_NDATA ({RS_NDATA})"
+            )
         # 1) RS-encode the payload
         rs_encoded = rs.encode(payload)
         # 2) Interleave
