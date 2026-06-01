@@ -135,31 +135,38 @@ COMMANDS = {
 
 def dispatch(line: str) -> str:
     """Parse and execute a command line. Returns response string."""
-    line = line.strip()
-    if not line:
-        return "ERR empty command"
-
-    parts = line.split(":", 1)
-    cmd_name = parts[0].upper()
-    arg = parts[1] if len(parts) > 1 else ""
-
-    handler = COMMANDS.get(cmd_name)
-    if handler is None:
-        return f"ERR unknown command: {cmd_name}"
-
     try:
+        line = line.strip()
+        if not line:
+            return "ERR empty command"
+
+        parts = line.split(":", 1)
+        cmd_name = parts[0].upper()
+        arg = parts[1] if len(parts) > 1 else ""
+
+        handler = COMMANDS.get(cmd_name)
+        if handler is None:
+            return f"ERR unknown command: {cmd_name}"
+
         # Special handling for commands with arguments
         if cmd_name == "TX":
+            if not arg:
+                return "ERR TX missing hex data"
             return handler(arg)
         elif cmd_name == "RX":
-            timeout = int(arg) if arg else 2000
+            try:
+                timeout = int(arg) if arg else 2000
+            except ValueError:
+                return f"ERR RX invalid timeout: {arg}"
             return handler(timeout)
         elif cmd_name == "MORSE":
+            if not arg:
+                return "ERR MORSE missing text"
             return handler(arg)
         else:
             return handler()
     except Exception as e:
-        return f"ERR {cmd_name} {e}"
+        return f"ERR dispatch: {e}"
 
 
 # ── Main loop ───────────────────────────────────────────────────────────────

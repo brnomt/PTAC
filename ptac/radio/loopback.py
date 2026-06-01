@@ -137,6 +137,9 @@ class LoopbackRadio(CC1101RadioBase):
     def _inject_errors(self, data: bytes) -> bytes:
         """Inject random byte errors to simulate a noisy channel."""
         corrupted = bytearray(data)
+        if len(corrupted) == 0:
+            return bytes(corrupted)  # Cannot inject errors into empty packet
+        
         if self._burst_error_len > 0:
             # Burst error: corrupt a contiguous block
             start = random.randint(0, max(0, len(corrupted) - self._burst_error_len))
@@ -362,6 +365,9 @@ class TCPLoopbackRadio(CC1101RadioBase):
     def _inject_errors(self, data: bytes) -> bytes:
         """Inject random byte errors to simulate a noisy channel."""
         corrupted = bytearray(data)
+        if len(corrupted) == 0:
+            return bytes(corrupted)  # Cannot inject errors into empty packet
+        
         if self._burst_error_len > 0:
             start = random.randint(0, max(0, len(corrupted) - self._burst_error_len))
             for i in range(start, min(start + self._burst_error_len, len(corrupted))):

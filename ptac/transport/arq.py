@@ -31,18 +31,37 @@ logger = logging.getLogger(__name__)
 
 
 # =====================================================================
+#  Sequence Number Helpers (modular arithmetic for wraparound)
+# =====================================================================
+
+
+def seq_before(a: int, b: int) -> bool:
+    """Return True if sequence *a* comes before sequence *b* (modular 16-bit)."""
+    return ((a - b) & 0xFFFF) > 0x8000
+
+
+def seq_diff(a: int, b: int) -> int:
+    """Return (a - b) mod 65536."""
+    return (a - b) & 0xFFFF
+
+
+# =====================================================================
 #  Session State Machine
 # =====================================================================
 
 
 class SessionState(IntEnum):
-    """Transfer session states per spec §SESIONES."""
+    """Transfer session states per spec §SESIONES.
+    
+    Note: SYN_SENT, SYNCED, and WAIT_ACK are reserved for future
+    session handshake implementation (SYN/SYN-ACK protocol).
+    """
     IDLE = 0
-    SYN_SENT = 1
-    SYNCED = 2
+    SYN_SENT = 1   # Reserved: future SYN handshake
+    SYNCED = 2     # Reserved: future handshake complete
     TX_DATA = 3
     TX_END = 4
-    WAIT_ACK = 5
+    WAIT_ACK = 5   # Reserved: future FILE_ACK wait state
     COMPLETED = 6
     FAILED = 7
 
@@ -297,12 +316,10 @@ class SelectiveRepeatARQ:
             self.frames_acked += 1
             logger.debug("ACK seq=%d", ack_seq)
 
-            # Advance send base
+            # Advance send base and remove old entries as we go
             while self._send_base in self._acked:
+                self._acked.discard(self._send_base)
                 self._send_base += 1
-
-            # Prune _acked to avoid unbounded growth: keep only entries >= send_base
-            self._acked = {s for s in self._acked if s >= self._send_base}
 
     def _handle_nack(self, nack_seq: int) -> None:
         """Process a received NACK — immediate retransmission of the frame."""
@@ -490,6 +507,9 @@ class FlowController:
         """Split *data* into chunks of at most *max_payload* bytes each.
 
         Returns a list of payload chunks ready for ARQ transmission.
+        The last chunk may be shorter than *max_payload* bytes.
+        Padding to exact RS block size is handled by the interleaver during
+        link-layer encoding (which stores the original length in its header).
         """
         if max_payload < 1:
             raise TransportError("max_payload must be >= 1")

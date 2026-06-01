@@ -388,7 +388,7 @@ class PTACNode:
             bytes_payload=len(original_data),
             start_time=start_time,
             end_time=end_time,
-            fer=1.0 - (frames_acked / max(frames_sent, 1)),
+            fer=frames_retransmitted / max(frames_sent, 1),
             pdr=frames_acked / max(frames_sent, 1),
             throughput_bps=(len(original_data) * 8) / duration,
             latency_ms=duration * 1000 / max(total_chunks, 1),
