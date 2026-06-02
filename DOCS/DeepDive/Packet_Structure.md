@@ -93,7 +93,42 @@ El RP2040 no interpreta los frames PTAC. Actúa como un puente transparente. La 
 
 ---
 
-## 6. Design Justifications
+## 6. Defense in Depth: ¿Qué pasa si el paquete FILE_META (hash) llega corrupto?
+
+El paquete que transporta el hash SHA-256 del archivo original es el más crítico de toda la transferencia. Si llega corrupto y no se detecta, el receptor validaría el archivo contra un hash incorrecto, aceptando potencialmente datos corruptos como válidos. PTAC implementa **tres líneas de defensa en cascada** para evitarlo:
+
+### Línea 1: Reed-Solomon (Capa 2)
+Si el paquete FILE_META tiene ≤31 bytes erróneos al llegar al receptor, el decodificador Reed-Solomon los corrige silenciosamente mediante el pipeline síndromes → Berlekamp-Massey → Chien → Forney. El JSON con el hash llega intacto a la Capa 3. Este escenario es invisible para las capas superiores.
+
+### Línea 2: ARQ Selective-Repeat (Capa 3)
+Si RS no logra corregir el bloque (>31 bytes erróneos o miscorrección detectable por CRC-16), el frame FILE_META se descarta. El receptor:
+- No envía ACK para ese número de secuencia.
+- Si detecta un hueco en la ventana deslizante, envía NACK explícito.
+- El emisor retransmite FILE_META (hasta 5 reintentos por frame).
+
+Mientras la secuencia FILE_META no sea confirmada con ACK, la transferencia no avanza a la fase de datos. El sistema prefiere reintentar antes que arriesgar integridad.
+
+### Línea 3: Verificación SHA-256 Final (Capa 4)
+Si ambas líneas previas fallaran (ej. miscorrección de RS que produce un hash plausible pero incorrecto, combinado con un falso positivo en el CRC-16), la **verificación end-to-end** en Capa 4 actúa como última barrera:
+
+1. El receptor descomprime LZ4 y recalcula el SHA-256 del archivo recibido completo.
+2. Compara el hash calculado contra el hash recibido en FILE_META.
+3. Si no coinciden → **Error 0x05** (SHA-256 mismatch). El archivo se marca como corrupto y se notifica al operador.
+
+**Riesgo actual (BUG-03):** El hash se trunca a 64 bits (16 caracteres hex) en la transmisión. Si el paquete FILE_META se corrompe y, por coincidencia estadística, el hash corrupto de 64 bits calza con el hash real del archivo corrupto, el sistema aceptaría datos incorrectos. La probabilidad es baja ($1/2^{64}$), pero órdenes de magnitud más alta que con SHA-256 completo ($1/2^{256}$). La solución planificada es transmitir el hash completo en una trama dedicada o multi-frame y usar comparación por igualdad exacta en lugar de `startswith`.
+
+### Tabla de Escenarios
+
+| Escenario | RS corrige | ARQ reintenta | SHA-256 detecta | Resultado |
+|---|---|---|---|---|
+| ≤31 bytes erróneos en FILE_META | ✅ Sí | No necesario | Coincide | Archivo OK |
+| >31 bytes erróneos, RS falla | ❌ No | ✅ Sí (NACK) | — | FILE_META retransmitido |
+| Miscorrección de RS (>31 errores) | ⚠️ Incorrecta | ❌ CRC podría fallar | ✅ Detecta mismatch | Error 0x05 |
+| Hash truncado (64-bit) + colisión | ❌ | ❌ | ❌ Falla silenciosa | **BUG-03: archivo corrupto aceptado** |
+
+---
+
+## 7. Design Justifications
 
 1. **Big-Endian**: Elegido para consistencia con las convenciones de red y la facilidad de lectura en hex dumps durante el debugging.
 2. **Separación de CRCs**: El CRC de hardware del CC1101 filtra el ruido blanco y errores de sincronización. El CRC-16 de software (CCITT) protege la integridad lógica del frame ante fallos del bus SPI o corrupción de memoria en el RP2040.
@@ -101,7 +136,9 @@ El RP2040 no interpreta los frames PTAC. Actúa como un puente transparente. La 
 
 ---
 
-## 7. Cross-References
+## 8. Cross-References
 - `Interleaving.md`: Cómo el campo `Payload` es transformado antes de ser encapsulado en este frame.
-- `Reed_Solomon.md`: Por qué el `Payload Len` está limitado a `RS_NDATA`.
+- `Reed_Solomon.md`: Pipeline completo de detección, localización y corrección de errores.
+- `ARQ_Selective_Repeat.md`: Mecanismo de retransmisión cuando RS no logra corregir un frame.
 - `BUG-01`: El orden crítico de aplicación del CRC-16 SW en relación con el FEC.
+- `BUG-03`: Hash SHA-256 truncado a 64 bits — reduce efectividad de la Línea 3 de defensa.

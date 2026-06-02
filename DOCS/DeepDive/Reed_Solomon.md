@@ -43,16 +43,68 @@ El estándar RS opera naturalmente en bloques de 255 bytes. Para usar bloques m�
 
 ---
 
-## 4. Decoding Pipeline (Receiver)
+## 4. Error Detection: ¿Cómo "sabe" RS que hay un byte malo?
 
-Cuando el receptor obtiene un bloque potencialmente corrupto, ejecuta el siguiente pipeline matemático:
+Reed-Solomon no recibe una lista de "bytes buenos" y "bytes malos". Opera mediante un proceso puramente algebraico en tres fases: **detección → localización → corrección**.
 
-1. **Cálculo de Síndromes ($S_i$)**: Evalúa el polinomio recibido en las raíces del polinomio generador. Si todos los síndromes son 0, no hay errores.
-2. **Algoritmo de Berlekamp-Massey**: Utiliza los síndromes para encontrar el **Polinomio Localizador de Errores** ($\Lambda(x)$), cuyas raíces indican las posiciones de los errores.
-3. **Búsqueda de Chien (Chien Search)**: Evalúa $\Lambda(x)$ en todos los elementos de GF(2⁸) para encontrar las raíces (posiciones de los errores).
-4. **Algoritmo de Forney**: Calcula la magnitud del error en cada posición identificada y los corrige sumando (XOR) el valor de error al símbolo corrupto.
+### Fase 1: Detección por Síndromes
 
-*Nota de rendimiento*: En la Raspberry Pi Zero 2W, este proceso para un bloque de 240 bytes toma menos de 1 ms, siendo totalmente viable en tiempo real para un throughput de ~170 kbps.
+El codificador RS insertó 62 bytes de paridad calculados matemáticamente sobre los 178 bytes de datos originales mediante evaluación de un polinomio generador $g(x)$ en el campo GF(2⁸). En el receptor, cada bloque recibido (datos + paridad) se evalúa nuevamente en puntos fijos del campo: las raíces de $g(x)$. Los resultados de esta evaluación son los **síndromes** $S_0, S_1, …, S_{2t-1}$.
+
+- **Si todos los $S_i = 0$** → El polinomio recibido es idéntico al transmitido. No hay errores. El bloque se entrega limpio sin más procesamiento.
+- **Si cualquier $S_i \neq 0$** → Hay corrupción. Pero el sistema aún **no sabe dónde** están los bytes corruptos ni cuántos son. Solo sabe que algo cambió.
+
+**Analogía útil**: Imagina que el transmisor evaluó un polinomio secreto $f(x)$ en 62 puntos distintos y te envió tanto los datos como esos 62 valores. Tú vuelves a evaluar los datos recibidos en los mismos 62 puntos. Si algún valor no coincide, sabes que hubo alteración. La diferencia entre el valor esperado y el recibido es el síndrome.
+
+### Fase 2: Localización (Berlekamp-Massey + Chien Search)
+
+Una vez confirmada la existencia de errores vía síndromes, el **Algoritmo de Berlekamp-Massey** construye —exclusivamente a partir de los valores de los síndromes— el **Polinomio Localizador de Errores** $\Lambda(x)$. Este polinomio tiene la propiedad de que sus raíces revelan las posiciones exactas de los bytes corruptos dentro del bloque.
+
+La **Búsqueda de Chien** evalúa $\Lambda(x)$ byte por byte sobre todos los elementos de GF(2⁸). Cada vez que $\Lambda(\alpha^i) = 0$, la posición $i$ del bloque contiene un error. Este paso determina cuántos bytes están corruptos y exactamente en qué offsets del buffer.
+
+### Fase 3: Corrección (Forney Algorithm)
+
+Con las posiciones ya identificadas, el **Algoritmo de Forney** calcula la **magnitud del error** en cada posición: el valor XOR que debe aplicarse al byte corrupto para restaurarlo al original.
+
+**Condición de fallo**: Si el número de errores excede $t = 31$, el sistema de ecuaciones no tiene solución única. El decodificador puede:
+- Fallar explícitamente (lanzar `FECDecodeError` → se escala al ARQ para retransmisión).
+- **Miscorregir** (decoding failure): encontrar un codeword válido que no es el original. Para detectar esto, PTAC delega en el CRC-16 externo y en la verificación SHA-256 final. Si RS "corrige" hacia datos incorrectos, el CRC-16 de capa de enlace o el hash de capa de aplicación lo revelarán.
+
+### Resumen Visual del Pipeline RS en RX
+
+```
+Bloque recibido (240 bytes, posiblemente corrupto)
+        │
+        ▼
+┌──────────────────┐
+│ 1. Cálculo de    │   Evalúa en raíces de g(x)
+│    Síndromes      │   → ¿Todos S_i = 0?
+└──────┬───────────┘
+       │
+  ┌────┴────┐
+  │ SÍ       │ NO
+  ▼          ▼
+ SIN       ┌──────────────────┐
+ ERRORES   │ 2. Berlekamp-    │   Construye Λ(x)
+           │    Massey         │   desde síndromes
+           └──────┬───────────┘
+                  ▼
+           ┌──────────────────┐
+           │ 3. Búsqueda de   │   Evalúa Λ(α^i)
+           │    Chien          │   → posiciones error
+           └──────┬───────────┘
+                  ▼
+           ┌──────────────────┐
+           │ 4. Forney         │   Magnitud del error
+           │    Algorithm       │   → XOR en cada posición
+           └──────┬───────────┘
+                  ▼
+           Bloque corregido (≤31 errores reparados)
+```
+
+### Rendimiento
+
+En la Raspberry Pi Zero 2W, este pipeline completo para un bloque de 240 bytes toma **menos de 1 ms** (~675 µs estimados para el RP2040; el Cortex-A53 de la Pi Zero es sustancialmente más rápido), siendo totalmente viable en tiempo real para un throughput de ~170 kbps.
 
 ---
 
