@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 975" font-family="Arial, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#1E3A5F"/>
+    </marker>
+    <marker id="arrowDash" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#C62828"/>
+    </marker>
+    <marker id="arrowRetry" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#E65100"/>
+    </marker>
+  </defs>
+
+  <!-- BACKGROUND -->
+  <rect width="1100" height="975" fill="#FFFFFF"/>
+
+  <!-- TITLE -->
+  <text x="550" y="18" text-anchor="middle" font-size="13" font-weight="bold" fill="#1E3A5F">
+    CU-01 — Diagrama de Actividad: Transmitir Archivo Crítico (HU001)
+  </text>
+
+  <!-- ====================================================================== -->
+  <!-- SWIMLANES (h=940, y=32..972)                                          -->
+  <!-- ====================================================================== -->
+
+  <!-- Lane 1: Operador Emisor (10..210) -->
+  <rect x="10" y="32" width="200" height="940" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.2"/>
+  <rect x="10" y="32" width="200" height="26" fill="#1E3A5F"/>
+  <text x="110" y="50" text-anchor="middle" font-size="10" font-weight="bold" fill="#FFFFFF">Operador Emisor</text>
+
+  <!-- Lane 2: PTAC Node App (210..530) -->
+  <rect x="210" y="32" width="320" height="940" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.2"/>
+  <rect x="210" y="32" width="320" height="26" fill="#1E3A5F"/>
+  <text x="370" y="50" text-anchor="middle" font-size="10" font-weight="bold" fill="#FFFFFF">PTAC Node App</text>
+
+  <!-- Lane 3: PTAC Link Layer (530..810) -->
+  <rect x="530" y="32" width="280" height="940" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.2"/>
+  <rect x="530" y="32" width="280" height="26" fill="#1E3A5F"/>
+  <text x="670" y="50" text-anchor="middle" font-size="10" font-weight="bold" fill="#FFFFFF">PTAC Link Layer</text>
+
+  <!-- Lane 4: PTAC Physical Layer (810..1090) -->
+  <rect x="810" y="32" width="280" height="940" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.2"/>
+  <rect x="810" y="32" width="280" height="26" fill="#1E3A5F"/>
+  <text x="950" y="50" text-anchor="middle" font-size="10" font-weight="bold" fill="#FFFFFF">PTAC Physical Layer</text>
+
+  <!-- ====================================================================== -->
+  <!-- NODES                                                                  -->
+  <!-- ====================================================================== -->
+
+  <!-- 0. START (L1, cy=75) -->
+  <circle cx="110" cy="75" r="10" fill="#1E3A5F"/>
+
+  <!-- 1. Seleccionar archivo (L1, cy=108) -->
+  <rect x="25" y="94" width="170" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="110" y="106" text-anchor="middle" font-size="9" fill="#1E3A5F">Seleccionar archivo</text>
+  <text x="110" y="117" text-anchor="middle" font-size="8" fill="#1E3A5F">y destino</text>
+  <line x1="110" y1="85" x2="110" y2="94" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- Arrow L1→L2: Seleccionar → Decision Tamaño -->
+  <line x1="195" y1="108" x2="314" y2="159" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 2. Decision: ¿Tamaño ≤ 7.5 MB? (L2, cy=165) -->
+  <polygon points="370,141 416,165 370,189 324,165" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="162" text-anchor="middle" font-size="8" fill="#1E3A5F">¿Tamaño</text>
+  <text x="370" y="173" text-anchor="middle" font-size="8" fill="#1E3A5F">≤ 7.5 MB?</text>
+
+  <!-- [No] → L1 error path -->
+  <text x="340" y="155" font-size="7" fill="#C62828">[no]</text>
+  <line x1="324" y1="165" x2="210" y2="165" stroke="#C62828" stroke-width="1.2" marker-end="url(#arrowDash)"/>
+
+  <!-- [Sí] → down -->
+  <text x="392" y="180" font-size="7" fill="#2E7D32">[sí]</text>
+  <line x1="370" y1="189" x2="370" y2="207" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 3a. Error (L1, cy=165) -->
+  <rect x="20" y="152" width="170" height="26" rx="5" ry="5" fill="#FFF5F5" stroke="#C62828" stroke-width="1.2" stroke-dasharray="4,2"/>
+  <text x="105" y="163" text-anchor="middle" font-size="8" fill="#C62828">Error: archivo excede</text>
+  <text x="105" y="174" text-anchor="middle" font-size="8" fill="#C62828">límite (7.5 MB)</text>
+  <line x1="105" y1="178" x2="105" y2="196" stroke="#C62828" stroke-width="1.2" marker-end="url(#arrowDash)"/>
+  <circle cx="105" cy="206" r="5" fill="none" stroke="#C62828" stroke-width="1.5"/>
+  <circle cx="105" cy="206" r="2" fill="#C62828"/>
+
+  <!-- 3b. Comprimir LZ4 (L2, cy=221) -->
+  <rect x="280" y="207" width="180" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="219" text-anchor="middle" font-size="9" fill="#1E3A5F">Comprimir con LZ4</text>
+  <text x="370" y="230" text-anchor="middle" font-size="7" fill="#666">(ratio esperado ~2:1)</text>
+  <line x1="370" y1="235" x2="370" y2="251" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 4. Calcular SHA-256 (L2, cy=265) -->
+  <rect x="280" y="251" width="180" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="263" text-anchor="middle" font-size="9" fill="#1E3A5F">Calcular SHA-256</text>
+  <text x="370" y="274" text-anchor="middle" font-size="7" fill="#666">(32 B de hash)</text>
+  <line x1="370" y1="279" x2="370" y2="295" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 5. Construir FileMetadata (L2, cy=309) -->
+  <rect x="280" y="295" width="180" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="307" text-anchor="middle" font-size="9" fill="#1E3A5F">Construir</text>
+  <text x="370" y="318" text-anchor="middle" font-size="9" fill="#1E3A5F">FileMetadata</text>
+  <line x1="370" y1="323" x2="370" y2="339" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 6. Fragmentar en chunks (L2, cy=353) -->
+  <rect x="280" y="339" width="180" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="351" text-anchor="middle" font-size="9" fill="#1E3A5F">Fragmentar en</text>
+  <text x="370" y="362" text-anchor="middle" font-size="9" fill="#1E3A5F">chunks ≤ 193 B</text>
+
+  <!-- Arrow L2→L3: Fragmentar → FILE_META -->
+  <line x1="460" y1="353" x2="596" y2="396" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 7. Enviar FILE_META (L3, cy=410) -->
+  <rect x="590" y="396" width="160" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="408" text-anchor="middle" font-size="9" fill="#1E3A5F">Enviar FILE_META</text>
+  <text x="670" y="419" text-anchor="middle" font-size="7" fill="#666">(20 B)</text>
+  <line x1="670" y1="424" x2="670" y2="440" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 8. Enviar SYN (L3, cy=454) -->
+  <rect x="590" y="440" width="160" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="452" text-anchor="middle" font-size="9" fill="#1E3A5F">Enviar SYN</text>
+  <text x="670" y="463" text-anchor="middle" font-size="7" fill="#666">(4 B)</text>
+
+  <!-- Arrow L3→L4: SYN → CC1101 Tx -->
+  <line x1="750" y1="454" x2="864" y2="498" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 9. Transmitir vía CC1101 (L4, cy=512) -->
+  <rect x="835" y="498" width="220" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="945" y="510" text-anchor="middle" font-size="9" fill="#1E3A5F">Transmitir vía CC1101</text>
+  <text x="945" y="521" text-anchor="middle" font-size="7" fill="#666">GFSK 868 MHz / 38.4 kbps</text>
+
+  <!-- Arrow L4→L3: CC1101 → SYN-ACK wait -->
+  <line x1="835" y1="512" x2="810" y2="546" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 10. Esperar SYN-ACK (L3, cy=560) -->
+  <rect x="590" y="546" width="160" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="558" text-anchor="middle" font-size="9" fill="#1E3A5F">Esperar SYN-ACK</text>
+  <text x="670" y="569" text-anchor="middle" font-size="7" fill="#666">(timeout ≤ 2 s)</text>
+  <line x1="670" y1="574" x2="670" y2="592" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 11. Decision: ¿SYN-ACK en 2s? (L3, cy=616) -->
+  <polygon points="670,592 714,616 670,640 626,616" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="613" text-anchor="middle" font-size="8" fill="#1E3A5F">¿SYN-ACK</text>
+  <text x="670" y="624" text-anchor="middle" font-size="8" fill="#1E3A5F">en ≤ 2 s?</text>
+
+  <!-- [No] timeout retry → back to SYN -->
+  <text x="692" y="605" font-size="7" fill="#E65100">[no]</text>
+  <path d="M714,616 Q748,616 748,568 Q748,470 750,456" fill="none" stroke="#E65100" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowRetry)"/>
+  <text x="756" y="558" font-size="6" fill="#E65100">timeout</text>
+  <text x="756" y="567" font-size="6" fill="#E65100">(máx. 3)</text>
+
+  <!-- [Sí] → down to LOOP -->
+  <text x="648" y="634" font-size="7" fill="#2E7D32">[sí]</text>
+  <line x1="670" y1="640" x2="670" y2="656" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- ====================================================================== -->
+  <!-- LOOP REGION (L2,L3,L4, y=656..766)                                    -->
+  <!-- ====================================================================== -->
+  <rect x="210" y="656" width="880" height="110" fill="none" stroke="#1E3A5F" stroke-width="1.2" stroke-dasharray="8,4"/>
+  <rect x="210" y="656" width="135" height="22" fill="#1E3A5F"/>
+  <text x="277" y="671" text-anchor="middle" font-size="9" font-weight="bold" fill="#FFFFFF">loop [por cada chunk]</text>
+
+  <!-- Entry arrow -->
+  <line x1="670" y1="656" x2="580" y2="674" stroke="#1E3A5F" stroke-width="1.2"/>
+
+  <!-- Row 1: RS(255,223) → Interleaving → CRC-16 (L3, cy=680) -->
+  <rect x="540" y="668" width="76" height="28" rx="5" ry="5" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.2"/>
+  <text x="578" y="684" text-anchor="middle" font-size="8" fill="#1E3A5F">Codificar</text>
+  <text x="578" y="695" text-anchor="middle" font-size="7" fill="#666">RS(255,223)</text>
+
+  <line x1="616" y1="682" x2="630" y2="682" stroke="#1E3A5F" stroke-width="1" marker-end="url(#arrow)"/>
+
+  <rect x="636" y="668" width="76" height="28" rx="5" ry="5" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.2"/>
+  <text x="674" y="684" text-anchor="middle" font-size="8" fill="#1E3A5F">Interleaving</text>
+  <text x="674" y="695" text-anchor="middle" font-size="7" fill="#666">depth=16</text>
+
+  <line x1="712" y1="682" x2="726" y2="682" stroke="#1E3A5F" stroke-width="1" marker-end="url(#arrow)"/>
+
+  <rect x="732" y="668" width="66" height="28" rx="5" ry="5" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.2"/>
+  <text x="765" y="684" text-anchor="middle" font-size="8" fill="#1E3A5F">CRC-16</text>
+  <text x="765" y="695" text-anchor="middle" font-size="6" fill="#666">(2 B)</text>
+
+  <!-- Arrow L3→L4 inside loop -->
+  <line x1="798" y1="682" x2="843" y2="708" stroke="#1E3A5F" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- Row 2: Transmitir CC1101 (L4, cy=714) -->
+  <rect x="850" y="702" width="200" height="28" rx="5" ry="5" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.2"/>
+  <text x="950" y="714" text-anchor="middle" font-size="8" fill="#1E3A5F">Transmitir vía CC1101</text>
+  <text x="950" y="725" text-anchor="middle" font-size="7" fill="#666">GFSK 868 MHz / payload 64 B</text>
+
+  <!-- Exit loop → ACK decision -->
+  <line x1="670" y1="766" x2="670" y2="784" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- ====================================================================== -->
+  <!-- POST-LOOP                                                              -->
+  <!-- ====================================================================== -->
+
+  <!-- 12. Decision: ¿ACK recibido? (L3, cy=808) -->
+  <polygon points="670,784 714,808 670,832 626,808" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="805" text-anchor="middle" font-size="8" fill="#1E3A5F">¿ACK</text>
+  <text x="670" y="816" text-anchor="middle" font-size="8" fill="#1E3A5F">recibido?</text>
+
+  <!-- [No] NACK retry → back to loop -->
+  <text x="692" y="800" font-size="7" fill="#E65100">[no]</text>
+  <path d="M714,808 Q782,808 782,770 Q782,730 750,718" fill="none" stroke="#E65100" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowRetry)"/>
+  <text x="790" y="778" font-size="6" fill="#E65100">NACK / timeout</text>
+  <text x="790" y="787" font-size="6" fill="#E65100">(máx. 5 reintentos)</text>
+
+  <!-- [Sí] → down -->
+  <text x="648" y="826" font-size="7" fill="#2E7D32">[sí]</text>
+  <line x1="670" y1="832" x2="670" y2="850" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 13. Enviar FILE_END (L3, cy=864) -->
+  <rect x="590" y="850" width="160" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="862" text-anchor="middle" font-size="9" fill="#1E3A5F">Enviar FILE_END</text>
+  <text x="670" y="873" text-anchor="middle" font-size="7" fill="#666">(4 B)</text>
+  <line x1="670" y1="878" x2="670" y2="894" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <!-- 14. Esperar FILE_ACK (L3, cy=908) + 15. SQLite (L2, same row) -->
+  <rect x="590" y="894" width="160" height="28" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="670" y="906" text-anchor="middle" font-size="9" fill="#1E3A5F">Esperar FILE_ACK</text>
+  <text x="670" y="917" text-anchor="middle" font-size="7" fill="#666">(≤ 5 s)</text>
+
+  <!-- Arrow L3→L2: FILE_ACK → SQLite -->
+  <line x1="590" y1="908" x2="530" y2="908" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+
+  <rect x="280" y="894" width="180" height="36" rx="7" ry="7" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.5"/>
+  <text x="370" y="908" text-anchor="middle" font-size="9" fill="#1E3A5F">Registrar en SQLite</text>
+  <text x="370" y="920" text-anchor="middle" font-size="7" fill="#666">(timestamp, hash, path, chunks_tx, retransmisiones)</text>
+
+  <!-- 16. END (L2, cy=950) -->
+  <line x1="370" y1="930" x2="370" y2="940" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow)"/>
+  <circle cx="370" cy="950" r="10" fill="#1E3A5F"/>
+  <circle cx="370" cy="950" r="4" fill="#FFFFFF"/>
+</svg>
