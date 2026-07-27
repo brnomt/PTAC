@@ -403,8 +403,8 @@ class SelectiveRepeatARQ:
                 break
             elif frame.frame_type in (FrameType.DATA, FrameType.FILE_DATA):
                 # M3: Validate seq is within the receive window
-                window_end = self._recv_expected + self.window_size
-                if frame.seq < self._recv_expected or frame.seq >= window_end:
+                window_end = (self._recv_expected + self.window_size) & 0xFFFF
+                if seq_before(frame.seq, self._recv_expected) or seq_diff(frame.seq, self._recv_expected) >= self.window_size:
                     # Outside window — send NACK for expected seq to resync
                     nack = ARQFrame(
                         frame_type=FrameType.NACK,
