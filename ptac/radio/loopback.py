@@ -303,12 +303,22 @@ class TCPLoopbackRadio(CC1101RadioBase):
         """Callback when a client connects to the server."""
         self._reader = reader
         self._writer = writer
-        # Keep the connection alive (don't return from this callback)
         try:
             while True:
-                await asyncio.sleep(3600)  # long keep-alive
+                await asyncio.sleep(1.0)
+                writer.write(b"")
+                await writer.drain()
+                if reader.at_eof():
+                    break
+        except (ConnectionError, ConnectionResetError, asyncio.IncompleteReadError):
+            pass
         except asyncio.CancelledError:
             pass
+        finally:
+            if self._reader is reader:
+                self._reader = None
+            if self._writer is writer:
+                self._writer = None
 
     async def send(self, data: bytes) -> None:
         """Transmit data through the TCP channel."""
