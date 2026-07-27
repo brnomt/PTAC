@@ -287,8 +287,7 @@ class FileTransfer:
             logger.error("ARQ send failed: %s", exc)
             raise
 
-        # 5) Send end marker
-        await self._send(FrameType.FILE_END, len(chunks), b"")
+        # 5) ARQ handles the FILE_END marker internally
 
         # 6) Metrics from ARQ
         arq_metrics = arq.get_metrics()
