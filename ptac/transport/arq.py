@@ -172,6 +172,7 @@ class SelectiveRepeatARQ:
         ] = {}  # seq → (frame, retries, sent_at)
         self._acked: set[int] = set()
         self._send_done = asyncio.Event()
+        self._error: Optional[Exception] = None
 
         # Receiver state
         self._recv_expected = 0  # Next expected in-order seq
@@ -211,6 +212,7 @@ class SelectiveRepeatARQ:
         self.frames_acked = 0
         self.frames_retransmitted = 0
         self._send_done.clear()
+        self._error = None
         self._session_state = SessionState.TX_DATA
 
         # Launch sender and ACK listener tasks
@@ -219,6 +221,8 @@ class SelectiveRepeatARQ:
 
         try:
             await self._send_done.wait()
+            if self._error is not None:
+                raise self._error
         finally:
             send_task.cancel()
             ack_task.cancel()
@@ -326,10 +330,11 @@ class SelectiveRepeatARQ:
         if nack_seq in self._outstanding:
             frame, retries, _ = self._outstanding[nack_seq]
             if retries >= self.max_retries:
-                self._send_done.set()
-                raise ARQMaxRetriesError(
+                self._error = ARQMaxRetriesError(
                     f"Frame seq={nack_seq} exceeded max retries ({self.max_retries})"
                 )
+                self._send_done.set()
+                return
             # Reset timestamp to trigger immediate retransmit on next check
             self._outstanding[nack_seq] = (frame, retries, 0.0)
             logger.debug("NACK seq=%d — scheduled for retransmit", nack_seq)
@@ -344,10 +349,11 @@ class SelectiveRepeatARQ:
         ]
         for seq, frame, retries, _ in expired:
             if retries >= self.max_retries:
-                self._send_done.set()
-                raise ARQMaxRetriesError(
+                self._error = ARQMaxRetriesError(
                     f"Frame seq={seq} exceeded max retries ({self.max_retries})"
                 )
+                self._send_done.set()
+                return
             # Increment retry count and update timestamp, then retransmit
             self._outstanding[seq] = (frame, retries + 1, time.monotonic())
             self.frames_sent += 1
