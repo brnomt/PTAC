@@ -472,6 +472,19 @@ class PTACNode:
                 meta_frame = await self._receive_link_frame(timeout_ms=5000)
                 if meta_frame.frame_type == FrameType.FILE_META:
                     metadata = json.loads(meta_frame.payload.decode("utf-8"))
+                    
+                    required_keys = {
+                        "f": str,
+                        "s": int,
+                        "c": int,
+                        "h": str,
+                        "sid": str
+                    }
+                    for key, expected_type in required_keys.items():
+                        if key not in metadata:
+                            raise ValueError(f"Invalid metadata JSON: missing required key '{key}'")
+                        if not isinstance(metadata[key], expected_type):
+                            raise ValueError(f"Invalid metadata JSON: key '{key}' has wrong type, expected {expected_type.__name__}")
                     name = metadata.get("name") or metadata.get("n", "unknown")
                     size = metadata.get("size") or metadata.get("s", 0)
                     sha256 = metadata.get("sha256") or metadata.get("h", "")
