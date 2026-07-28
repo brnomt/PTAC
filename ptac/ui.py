@@ -55,9 +55,6 @@ _PTAC_BANNER = r"""
   ██╔═══╝    ██║   ██╔══██║██║
   ██║        ██║   ██║  ██║╚██████╗
   ╚═╝        ╚═╝   ╚═╝  ╚═╝ ╚═════╝
-
-  Protocolo de Transmisión de Archivos Críticos
-  Bruno Moraga T.
 """
 
 _LOG_MAX = 15  # Máximo de mensajes de log visibles
@@ -272,14 +269,21 @@ if RICH_AVAILABLE:
                 self._live.update(self._build_layout())
 
         def _build_layout(self) -> Layout:
-            """Construye el layout completo del dashboard."""
+            """Construye el layout completo del dashboard.
+
+            Card #18: los tamaños fijos anteriores (6+4+~15+6+17 ≈ 48 filas)
+            desbordaban una terminal 80×24 — Rich recortaba por abajo y los
+            paneles se superponían visualmente.  Ahora las secciones flexibles
+            (body/logs) reparten el espacio disponible con mínimos que caben
+            exactamente en 24 filas: 3+4+9+4+4 = 24.
+            """
             layout = Layout()
             layout.split_column(
-                Layout(name="header", size=6),
+                Layout(name="header", size=3),
                 Layout(name="progress", size=4),
-                Layout(name="body", ratio=1),
-                Layout(name="link_quality", size=6),
-                Layout(name="logs", size=_LOG_MAX + 2),
+                Layout(name="body", ratio=3, minimum_size=9),
+                Layout(name="link_quality", size=4),
+                Layout(name="logs", ratio=2, minimum_size=4),
             )
 
             layout["header"].update(self._build_header())
@@ -379,15 +383,22 @@ if RICH_AVAILABLE:
         # ── stats table ───────────────────────────────────────────────
 
         def _build_stats_table(self) -> Panel:
-            """Tabla de estadísticas en tiempo real."""
+            """Tabla de estadísticas en tiempo real.
+
+            Dos pares métrica/valor por fila (card #18) — el panel cabe en
+            9 filas, condición necesaria para que el layout completo quepa
+            en una terminal de 24 filas.
+            """
             table = Table(
-                show_header=True,
-                header_style="bold cyan",
+                show_header=False,
                 expand=True,
                 border_style="dim",
+                padding=(0, 1),
             )
-            table.add_column("Metric", style="bold white", ratio=1)
-            table.add_column("Value", justify="right", ratio=1)
+            table.add_column("M1", style="bold white", ratio=2)
+            table.add_column("V1", justify="right", ratio=2)
+            table.add_column("M2", style="bold white", ratio=2)
+            table.add_column("V2", justify="right", ratio=2)
 
             elapsed = time.time() - self._start_time
             fer = self._stats["fer"]
@@ -403,44 +414,36 @@ if RICH_AVAILABLE:
             else:
                 remaining = -1
 
-            table.add_row("File", f"[bold]{self.file_name}[/]")
-            table.add_row("Size", _format_bytes(self.file_size))
-            table.add_row(
-                "Compression",
-                f"[bold]{comp:.1%}[/]" if comp > 0 else "—",
+            retx = self._stats["retransmissions"]
+            retx_text = f"[bold yellow]{retx}[/]" if retx > 0 else "0"
+            rssi_text = (
+                f"[{_rssi_style(rssi)}]{rssi:.0f} dBm[/]"
+                if rssi is not None
+                else "[dim]N/A[/]"
             )
-            table.add_row("Frames Sent", str(self._stats["frames_sent"]))
-            table.add_row("Frames ACKed", str(self._stats["frames_acked"]))
-            table.add_row(
-                "Retransmissions",
-                f"[bold yellow]{self._stats['retransmissions']}[/]"
-                if self._stats["retransmissions"] > 0
-                else "0",
-            )
-            table.add_row(
-                "FER",
-                f"[{_fer_style(fer)}]{fer:.4f}[/]",
-            )
-            table.add_row(
-                "PDR",
-                f"[{_fer_style(1 - pdr)}]{pdr:.4f}[/]",
-            )
-            table.add_row(
-                "Throughput",
-                f"[bold green]{throughput / 1000:.2f} kbps[/]",
-            )
-            table.add_row("Elapsed", _format_time(elapsed))
-
-            # RSSI (opcional)
-            if rssi is not None:
-                table.add_row(
-                    "RSSI",
-                    f"[{_rssi_style(rssi)}]{rssi:.0f} dBm[/]",
-                )
-            else:
-                table.add_row("RSSI", "[dim]N/A[/]")
 
             table.add_row(
+                "File", f"[bold]{self.file_name}[/]",
+                "Size", _format_bytes(self.file_size),
+            )
+            table.add_row(
+                "Frames Sent", str(self._stats["frames_sent"]),
+                "Frames ACKed", str(self._stats["frames_acked"]),
+            )
+            table.add_row(
+                "Retransmissions", retx_text,
+                "Compression", f"[bold]{comp:.1%}[/]" if comp > 0 else "—",
+            )
+            table.add_row(
+                "FER", f"[{_fer_style(fer)}]{fer:.4f}[/]",
+                "PDR", f"[{_fer_style(1 - pdr)}]{pdr:.4f}[/]",
+            )
+            table.add_row(
+                "Throughput", f"[bold green]{throughput / 1000:.2f} kbps[/]",
+                "RSSI", rssi_text,
+            )
+            table.add_row(
+                "Elapsed", _format_time(elapsed),
                 "ETA",
                 _format_time(remaining) if remaining >= 0 else "[dim]calculating…[/]",
             )
@@ -674,23 +677,42 @@ def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
 
 
 def print_banner() -> None:
-    """Imprime el banner ASCII de PTAC con información de versión."""
+    """Imprime el banner ASCII de PTAC con información de versión.
+
+    Card #18: el arte ASCII se centra *en bloque* (mismo padding izquierdo
+    para todas las líneas, calculado desde la línea más ancha).  Centrar
+    línea por línea (``justify="center"`` sobre un Text multilínea) dejaba
+    cada fila con un offset distinto porque las filas del arte tienen
+    anchos diferentes.
+    """
+    lines = _PTAC_BANNER.strip("\n").splitlines()
+    max_len = max(len(line) for line in lines)
+
     if RICH_AVAILABLE:
+        from rich.padding import Padding
+
         console = Console()
-        banner_text = Text(_PTAC_BANNER, style="bold magenta")
+        pad = max(0, (console.size.width - max_len) // 2)
+        art = Text("\n".join(lines), style="bold magenta")
+        console.print(Padding(art, (0, 0, 0, pad)))
         subtitle = Text.assemble(
-            ("  Protocolo de Transmisión de Archivos Críticos", "bold white"),
+            ("Protocolo de Transmisión de Archivos Críticos", "bold white"),
             ("  │  ", "dim"),
             (f"v{__version__}", "bold cyan"),
             ("  │  ", "dim"),
             ("433.95 MHz  •  CC1101  •  RS(240,178)", "dim"),
         )
-        console.print(banner_text, justify="center")
         console.print(subtitle, justify="center")
+        console.print("Bruno Moraga T.", justify="center", style="dim")
         console.print()
     else:
-        print(_PTAC_BANNER)
-        print(f"    Protocolo de Transmisión de Archivos Críticos  │  v1.0.0  │  433.95 MHz  •  CC1101  •  RS(240,178)")
+        import shutil
+        width = shutil.get_terminal_size((80, 24)).columns
+        pad = max(0, (width - max_len) // 2)
+        for line in lines:
+            print(" " * pad + line)
+        print(f"Protocolo de Transmisión de Archivos Críticos  │  v{__version__}  │  433.95 MHz  •  CC1101  •  RS(240,178)".center(width))
+        print("Bruno Moraga T.".center(width))
         print()
 
 
