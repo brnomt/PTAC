@@ -39,7 +39,6 @@ USE_LOOPBACK = False                # Use LoopbackRadio for testing
 # ═══════════════════════════════════════════════════════════════════════════════
 
 MAX_PACKET_SIZE = 255               # Max CC1101 packet (bytes)
-PAYLOAD_MAX_SIZE = 140              # Data payload size to allow for ARQ(38) + RS + Link headers
 RS_NSymbols = 240                   # Shortened Reed-Solomon codeword length
 RS_NDATA = 178                      # Reed-Solomon data symbols
 RS_PARITY = RS_NSymbols - RS_NDATA  # 62 parity symbols
@@ -47,6 +46,8 @@ RS_MAX_CORRECT = RS_PARITY // 2     # 31 byte correction capability
 CRC_POLY = 0x1021                   # CRC-16-CCITT polynomial
 CRC_INIT = 0xFFFF                   # CRC-16 initial value
 INTERLEAVE_DEPTH = 16               # Block interleaving depth
+CRC_BYTES = 2                       # CRC-16 trailer length
+LINK_ENVELOPE_BYTES = 3             # [SOH:1][len:2] wire envelope
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -54,11 +55,38 @@ INTERLEAVE_DEPTH = 16               # Block interleaving depth
 # ═══════════════════════════════════════════════════════════════════════════════
 
 ARQ_WINDOW_SIZE = 8                 # Sliding window size (frames)
-ARQ_MAX_RETRIES = 5                 # Max retransmission attempts
-ARQ_ACK_TIMEOUT_MS = 2000           # ACK timeout (ms)
+ARQ_MAX_RETRIES = 5                 # Max retransmission attempts per frame
+ARQ_ACK_TIMEOUT_MS = 2000           # Initial ACK timeout (ms) — adapted by EWMA
+ARQ_SESSION_TIMEOUT_S = 300         # Global ARQ session timeout (BUG-13)
 ARQ_KEEPALIVE_INTERVAL_MS = 5000    # Keepalive interval (ms)
-ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout
-SESSION_ID_BYTES = 16               # Random session ID length
+ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout (RFC 6298)
+SESSION_ID_BYTES = 16               # Random session ID length (binary)
+ARQ_HEADER_BYTES = 6                # [type:1][seq:2][sid_len:1][payload_len:2]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Derived sizes (BUG-05 — single source of truth)
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Wire budget for one FEC-protected packet:
+#
+#   RS information bytes (RS_NDATA)
+#     = CRC-16 in-block trailer (2)
+#     + ARQ header (6)
+#     + session ID as hex text (2 × SESSION_ID_BYTES)
+#     + payload  ← PAYLOAD_MAX_SIZE
+#
+# Everything the link layer emits must additionally fit the CC1101
+# packet limit: envelope (3) + interleave header (2) + padded RS
+# codeword (≤ RS_NSymbols + INTERLEAVE_DEPTH-1) ≤ MAX_PACKET_SIZE.
+
+
+def _derive_payload_max_size() -> int:
+    """Max application payload per ARQ frame, derived from RS parameters."""
+    return RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES - (SESSION_ID_BYTES * 2)
+
+
+PAYLOAD_MAX_SIZE = _derive_payload_max_size()  # 178 - 2 - 6 - 32 = 138
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -68,8 +96,9 @@ SESSION_ID_BYTES = 16               # Random session ID length
 COMPRESSION_ALGO = "lz4"            # "lz4" or "none"
 LZ4_BLOCK_SIZE = 65536              # 64 KiB compression block
 SHA256_DIGEST_BYTES = 32            # SHA-256 hash length
-FILE_METADATA_FIELDS = ["name", "size", "mime_type", "timestamp", "sha256"]
-MAX_FILE_SIZE = 7_864_320           # ~7.5 MB practical limit (2^16 * 193 - overhead)
+FILE_METADATA_FIELDS = ["f", "s", "c", "h"]  # name, size, comp. size, sha256 (v1.1)
+MAX_FILE_SIZE = 7_864_320           # ~7.5 MB — safely below the 16-bit seq
+                                    # ceiling: 65535 chunks × PAYLOAD_MAX_SIZE
 HMAC_ENABLED = False                # HMAC-SHA256/64 authentication
 HMAC_KEY = b""                      # Pre-shared key (bytes)
 
@@ -162,6 +191,55 @@ class TransferMetrics:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# Config Validation (BUG-14)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def validate_config() -> None:
+    """Fail fast on out-of-range configuration values.
+
+    Raises :class:`ValueError` with a descriptive message naming the
+    offending setting, so misconfigured ``ptac_config.yaml`` files produce
+    actionable errors at startup instead of cryptic runtime failures.
+    """
+    checks = [
+        ("MAX_PACKET_SIZE", MAX_PACKET_SIZE, 32, 255),
+        ("RS_NSymbols", RS_NSymbols, 3, 255),
+        ("RS_NDATA", RS_NDATA, 1, RS_NSymbols - 2),
+        ("RS_PARITY", RS_PARITY, 2, RS_NSymbols - 1),
+        ("CRC_POLY", CRC_POLY, 0x0001, 0xFFFF),
+        ("CRC_INIT", CRC_INIT, 0x0000, 0xFFFF),
+        ("INTERLEAVE_DEPTH", INTERLEAVE_DEPTH, 2, 64),
+        ("ARQ_WINDOW_SIZE", ARQ_WINDOW_SIZE, 1, 64),
+        ("ARQ_MAX_RETRIES", ARQ_MAX_RETRIES, 1, 100),
+        ("ARQ_ACK_TIMEOUT_MS", ARQ_ACK_TIMEOUT_MS, 50, 60_000),
+        ("ARQ_SESSION_TIMEOUT_S", ARQ_SESSION_TIMEOUT_S, 10, 86_400),
+        ("SESSION_ID_BYTES", SESSION_ID_BYTES, 8, 32),
+        ("PAYLOAD_MAX_SIZE", PAYLOAD_MAX_SIZE, 16, RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES),
+        ("PICO_UART_BAUDRATE", PICO_UART_BAUDRATE, 1200, 1_000_000),
+        ("MAX_FILE_SIZE", MAX_FILE_SIZE, 1, 0xFFFF * PAYLOAD_MAX_SIZE),
+        ("LZ4_BLOCK_SIZE", LZ4_BLOCK_SIZE, 1024, 4 * 1024 * 1024),
+    ]
+    for name, value, lo, hi in checks:
+        if not (lo <= value <= hi):
+            raise ValueError(
+                f"PTAC config: {name} = {value} fuera de rango [{lo}, {hi}]"
+            )
+    if not (0.0 < ARQ_FLOW_EWMA_ALPHA < 1.0):
+        raise ValueError(
+            f"PTAC config: ARQ_FLOW_EWMA_ALPHA = {ARQ_FLOW_EWMA_ALPHA} "
+            f"fuera de rango (0.0, 1.0)"
+        )
+    if COMPRESSION_ALGO not in ("lz4", "none"):
+        raise ValueError(
+            f"PTAC config: COMPRESSION_ALGO = {COMPRESSION_ALGO!r} "
+            f"debe ser 'lz4' o 'none'"
+        )
+
+
+validate_config()  # Fail fast at import time (BUG-14)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # YAML Config Loader
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -239,7 +317,6 @@ def load_config(path: str) -> Dict[str, Any]:
         g["MAX_PACKET_SIZE"] = int(link["max_packet_size"])
     if link.get("rs_k") is not None:
         g["RS_NDATA"] = int(link["rs_k"])
-        g["PAYLOAD_MAX_SIZE"] = int(link["rs_k"])
     if link.get("rs_n") is not None:
         g["RS_NSymbols"] = int(link["rs_n"])
     if link.get("rs_parity") is not None:
@@ -292,6 +369,10 @@ def load_config(path: str) -> Dict[str, Any]:
         g["RECEIVE_DIR"] = str(output["receive_dir"])
     if output.get("metrics_dir") is not None:
         g["METRICS_DIR"] = str(output["metrics_dir"])
+
+    # Derived sizes must follow the overridden primitives (BUG-05)
+    g["PAYLOAD_MAX_SIZE"] = _derive_payload_max_size()
+    validate_config()
 
     return cfg
 
