@@ -93,7 +93,7 @@ class TestCRC16(unittest.TestCase):
 
 
 class TestReedSolomon(unittest.TestCase):
-    """Reed-Solomon RS(255,193) tests."""
+    """Reed-Solomon RS(240,178) tests — shortened RS(255,193)."""
 
     def setUp(self):
         try:
@@ -104,9 +104,10 @@ class TestReedSolomon(unittest.TestCase):
 
     def test_encode_decode_clean(self):
         """Round-trip with no errors."""
-        data = b"PTAC" * 48 + b"X"  # 193 bytes
+        data = b"PTAC" * 44 + b"XY"  # 178 bytes = RS_NDATA exactly
+        self.assertEqual(len(data), RS_NDATA)
         encoded = self.rs.encode(data)
-        self.assertEqual(len(encoded), RS_NSymbols)  # 255 bytes
+        self.assertEqual(len(encoded), RS_NSymbols)  # 240 bytes
         decoded = self.rs.decode(encoded)
         self.assertEqual(decoded, data)
 
@@ -115,7 +116,7 @@ class TestReedSolomon(unittest.TestCase):
         data = b"A" * RS_NDATA
         encoded = self.rs.encode(data)
         corrupted = bytearray(encoded)
-        # Corrupt 10 bytes at specific positions
+        # Corrupt 10 bytes at specific positions (spread over the codeword)
         for i in range(10):
             corrupted[i * 20] ^= 0xFF
         decoded = self.rs.decode(bytes(corrupted))
@@ -126,9 +127,10 @@ class TestReedSolomon(unittest.TestCase):
         data = b"B" * RS_NDATA
         encoded = self.rs.encode(data)
         corrupted = bytearray(encoded)
-        # Corrupt exactly 31 bytes
-        for i in range(31):
-            corrupted[i * 8] ^= 0xAA
+        # Corrupt exactly 31 bytes, spread across the 240-byte codeword
+        step = len(encoded) // RS_MAX_CORRECT  # 240 // 31 = 7
+        for i in range(RS_MAX_CORRECT):
+            corrupted[i * step] ^= 0xAA
         decoded = self.rs.decode(bytes(corrupted))
         self.assertEqual(decoded, data)
 
@@ -142,6 +144,19 @@ class TestReedSolomon(unittest.TestCase):
             corrupted[i * 7] ^= 0xFF
         with self.assertRaises(FECDecodeError):
             self.rs.decode(bytes(corrupted))
+
+    def test_oversized_message_rejected(self):
+        """Messages longer than one RS block must fail loudly (no silent split)."""
+        data = b"D" * (RS_NDATA + 1)
+        with self.assertRaises(ValueError):
+            self.rs.encode(data)
+
+    def test_invalid_codeword_length_raises(self):
+        """Truncated codewords surface as FECDecodeError, never IndexError."""
+        with self.assertRaises(FECDecodeError):
+            self.rs.decode(b"x" * RS_PARITY)  # too short: no info bytes
+        with self.assertRaises(FECDecodeError):
+            self.rs.decode(b"x" * (RS_NSymbols + 10))  # too long
 
     def test_short_payload_padding(self):
         """Short payloads should be padded to RS_NDATA."""
@@ -191,9 +206,27 @@ class TestInterleaver(unittest.TestCase):
 
     def test_depth_too_small_raises(self):
         from ptac.link.codec import Interleaver
-        il = Interleaver(depth=1)
         with self.assertRaises(InterleaveError):
-            il.interleave(b"test")
+            Interleaver(depth=1)  # rejected at construction (BUG-12)
+
+    def test_truncated_matrix_raises(self):
+        """A deinterleave matrix not divisible by depth must fail (BUG-12)."""
+        from ptac.link.codec import Interleaver
+        il = Interleaver(depth=INTERLEAVE_DEPTH)
+        good = il.interleave(b"A" * 100)
+        truncated = good[:-1]  # matrix no longer a multiple of depth
+        with self.assertRaises(InterleaveError):
+            il.deinterleave(truncated)
+
+    def test_corrupted_length_header_raises(self):
+        """Stored original length exceeding the matrix size must fail (BUG-12)."""
+        from ptac.link.codec import Interleaver
+        il = Interleaver(depth=INTERLEAVE_DEPTH)
+        good = bytearray(il.interleave(b"B" * 64))
+        good[0] = 0xFF
+        good[1] = 0xFF  # original_len = 65535 >> matrix size
+        with self.assertRaises(InterleaveError):
+            il.deinterleave(bytes(good))
 
 
 class TestLinkFrame(unittest.TestCase):
@@ -699,12 +732,12 @@ class TestConfig(unittest.TestCase):
     """Configuration tests."""
 
     def test_constants(self):
-        """Verify key constants match PTAC.md spec."""
+        """Verify key constants match the deployed configuration."""
         from ptac import config
         self.assertEqual(config.RF_FREQUENCY_HZ, 433_950_000)
         self.assertEqual(config.RF_DATA_RATE_BPS, 250_000)
-        self.assertEqual(config.RS_NSymbols, 255)
-        self.assertEqual(config.RS_NDATA, 193)
+        self.assertEqual(config.RS_NSymbols, 240)   # shortened RS(255,193)
+        self.assertEqual(config.RS_NDATA, 178)
         self.assertEqual(config.RS_PARITY, 62)
         self.assertEqual(config.RS_MAX_CORRECT, 31)
         self.assertEqual(config.CRC_POLY, 0x1021)
@@ -713,6 +746,38 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.ARQ_WINDOW_SIZE, 8)
         self.assertEqual(config.ARQ_MAX_RETRIES, 5)
         self.assertEqual(config.LZ4_BLOCK_SIZE, 65536)
+
+    def test_payload_size_derived(self):
+        """BUG-05: PAYLOAD_MAX_SIZE derives from RS params + ARQ overhead."""
+        from ptac import config
+        expected = (
+            config.RS_NDATA
+            - config.CRC_BYTES
+            - config.ARQ_HEADER_BYTES
+            - config.SESSION_ID_BYTES * 2
+        )
+        self.assertEqual(config.PAYLOAD_MAX_SIZE, expected)
+        self.assertEqual(config.PAYLOAD_MAX_SIZE, 138)
+        # The worst-case wire packet must fit the CC1101 packet limit
+        worst = (
+            config.LINK_ENVELOPE_BYTES
+            + 2  # interleave length header
+            + config.RS_NSymbols
+        )
+        self.assertLessEqual(worst, config.MAX_PACKET_SIZE)
+
+    def test_validate_config_rejects_bad_values(self):
+        """BUG-14: out-of-range values raise descriptive ValueError."""
+        from ptac import config
+        saved = config.ARQ_WINDOW_SIZE
+        try:
+            config.ARQ_WINDOW_SIZE = 0
+            with self.assertRaises(ValueError) as ctx:
+                config.validate_config()
+            self.assertIn("ARQ_WINDOW_SIZE", str(ctx.exception))
+        finally:
+            config.ARQ_WINDOW_SIZE = saved
+        config.validate_config()  # restored — must pass
 
     def test_frame_types(self):
         """Verify FrameType enum matches spec."""

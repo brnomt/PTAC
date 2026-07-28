@@ -5,12 +5,14 @@ PTAC — End-to-End Loopback Test
 ================================
 
 Tests the complete file transfer pipeline using LoopbackRadio:
-  File → Compress → SHA-256 → Fragment → RS Encode → CRC →
-  TX → [loopback channel] →
-  RX → CRC Check → RS Decode → Reassemble → Decompress →
-  SHA-256 Verify → File
+  File → Compress → SHA-256 → Fragment → CRC(in-block) → RS Encode →
+  Interleave → TX → [loopback channel] →
+  RX → Deinterleave → RS Decode (corrects) → CRC Check → Reassemble →
+  Decompress → SHA-256 Verify → File
 
-This test exercises the exact same pipeline described in PTAC.md §FLUJO COMPLETO.
+This test exercises the exact same link-layer pipeline described in
+PTAC.md §FLUJO COMPLETO, using the real ``LinkFrame.encode_for_tx`` /
+``decode_from_rx`` (post BUG-01: RS corrects BEFORE the CRC validates).
 
 Run with: python3 tests/test_e2e.py
 """
@@ -56,10 +58,10 @@ async def run_e2e_test(
         True if the test passed (SHA-256 match).
     """
     from ptac.radio.loopback import create_loopback_pair
-    from ptac.link.codec import ReedSolomonCodec, Interleaver, crc16_append, crc16_check
+    from ptac.link.codec import LinkFrame
     from ptac.transport.arq import FlowController
     from ptac.app.file_transfer import compress, compute_hash, decompress, verify_hash
-    from ptac.config import PAYLOAD_MAX_SIZE, RS_NSymbols
+    from ptac.config import FrameType, MAX_PACKET_SIZE, PAYLOAD_MAX_SIZE
 
     if verbose:
         print("=" * 60)
@@ -101,33 +103,25 @@ async def run_e2e_test(
     if verbose:
         print(f"\n[3] Fragmented into {len(chunks)} chunks (≤{PAYLOAD_MAX_SIZE} B each)")
 
-    # ── 4. Link layer: RS encode each chunk → produces 255-byte codewords ──
-    # Per PTAC.md: each chunk is RS-encoded to produce a 255-byte codeword.
-    # Then CRC-16 is appended for an additional detection layer.
-    # The 255-byte RS codeword is what gets transmitted over the radio.
-    rs = ReedSolomonCodec()
-    encoded_codewords = []
+    # ── 4. Link layer: CRC(in-block) → RS(240,178) → interleave → envelope ──
+    # Post BUG-01 pipeline: the CRC-16 rides INSIDE the FEC block so that on
+    # reception Reed-Solomon repairs channel errors BEFORE the CRC validates.
+    wire_packets = []
 
     for i, chunk in enumerate(chunks):
-        # RS encode (will output shortened codeword if chunk < 193)
-        rs_encoded = rs.encode(chunk)
-        # Append CRC-16 for link-layer detection (additional to hardware CRC)
-        with_crc = crc16_append(rs_encoded)
-        encoded_codewords.append(with_crc)
+        frame = LinkFrame(frame_type=FrameType.DATA, seq=i & 0xFFFF, payload=b"")
+        wire_packets.append(frame.encode_for_tx(chunk))
 
     if verbose:
-        total_wire = sum(len(c) for c in encoded_codewords)
+        total_wire = sum(len(p) for p in wire_packets)
         overhead = (total_wire / len(compressed) - 1) * 100 if compressed else 0
-        print(f"\n[4] RS Encoded {len(encoded_codewords)} codewords")
-        print(f"    Each codeword: {RS_NSymbols} bytes RS + 2 bytes CRC = {RS_NSymbols + 2} bytes")
+        print(f"\n[4] Encoded {len(wire_packets)} FEC-protected packets")
+        print(f"    Max wire packet: {max(len(p) for p in wire_packets)} bytes"
+              f" (CC1101 limit: {MAX_PACKET_SIZE})")
         print(f"    Total wire bytes: {total_wire:,}")
-        print(f"    RS overhead:     {overhead:.1f}%")
+        print(f"    Link overhead:    {overhead:.1f}%")
 
     # ── 5. Physical layer: TX → loopback → RX ──
-    # In the real system, the CC1101 transmits 255-byte packets (max).
-    # Our CRC-appended codewords are 257 bytes, so we use 255-byte
-    # radio packets by transmitting the RS codeword directly and verifying
-    # CRC at the software layer.
     radio_a, radio_b = create_loopback_pair(
         error_rate=error_rate,
         burst_error_len=burst_error_len,
@@ -135,16 +129,14 @@ async def run_e2e_test(
     await radio_a.initialize()
     await radio_b.initialize()
 
-    # Transmit RS codewords (255 bytes each — within CC1101 limit)
-    for codeword in encoded_codewords:
-        # Send just the 255-byte RS codeword (CRC checked in software)
-        await radio_a.send(codeword)
+    for packet in wire_packets:
+        await radio_a.send(packet)
 
     # Receive
-    received_codewords = []
-    for _ in range(len(encoded_codewords)):
+    received_packets = []
+    for _ in range(len(wire_packets)):
         raw = await radio_b.receive(timeout_ms=5000)
-        received_codewords.append(raw)
+        received_packets.append(raw)
 
     if verbose:
         stats_a = await radio_a.get_stats()
@@ -152,35 +144,24 @@ async def run_e2e_test(
         print(f"\n[5] Radio TX: {stats_a['tx_count']} packets")
         print(f"    Radio RX: {stats_b['rx_count']} packets")
 
-    # ── 6. Link layer: CRC check + RS decode ──
+    # ── 6. Link layer: deinterleave → RS decode (corrects) → CRC validates ──
     decoded_chunks = []
-    rs_corrections = 0
-    crc_failures = 0
+    frames_lost = 0
 
-    for i, raw in enumerate(received_codewords):
+    for i, raw in enumerate(received_packets):
         try:
-            # CRC check (software layer)
-            if not crc16_check(raw):
-                crc_failures += 1
-                if verbose:
-                    print(f"    ⚠ Frame {i}: CRC-16 failed")
-                # Still try RS decode (FEC can correct errors)
-            # Strip CRC for RS decode
-            rs_codeword = raw[:-2]
-            # RS decode
-            decoded = rs.decode(rs_codeword)
-            # Trim to original chunk size (RS pads short payloads)
-            if i < len(chunks):
-                decoded = decoded[:len(chunks[i])]
-            decoded_chunks.append(decoded)
+            _, clean_payload = LinkFrame.decode_from_rx(raw)
+            decoded_chunks.append(clean_payload)
         except Exception as e:
+            frames_lost += 1
             if verbose:
-                print(f"    ✗ Frame {i}: RS decode failed — {e}")
+                print(f"    ✗ Frame {i}: unrecoverable ({type(e).__name__}) — "
+                      f"in production the ARQ layer retransmits it")
 
     if verbose:
-        print(f"\n[6] Decoded {len(decoded_chunks)}/{len(encoded_codewords)} frames")
-        if crc_failures:
-            print(f"    CRC-16 soft failures: {crc_failures}")
+        print(f"\n[6] Decoded {len(decoded_chunks)}/{len(wire_packets)} frames")
+        if frames_lost:
+            print(f"    Frames lost beyond FEC capacity: {frames_lost}")
 
     # ── 7. Transport layer: reassemble ──
     reassembled = b"".join(decoded_chunks)
@@ -236,6 +217,9 @@ async def run_test_suite():
         {"file_size": 5000, "compression": "none", "error_rate": 0.0, "label": "Medium file, no compression"},
         {"file_size": 10000, "compression": "lz4", "error_rate": 0.0, "label": "10 KB file, LZ4, clean"},
         {"file_size": 50000, "compression": "lz4", "error_rate": 0.0, "label": "50 KB file, LZ4, clean"},
+        # BUG-01 regression: FEC must repair a noisy channel WITHOUT ARQ
+        {"file_size": 5000, "compression": "lz4", "error_rate": 0.01, "label": "5 KB, 1% BER — FEC repairs"},
+        {"file_size": 5000, "compression": "lz4", "error_rate": 0.0, "burst_error_len": 20, "label": "5 KB, 20 B bursts — interleaver"},
     ]
 
     print("\n" + "=" * 60)
