@@ -66,8 +66,8 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 
 1. **Comprime** el archivo con LZ4 (~30-50% de reducción)
 2. **Calcula** el hash SHA-256 del archivo original
-3. **Fragmenta** los datos comprimidos en chunks de ≤193 bytes
-4. **Codifica** cada chunk con Reed-Solomon RS(255,193) — corrige hasta 31 bytes erróneos
+3. **Fragmenta** los datos comprimidos en chunks de ≤138 bytes (payload ARQ)
+4. **Codifica** cada chunk con Reed-Solomon RS(240,178) — corrige hasta 31 bytes erróneos
 5. **Aplica interleaving** (profundidad 16) para dispersar errores en ráfaga
 6. **Transmite** vía radio en 433.95 MHz con 2-GFSK a 250 kbps
 7. **Verifica** CRC-16 por trama + SHA-256 end-to-end
@@ -79,7 +79,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 | Principio | Implementación |
 |---|---|
 | **Descentralización** | Topología P2P, sin torres, sin internet, sin gateways |
-| **Integridad** | CRC-16 (hardware) → CRC-16 (software) → RS(255,193) → SHA-256 |
+| **Integridad** | CRC-16 (hardware) → RS(240,178) corrige → CRC-16 (in-FEC) valida → SHA-256 |
 | **Autenticidad sin ocultamiento** | Payload en texto plano + HMAC-SHA256/64 opcional |
 | **Robustez** | FEC + Interleaving + ARQ selectivo + timeout adaptativo EWMA |
 | **Transparencia** | Cumplimiento estricto de Ley 18.168 chilena |
@@ -177,8 +177,8 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 │  Responsabilidad: control de flujo, retransmisión selectiva │
 ├────────────────────────────────────────────────────────────┤
 │  CAPA 2 — ENLACE                                            │
-│  Reed-Solomon RS(255,193) · CRC-16-CCITT · Interleaving (16)│
-│  Padding virtual 66 bytes                                    │
+│  Reed-Solomon RS(240,178) · CRC-16-CCITT · Interleaving (16)│
+│  CRC-16 dentro del bloque FEC (RS corrige, CRC valida)      │
 │  Responsabilidad: corrección de errores, detección corrupción│
 ├────────────────────────────────────────────────────────────┤
 │  CAPA 1 — FÍSICA (RADIO)                                    │
@@ -353,40 +353,57 @@ El punto de inflexión (turnover temperature) suele estar entre **+25 °C y +35 
 
 ## 🔗 CAPA 2 — ENLACE
 
-### Reed-Solomon RS(255,193)
+### Reed-Solomon RS(240,178)
 
-Es el mecanismo principal de **Forward Error Correction (FEC)**. Permite corregir hasta **31 bytes erróneos** por cada bloque de 255 bytes transmitidos.
+Es el mecanismo principal de **Forward Error Correction (FEC)**. Permite corregir hasta **31 bytes erróneos** por cada bloque de 240 bytes transmitidos. Es un **acortamiento de RS(255,193)**: mismos 62 símbolos de paridad y misma capacidad t = 31, con 15 símbolos virtuales (ceros) que no se transmiten.
 
 | Parámetro | Símbolo | Valor | Significado |
 |---|---|---|---|
-| Longitud de bloque | n | 255 | Símbolos totales (máximo para GF(2⁸)) |
-| Símbolos de datos | k | 193 | Payload útil por bloque |
+| Longitud de bloque | n | 240 | Acortado de 255 (15 símbolos virtuales) |
+| Símbolos de datos | k | 178 | Payload útil por bloque (176 B de info + 2 B CRC-16) |
 | Símbolos de paridad | 2t | 62 | Redundancia añadida |
 | Capacidad de corrección | t | 31 | Errores de símbolo corregibles |
 | Bits por símbolo | s | 8 | Un byte por símbolo |
-| **Overhead** | — | **32.1%** | n/k − 1 |
-| **Tasa de código** | — | **0.757** | k/n |
+| **Overhead** | — | **34.8%** | n/k − 1 |
+| **Tasa de código** | — | **0.742** | k/n |
 
-### ¿Por qué RS(255,193)?
+### ¿Por qué RS(240,178) y no RS(255,193)?
+
+La restricción dura es el **paquete máximo del CC1101: 255 bytes**. El paquete por cable PTAC es:
+
+```
+[SOH:1][len:2][codeword RS intercalado:240]  =  243 bytes ≤ 255 ✓
+```
+
+Con RS(255,193) el paquete sería 258 bytes — **imposible de transmitir** en un solo paquete de longitud fija. Además, 240 = 15 × 16: la matriz del interleaver de profundidad 16 divide exactamente el bloque, sin padding residual. Se conserva la capacidad de corrección t = 31, que era el objetivo de diseño.
 
 | Configuración RS | Overhead | Corrección | Uso |
 |---|---|---|---|
 | RS(255,239) | 6.7% | 8 símbolos | DVB, baja interferencia |
 | RS(255,223) | 14.3% | 16 símbolos | CD, DVD, Voyager |
-| **RS(255,193)** | **32.1%** | **31 símbolos** | **PTAC — alta interferencia** |
+| **RS(240,178)** | **34.8%** | **31 símbolos** | **PTAC — alta interferencia** |
 | RS(255,127) | 100.8% | 64 símbolos | Canales extremadamente degradados |
 
-El 32.1% de overhead es un **tradeoff intencional**: se sacrifica velocidad para garantizar integridad en canales RF ruidosos post-desastre.
+El 34.8% de overhead es un **tradeoff intencional**: se sacrifica velocidad para garantizar integridad en canales RF ruidosos post-desastre.
 
-### Padding virtual (66 bytes)
+### CRC-16 dentro del bloque FEC
 
-PTAC usa un código RS **acortado**: los 66 bytes de padding son implícitos (ceros virtuales), no se transmiten. Esto permite usar el mismo decodificador para distintos tamaños de payload.
+A diferencia del diseño clásico (CRC fuera del FEC), PTAC coloca el CRC-16 **dentro** del área de datos protegida por RS. En recepción, Reed-Solomon **corrige primero** los errores del canal y sólo entonces el CRC valida el bloque limpio. Si el CRC validara antes de decodificar, un solo bit erróneo descartaría la trama y la FEC nunca tendría oportunidad de repararla — anulando por completo la inversión de 31 bytes de redundancia.
 
 ```
-Datos originales:     [D₀, D₁, ..., D₁₉₂]           (193 bytes)
-Con padding virtual:  [0×66, D₀, D₁, ..., D₁₉₂]    (259 bytes conceptuales)
-Codificación RS:      [0×66, D₀, ..., D₁₉₂, P₀, ..., P₆₁]
-Transmitido real:     [D₀, D₁, ..., D₁₉₂, P₀, ..., P₆₁]  (255 bytes)
+TX:  [payload ≤176 B][CRC-16:2] → RS encode → [178+62 = 240 B] → interleave → [SOH][len] → radio
+RX:  radio → [SOH][len] → deinterleave → RS decode (corrige ≤31 B) → CRC-16 valida → payload
+```
+
+### Padding virtual (payloads cortos)
+
+Para payloads menores a 176 bytes, el área de datos se completa con ceros **virtuales** (implícitos en el decodificador, no se transmiten). Esto permite usar el mismo código para cualquier tamaño de payload ≤ 176 bytes.
+
+```
+Datos originales:     [D₀, ..., D₁₇₅, CRC₀, CRC₁]            (178 bytes)
+Con padding virtual:  [0×15, D₀, ..., D₁₇₅, CRC₀, CRC₁]      (255 conceptuales)
+Codificación RS:      [0×15, D₀, ..., CRC₁, P₀, ..., P₆₁]
+Transmitido real:     [D₀, ..., D₁₇₅, CRC₀, CRC₁, P₀, ..., P₆₁]  (240 bytes)
 ```
 
 ### Interleaving (profundidad 16)
@@ -410,7 +427,7 @@ El **block interleaving** con depth=16 dispersa errores en ráfaga a través de 
 
 | Operación | Ciclos | Tiempo @ 133 MHz |
 |---|---|---|
-| Codificación (255 B) | ~20,000 | ~150 µs |
+| Codificación (240 B) | ~20,000 | ~150 µs |
 | Cálculo de síndromes | ~32,000 | ~240 µs |
 | Berlekamp-Massey | ~15,000 | ~113 µs |
 | Chien + Forney | ~40,000 | ~300 µs |
@@ -465,7 +482,7 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 
 ### Fragmentación y reensamblaje
 
-- Cada chunk de datos comprimidos se fragmenta en unidades de ≤**193 bytes** (capacidad de payload RS)
+- Cada chunk de datos comprimidos se fragmenta en unidades de ≤**138 bytes** (`PAYLOAD_MAX_SIZE`, derivado: 178 datos RS − 2 CRC − 6 header ARQ − 32 session-ID)
 - El receptor reensambla en orden usando el número de secuencia
 - El **FlowController** gestiona el pipeline completo
 
@@ -502,21 +519,30 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 
 ### Metadatos de archivo (FileMetadata JSON)
 
+Esquema canónico por cable (claves cortas para caber en el payload ARQ):
+
 ```json
-{
-  "name": "mapa_tactico.pdf",
-  "size": 1572864,
-  "mime_type": "application/pdf",
-  "timestamp": 1748486400.0,
-  "sha256": "e3b0c44298fc1c149afbf4c8996fb924..."
-}
+{"f": "mapa_tactico.pdf", "s": 1572864, "c": 892314, "h": "e3b0c44298fc1c149afbf4c8996fb924…(64 hex)", "m": "a1b2c3d4e5f60708"}
 ```
+
+| Clave | Significado |
+|---|---|
+| `f` | Nombre de archivo (sanitizado, sin path) |
+| `s` | Tamaño original en bytes |
+| `c` | Tamaño comprimido en bytes |
+| `h` | SHA-256 completo del original (64 hex) |
+| `m` | Tag HMAC-SHA256/64 (opcional) |
 
 ### Límite de tamaño de archivo
 
-- **~7.5 MB** con secuencia de 2 bytes (2¹⁶ × 193 bytes de payload = ~12.4 MB teóricos, limitado a ~7.5 MB práctico por memoria en Pi Zero 2W)
+- **~7.5 MB** con secuencia de 2 bytes (2¹⁶ × 138 bytes de payload = ~9.0 MB teóricos, limitado a ~7.5 MB práctico por memoria en Pi Zero 2W)
 - Para archivos mayores: dividir en múltiples transferencias
+- Toggle de laboratorio: `--no-size-limit` deshabilita el límite (advertencia visible; el guard de 2¹⁶ fragmentos de BUG-06 sigue activo)
 - Trabajo futuro: extender a 4 bytes → límite de ~490 GB
+
+### Modo simplex (sin handshake SYN)
+
+`--skip-syn` (emisor y receptor) omite el handshake SESSION_OPEN/SYN-ACK: el emisor transmite directamente y el receptor entra en espera de FILE_META. Útil en operación táctica cuando el receptor ya está escuchando. **Riesgo:** no hay arbitraje de canal — colisiones multi-emisor no se detectan.
 
 ---
 
@@ -530,13 +556,13 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 3. Compresión LZ4 del archivo
 4. Cálculo SHA-256 del original
 5. Construcción de FileMetadata JSON
-6. Fragmentación en chunks ≤ 193 bytes
+6. Fragmentación en chunks ≤ 138 bytes
 7. Apertura de sesión: SYN → SYN-ACK ──→ si timeout: Error 0x01
 8. Para cada fragmento:
-   a. Codificación RS(255,193)
-   b. Interleaving (depth=16)
-   c. CRC-16
-   d. Transmisión vía CC1101
+   a. CRC-16 sobre los bytes de información (dentro del bloque FEC)
+   b. Codificación RS(240,178)
+   c. Interleaving (depth=16)
+   d. Envelope [SOH][len] + transmisión vía CC1101
 9. Espera ACK/NACK (timeout adaptativo)
 10. Si NACK o timeout: retransmitir    ──→ máx 5 reintentos
 11. FILE_END al completar todos los fragmentos
@@ -550,17 +576,20 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 
 ```
 1. Recepción de paquete físico vía CC1101
-2. Verificación CRC-16-CCITT          ──→ si falla: NACK
+2. Lectura de envelope [SOH][len]
 3. Deinterleaving (depth=16)
 4. Decodificación RS (síndromes → Berlekamp-Massey → Chien + Forney)
                                      ──→ si irreparable: Error 0x04
-5. Envío ACK/NACK
-6. Almacenamiento en buffer de recepción (ordenado por nº secuencia)
-7. Reensamblaje de fragmentos
-8. Descompresión LZ4
-9. Cálculo y verificación SHA-256     ──→ si mismatch: Error 0x05
-10. FILE_ACK si exitoso
-11. Registro en SQLite
+5. Verificación CRC-16-CCITT del bloque reparado
+                                     ──→ si falla: trama perdida (ARQ retransmite)
+6. Envío ACK (re-ACK si la trama es duplicada)
+7. Almacenamiento en buffer de recepción (ordenado por nº secuencia)
+8. Reensamblaje de fragmentos
+9. Descompresión LZ4
+10. Cálculo y verificación SHA-256 (igualdad exacta de 256 bits)
+                                     ──→ si mismatch: Error 0x05
+11. FILE_ACK si exitoso
+12. Registro en SQLite
 ```
 
 ---
@@ -575,7 +604,7 @@ Tres tablas para trazabilidad completa de cada transferencia:
 
 | Columna | Tipo | Descripción |
 |---|---|---|
-| session_id | TEXT PK | UUID único |
+| session_id | TEXT PK | Aleatorio de 128 bits (32 hex) |
 | peer_address | TEXT | Dirección del nodo par |
 | started_at | REAL | Timestamp de inicio |
 | file_name | TEXT | Nombre del archivo |
@@ -643,7 +672,7 @@ Para cumplir con la prohibición de cifrado:
 | Métrica | Valor |
 |---|---|
 | Raw bitrate | 250 kbps |
-| Overhead RS(255,193) | 32.1% |
+| Overhead RS(240,178) | 34.8% |
 | Overhead CRC + headers | ~5% |
 | Throughput efectivo (canal limpio) | **150-190 kbps** |
 | Throughput efectivo (canal degradado) | **100-150 kbps** |
@@ -677,7 +706,7 @@ Para cumplir con la prohibición de cifrado:
 
 ### Ganancia de codificación RS
 
-El código RS(255,193) proporciona una ganancia de codificación de aproximadamente **6.7 dB**, lo que permite:
+El código RS(240,178) proporciona una ganancia de codificación de aproximadamente **6.7 dB**, lo que permite:
 - Operar con ~16.7 dB menos de potencia de transmisión, **o**
 - Aumentar el alcance en ~6.8×, **o**
 - Tolerar mayor interferencia manteniendo la misma BER
@@ -738,7 +767,7 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 
 - **NR1 — Modularidad:** Las 4 capas con interfaces definidas permiten testing aislado. Los smoke tests existentes lo confirman.
 - **NR2 — Componentes COTS:** Raspberry Pi, RP2040 y CC1101 tienen documentación extensa, comunidades activas y cadenas de suministro estables.
-- **NR3 — Defensa en profundidad:** CRC-16 (HW) → CRC-16 (SW) → RS(255,193) → SHA-256. Incluso si un mecanismo falla, los demás protegen.
+- **NR3 — Defensa en profundidad:** CRC-16 (HW) → RS(240,178) corrige → CRC-16 (in-FEC) valida → SHA-256. Incluso si un mecanismo falla, los demás protegen.
 
 ---
 
@@ -746,7 +775,7 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 
 | Nivel | Tipo | Qué prueba | Herramienta |
 |---|---|---|---|
-| **Nivel 1** | Unitarias | CRC-16, RS(255,193), Interleaving, LZ4, SHA-256, ARQ, SessionManager | Pytest |
+| **Nivel 1** | Unitarias | CRC-16, RS(240,178), Interleaving, LZ4, SHA-256, ARQ, SessionManager | Pytest |
 | **Nivel 2** | Integración | Pipeline de enlace completo, ARQ Selective-Repeat, FileTransfer pipeline | Pytest |
 | **Nivel 3** | End-to-End | Transmisión completa con LoopbackRadio, inyección de errores, verificación SHA-256, métricas SQLite | test_e2e.py |
 | **Nivel 4** | Campo (futuro) | Transmisión con hardware real, medición de alcance, inspección RTL-SDR, interferencia ISM | RTL-SDR, analizador lógico |
