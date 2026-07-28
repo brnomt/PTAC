@@ -8,6 +8,7 @@ database so that transfers can be audited and resumed.
 
 from __future__ import annotations
 
+import atexit
 import os
 import sqlite3
 import threading
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_id    TEXT PRIMARY KEY,
     peer_address  TEXT NOT NULL,
     started_at    REAL NOT NULL,
+    ended_at      REAL,
     file_name     TEXT DEFAULT '',
     file_size     INTEGER DEFAULT 0,
     file_hash     TEXT DEFAULT '',
@@ -90,17 +92,34 @@ class SessionManager:
     def __init__(self, db_path: str = "ptac_sessions.db") -> None:
         self.db_path = db_path
         self._local = threading.local()
+        # BUG-15: registry of every connection this manager opens, so
+        # close() can release worker-thread connections too — not just the
+        # calling thread's.
+        self._all_conns: list[sqlite3.Connection] = []
+        self._conns_lock = threading.Lock()
         self.initialize()
+        atexit.register(self.close)  # safety net for crash/forget-to-close paths
+
+    # ── Context manager (BUG-15) ─────────────────────────────────
+
+    def __enter__(self) -> "SessionManager":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+        return None
 
     # ── Connection helpers ───────────────────────────────────────
 
     def _get_conn(self) -> sqlite3.Connection:
-        """Return a thread-local connection."""
+        """Return a thread-local connection (registered for later cleanup)."""
         if not hasattr(self._local, "conn") or self._local.conn is None:
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
+            with self._conns_lock:
+                self._all_conns.append(conn)
             self._local.conn = conn
         return self._local.conn
 
@@ -136,6 +155,13 @@ class SessionManager:
             idx_sql = idx_sql.strip()
             if idx_sql:
                 self._execute(idx_sql)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Best-effort schema migrations for databases created by older PTAC."""
+        cols = {r["name"] for r in self._query("PRAGMA table_info(sessions)")}
+        if "ended_at" not in cols:
+            self._execute("ALTER TABLE sessions ADD COLUMN ended_at REAL")
 
     # ── Session CRUD ─────────────────────────────────────────────
 
@@ -195,11 +221,11 @@ class SessionManager:
         )
 
     def close_session(self, session_id: str, status: str = "complete") -> None:
-        """Mark a session as closed with the given *status*."""
+        """Mark a session as closed with the given *status* (BUG-08)."""
         now = time.time()
         self._execute(
-            "UPDATE sessions SET status = ?, started_at = started_at WHERE session_id = ?",
-            (status, session_id),
+            "UPDATE sessions SET status = ?, ended_at = ? WHERE session_id = ?",
+            (status, now, session_id),
         )
         # Also update metrics end_time if present
         self._execute(
@@ -297,10 +323,20 @@ class SessionManager:
     # ── Cleanup ──────────────────────────────────────────────────
 
     def close(self) -> None:
-        """Close the thread-local database connection."""
+        """Close ALL database connections opened by this manager (BUG-15).
+
+        Releases worker-thread connections as well as the calling thread's.
+        Idempotent — safe to call multiple times (atexit safety net).
+        """
         if hasattr(self._local, "conn") and self._local.conn is not None:
-            self._local.conn.close()
             self._local.conn = None
+        with self._conns_lock:
+            conns, self._all_conns = self._all_conns, []
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass  # already closed / invalid — nothing left to release
 
 
 # =====================================================================
