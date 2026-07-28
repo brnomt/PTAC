@@ -75,6 +75,37 @@ def decompress(data: bytes) -> bytes:
 
 
 # =====================================================================
+#  Path Sanitisation (BUG-09 — path traversal defence)
+# =====================================================================
+
+
+def safe_output_path(output_dir: str, name: str) -> str:
+    """Build an output path for a received file, immune to path traversal.
+
+    The filename arrives over the RF link from a potentially hostile
+    sender.  ``os.path.join`` with an absolute second argument silently
+    discards the directory, and ``../../`` escapes it — so the name is
+    reduced to its basename and the fully resolved result is verified to
+    stay inside *output_dir*.
+
+    Raises :class:`IntegrityError` on empty/degenerate names or escapes.
+    """
+    # Normalise Windows-style separators before basename (no-op on POSIX
+    # names, but a malicious sender may use either convention).
+    safe = os.path.basename(name.replace("\\", "/").strip())
+    if safe in ("", ".", ".."):
+        raise IntegrityError(f"Rejected unsafe received filename: {name!r}")
+    outpath = os.path.join(output_dir, safe)
+    real_dir = os.path.realpath(output_dir)
+    real_out = os.path.realpath(outpath)
+    if os.path.commonpath([real_dir, real_out]) != real_dir:
+        raise IntegrityError(
+            f"Path traversal attempt rejected: {name!r} escapes {output_dir!r}"
+        )
+    return outpath
+
+
+# =====================================================================
 #  SHA-256 Integrity
 # =====================================================================
 
@@ -344,8 +375,9 @@ class FileTransfer:
         if metadata.sha256:
             verify_hash(data, metadata.sha256)
 
-        # Write to disk
-        outpath = os.path.join(output_dir, metadata.name)
+        # Write to disk (BUG-09: the filename comes from the RF link and is
+        # untrusted — reduce to basename and verify it cannot escape output_dir)
+        outpath = safe_output_path(output_dir, metadata.name)
         with open(outpath, "wb") as f:
             f.write(data)
 
@@ -434,8 +466,35 @@ if __name__ == "__main__":
         async def mock_recv(timeout_ms=5000):
             return None, 0, b""
 
+        class _LoopbackARQ:
+            """Stub: emits chunks straight to the mock transport.
+
+            The real ARQ is exercised by its own self-test
+            (``python3 -m ptac.transport.arq``) over a proper loopback.
+            """
+
+            def __init__(self, send):
+                self._send = send
+                self._n = 0
+
+            async def send(self, chunks, session_id=""):
+                self._n = len(chunks)
+                for i, chunk in enumerate(chunks):
+                    await self._send(FrameType.FILE_DATA, i, chunk)
+
+            def get_metrics(self):
+                return {
+                    "frames_sent": self._n,
+                    "frames_acked": self._n,
+                    "frames_retransmitted": 0,
+                }
+
         try:
-            ft = FileTransfer(transport_send=mock_send, transport_recv=mock_recv)
+            ft = FileTransfer(
+                transport_send=mock_send,
+                transport_recv=mock_recv,
+                arq=_LoopbackARQ(mock_send),
+            )
             metrics = await ft.send_file(src_path)
             print(
                 f"\n[Transfer]  Sent {metrics.bytes_payload} bytes in {len(sent_frames)} frames"
