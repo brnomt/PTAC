@@ -56,11 +56,14 @@ from ptac.config import (
 )
 from ptac.exceptions import (
     ARQMaxRetriesError,
+    ARQTimeoutError,
     CompressionError,
     FECDecodeError,
     IntegrityError,
+    LinkError,
     PTACError,
     RadioTimeoutError,
+    TransportError,
 )
 
 logger = logging.getLogger("ptac")
@@ -191,9 +194,9 @@ class PTACNode:
 
     Coordinates:
       - Physical: CC1101 radio (or LoopbackRadio)
-      - Link: RS(255,193) + CRC-16 + Interleaving
-      - Transport: Selective-Repeat ARQ + Flow Control
-      - Application: LZ4 + SHA-256 + FileMetadata
+      - Link: shortened RS(240,178) + CRC-16 in-block + Interleaving
+      - Transport: Selective-Repeat ARQ + Flow Control (adaptive EWMA timeout)
+      - Application: LZ4 + SHA-256 (full 64-hex) + FileMetadata v1.1
       - Persistence: SQLite sessions/metrics
 
     Parameters
@@ -217,11 +220,18 @@ class PTACNode:
         compression: str = "lz4",
         hmac_key: bytes = b"",
         receive_dir: str = RECEIVE_DIR,
+        skip_syn: bool = False,
+        enforce_size_limit: bool = True,
     ) -> None:
         self.radio = radio
         self.compression = compression
         self.hmac_key = hmac_key
         self.receive_dir = receive_dir
+        # Simplex mode (card #19): TX omits SESSION_OPEN, RX listens
+        # directly for FILE_META.  Multi-sender collision risk is on
+        # the operator — there is no channel arbitration.
+        self.skip_syn = skip_syn
+        self.enforce_size_limit = enforce_size_limit
 
         # Lazy imports to avoid circular deps
         from ptac.link.codec import LinkFrame, ReedSolomonCodec, Interleaver
@@ -237,39 +247,81 @@ class PTACNode:
         self.session_mgr = SessionManager(db_path=db_path)
         self.flow_ctrl = FlowController()
 
+    def close(self) -> None:
+        """Release resources held by the node (database connections)."""
+        try:
+            self.session_mgr.close()
+        except Exception:
+            pass
+
+    def _check_size_limit(self, file_size: int) -> None:
+        """Enforce MAX_FILE_SIZE unless the lab toggle disabled it (card #20)."""
+        if file_size <= MAX_FILE_SIZE:
+            return
+        if self.enforce_size_limit:
+            raise ValueError(
+                f"File too large: {file_size} bytes > {MAX_FILE_SIZE} "
+                f"(~{MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
+            )
+        chunks_est = file_size // PAYLOAD_MAX_SIZE + 1
+        logger.warning(
+            "⚠ SIZE LIMIT DISABLED (--no-size-limit): %d bytes (~%d chunks). "
+            "May exhaust RAM on Pi Zero (512 MB) and exceed the 16-bit seq "
+            "space (%d chunks max) — transfer can take many minutes over RF.",
+            file_size, chunks_est, 0xFFFF,
+        )
+        if chunks_est > 0xFFFF:
+            raise ValueError(
+                f"File needs {chunks_est} chunks > 65535 — exceeds the 16-bit "
+                f"ARQ sequence space (BUG-06). Split the file instead."
+            )
+
     # ── Send File ────────────────────────────────────────────────────────
 
-    async def send_file(self, filepath: str, peer_address: str = "RF") -> TransferMetrics:
+    async def send_file(
+        self,
+        filepath: str,
+        peer_address: str = "RF",
+        data: Optional[bytes] = None,
+    ) -> TransferMetrics:
         """Send a file through the full PTAC pipeline.
 
         Pipeline:
           1. Validate file (exists, size ≤ 7.5 MB)
           2. Compute SHA-256 of original
           3. Compress with LZ4 (or configured algo)
-          4. Build FileMetadata JSON
+          4. Create session, build canonical metadata {f,s,c,h[,m]}
           5. Open session (SYN → SYN-ACK)
           6. Send FILE_META frame
-          7. Fragment compressed data into ≤193-byte chunks
-          8. For each chunk: RS encode → interleave → CRC → TX via radio
+          7. Fragment compressed data into ≤PAYLOAD_MAX_SIZE chunks
+          8. For each chunk: CRC → RS encode → interleave → TX via radio
           9. Wait for ACK/NACK (selective-repeat ARQ)
           10. Send FILE_END
           11. Record session + metrics in SQLite
+
+        Parameters
+        ----------
+        data : bytes, optional
+            Pre-loaded file content (BUG-21).  When given, the file is NOT
+            re-read from disk — eliminating the double read and the TOCTOU
+            window between size estimation and transfer.
         """
         start_time = time.time()
 
-        # ── 1. Validate ──
-        if not os.path.isfile(filepath):
-            raise FileNotFoundError(f"File not found: {filepath}")
-        file_size = os.path.getsize(filepath)
-        if file_size > MAX_FILE_SIZE:
-            raise ValueError(
-                f"File too large: {file_size} bytes > {MAX_FILE_SIZE} "
-                f"(~{MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
-            )
+        # ── 1. Validate & read (once) ──
+        if data is None:
+            if not os.path.isfile(filepath):
+                raise FileNotFoundError(f"File not found: {filepath}")
+            file_size = os.path.getsize(filepath)
+            self._check_size_limit(file_size)
+            with open(filepath, "rb") as f:
+                original_data = f.read()
+        else:
+            original_data = data
+            file_size = len(original_data)
+            self._check_size_limit(file_size)
 
-        # ── 2. Read and hash original ──
-        with open(filepath, "rb") as f:
-            original_data = f.read()
+        # ── 2. Hash original ──
         file_hash = hashlib.sha256(original_data).hexdigest()
         file_name = os.path.basename(filepath)
 
@@ -286,26 +338,7 @@ class PTACNode:
             len(original_data), len(compressed), compress_ratio * 100,
         )
 
-        # ── 4. Build metadata ──
-        # Truncate filename to ensure metadata fits in one RS block (max ~140 bytes total)
-        max_name_len = 20
-        short_name = file_name if len(file_name) <= max_name_len else file_name[:max_name_len-3] + "..."
-        metadata = {
-            "n": short_name,
-            "s": file_size,
-            "t": int(time.time()),
-            "h": file_hash[:16], # Shortened hash to fit in single packet
-        }
-        # Include HMAC tag in metadata for sender authentication
-        if self.hmac_key:
-            hmac_tag = compute_hmac(original_data, self.hmac_key)
-            metadata["m"] = hmac_tag.hex()[:16]
-            logger.info("HMAC-SHA256 tag: %s", hmac_tag.hex()[:16])
-        
-        # Use compact JSON to minimise payload size
-        meta_bytes = json.dumps(metadata, separators=(',', ':')).encode("utf-8")
-
-        # ── 5. Create session ──
+        # ── 4. Create session + canonical metadata (schema v1.1) ──
         session_id = self._generate_session_id()
         session = self.session_mgr.create_session(session_id, peer_address)
         self.session_mgr.update_session(
@@ -316,22 +349,51 @@ class PTACNode:
             status="transferring",
         )
 
-        # ── 6. Send SESSION_OPEN (SYN) ──
-        syn_frame = self._ARQFrame(
-            frame_type=FrameType.SESSION_OPEN,
-            seq=0,
-            payload=session_id.encode("utf-8")[:32],
-            session_id=session_id,
-        )
-        await self._send_link_frame(syn_frame)
-        logger.info("SYN sent (session=%s…)", session_id[:16])
+        # Canonical keys: f=name, s=original size, c=compressed size,
+        # h=FULL 64-hex SHA-256 (BUG-03 — exact end-to-end verification).
+        # The session id travels in the ARQ frame header, not the JSON.
+        metadata: dict = {"f": "", "s": file_size, "c": len(compressed), "h": file_hash}
+        if self.hmac_key:
+            hmac_tag = compute_hmac(original_data, self.hmac_key)
+            metadata["m"] = hmac_tag.hex()
+            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
 
-        # Wait for SYN-ACK
-        try:
-            syn_ack = await self._receive_link_frame(timeout_ms=2000)
-            logger.info("SYN-ACK received")
-        except RadioTimeoutError:
-            logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
+        # Fit the metadata JSON into a single ARQ payload budget by
+        # truncating the *filename* (never the hash).
+        base_len = len(json.dumps(metadata, separators=(",", ":")).encode("utf-8"))
+        max_name_len = PAYLOAD_MAX_SIZE - base_len
+        if max_name_len < 8:
+            raise ValueError(
+                f"Metadata does not fit one ARQ payload ({PAYLOAD_MAX_SIZE} B): "
+                f"only {max_name_len} B left for filename"
+            )
+        metadata["f"] = file_name[:max_name_len]
+        meta_bytes = json.dumps(metadata, separators=(",", ":")).encode("utf-8")
+
+        # ── 6. Send SESSION_OPEN (SYN) — omitted in simplex mode ──
+        if self.skip_syn:
+            logger.warning(
+                "SIMPLEX mode (--skip-syn): no SYN/SYN-ACK handshake — "
+                "multi-sender collisions are NOT detected"
+            )
+        else:
+            syn_frame = self._ARQFrame(
+                frame_type=FrameType.SESSION_OPEN,
+                seq=0,
+                payload=session_id.encode("utf-8")[:32],
+                session_id=session_id,
+            )
+            await self._send_link_frame(syn_frame)
+            logger.info("SYN sent (session=%s…)", session_id[:16])
+
+            # Wait for SYN-ACK (corrupted frames are treated as loss, never fatal)
+            try:
+                syn_ack = await self._receive_link_frame(timeout_ms=2000)
+                logger.info("SYN-ACK received")
+            except RadioTimeoutError:
+                logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
+            except (LinkError, TransportError) as exc:
+                logger.warning("Corrupted SYN-ACK dropped (%s) — proceeding anyway", exc)
 
         # ── 7. Send FILE_META ──
         meta_frame = self._ARQFrame(
@@ -440,12 +502,23 @@ class PTACNode:
 
         logger.info("RX WAITING for incoming transfer...")
 
-        # ── 1. Wait for SYN ──
+        # ── 1. Wait for SYN (skipped in simplex mode) ──
         deadline = time.time() + timeout_s
         session_id = ""
-        while time.time() < deadline:
-            try:
-                syn = await self._receive_link_frame(timeout_ms=5000)
+        if self.skip_syn:
+            logger.warning(
+                "SIMPLEX mode (--skip-syn): listening directly for FILE_META, "
+                "no SYN handshake"
+            )
+        else:
+            while time.time() < deadline:
+                try:
+                    syn = await self._receive_link_frame(timeout_ms=5000)
+                except RadioTimeoutError:
+                    continue
+                except (LinkError, TransportError) as exc:
+                    logger.debug("Corrupted frame dropped while waiting for SYN: %s", exc)
+                    continue
                 if syn.frame_type == FrameType.SESSION_OPEN:
                     session_id = syn.session_id or syn.payload.decode("utf-8", errors="replace")[:32]
                     logger.info("SYN received (session=%s…)", session_id[:16])
@@ -458,52 +531,70 @@ class PTACNode:
                     )
                     await self._send_link_frame(ack)
                     break
-            except RadioTimeoutError:
-                continue
-        else:
-            raise PTACError(f"Timeout waiting for SYN ({timeout_s}s)")
+            else:
+                raise PTACError(f"Timeout waiting for SYN ({timeout_s}s)")
 
-        session = self.session_mgr.create_session(session_id, "RF")
+            self.session_mgr.create_session(session_id, "RF")
 
-        # ── 2. Wait for FILE_META ──
+        # ── 2. Wait for FILE_META (canonical schema v1.1) ──
         metadata = None
+        name = size = sha256 = None
         while time.time() < deadline:
             try:
                 meta_frame = await self._receive_link_frame(timeout_ms=5000)
-                if meta_frame.frame_type == FrameType.FILE_META:
-                    metadata = json.loads(meta_frame.payload.decode("utf-8"))
-                    
-                    required_keys = {
-                        "f": str,
-                        "s": int,
-                        "c": int,
-                        "h": str,
-                        "sid": str
-                    }
-                    for key, expected_type in required_keys.items():
-                        if key not in metadata:
-                            raise ValueError(f"Invalid metadata JSON: missing required key '{key}'")
-                        if not isinstance(metadata[key], expected_type):
-                            raise ValueError(f"Invalid metadata JSON: key '{key}' has wrong type, expected {expected_type.__name__}")
-                    name = metadata.get("name") or metadata.get("n", "unknown")
-                    size = metadata.get("size") or metadata.get("s", 0)
-                    sha256 = metadata.get("sha256") or metadata.get("h", "")
-                    logger.info(
-                        "FILE_META: name=%s size=%d sha256=%s…",
-                        name,
-                        size,
-                        sha256[:16] if sha256 else "?",
-                    )
-                    self.session_mgr.update_session(
-                        session_id,
-                        file_name=name,
-                        file_size=size,
-                        file_hash=sha256,
-                        status="transferring",
-                    )
-                    break
             except RadioTimeoutError:
                 continue
+            except (LinkError, TransportError) as exc:
+                logger.debug("Corrupted frame dropped while waiting for META: %s", exc)
+                continue
+            if meta_frame.frame_type != FrameType.FILE_META:
+                # A DATA frame that raced ahead of META — ARQ will retry it
+                logger.debug("Ignoring %s frame while waiting for FILE_META",
+                             meta_frame.frame_type.name)
+                continue
+            try:
+                metadata = json.loads(meta_frame.payload.decode("utf-8"))
+                if not isinstance(metadata, dict):
+                    raise ValueError("metadata is not a JSON object")
+                # Canonical schema v1.1: f=name, s=size, c=compressed, h=full SHA-256
+                required_keys = {"f": str, "s": int, "c": int, "h": str}
+                for key, expected_type in required_keys.items():
+                    if key not in metadata:
+                        raise ValueError(f"Invalid metadata JSON: missing required key '{key}'")
+                    if not isinstance(metadata[key], expected_type):
+                        raise ValueError(
+                            f"Invalid metadata JSON: key '{key}' has wrong type, "
+                            f"expected {expected_type.__name__}"
+                        )
+                if len(metadata["h"]) != 64:
+                    raise ValueError(
+                        f"Invalid metadata JSON: 'h' must be a full 64-hex SHA-256, "
+                        f"got {len(metadata['h'])} chars"
+                    )
+                int(metadata["h"], 16)  # validate hex
+            except (ValueError, UnicodeDecodeError) as exc:
+                logger.warning("Rejected malformed FILE_META (%s) — waiting for retry", exc)
+                continue
+            name = metadata["f"]
+            size = metadata["s"]
+            sha256 = metadata["h"]
+            # Session ID from the ARQ frame header (authoritative), SYN as fallback
+            session_id = meta_frame.session_id or session_id
+            logger.info(
+                "FILE_META: name=%s size=%d compressed=%d sha256=%s…",
+                name, size, metadata["c"], sha256[:16],
+            )
+            if self.skip_syn:
+                # Simplex mode: no SYN arrived, register the session now
+                self.session_mgr.create_session(session_id, "RF")
+            self.session_mgr.update_session(
+                session_id,
+                file_name=name,
+                file_size=size,
+                file_hash=sha256,
+                status="transferring",
+            )
+            break
         else:
             raise PTACError("Timeout waiting for FILE_META")
 
@@ -524,20 +615,20 @@ class PTACNode:
             "Decompressed: %d → %d bytes", len(compressed), len(data),
         )
 
-        # ── 6. Verify SHA-256 ──
+        # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
         if sha256:
             actual_hash = hashlib.sha256(data).hexdigest()
-            if not actual_hash.startswith(sha256):
+            if not hmac_module.compare_digest(actual_hash, sha256):
                 self.session_mgr.close_session(session_id, status="failed")
                 raise IntegrityError(
-                    f"SHA-256 mismatch: expected {sha256}… "
+                    f"SHA-256 mismatch: expected {sha256[:16]}… "
                     f"got {actual_hash[:16]}… (Error 0x05)"
                 )
-            logger.info("SHA-256 verified ✓")
+            logger.info("SHA-256 verified ✓ (full 256-bit equality)")
 
         # ── 7. HMAC verification (optional) ──
         if self.hmac_key:
-            hmac_tag_hex = metadata.get("hmac") or metadata.get("m", "")
+            hmac_tag_hex = metadata.get("m", "")
             if not hmac_tag_hex:
                 logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
             else:
@@ -551,8 +642,9 @@ class PTACNode:
                         "sender authenticity cannot be confirmed (Error 0x06)"
                     )
 
-        # ── 8. Write to disk ──
-        outpath = os.path.join(output_dir, name)
+        # ── 8. Write to disk (BUG-09: path traversal defence) ──
+        from ptac.app.file_transfer import safe_output_path
+        outpath = safe_output_path(output_dir, name)
         # Avoid overwriting
         base, ext = os.path.splitext(outpath)
         counter = 1
@@ -626,14 +718,26 @@ class PTACNode:
         await self.radio.send(link_frame.encode_for_tx(data))
 
     async def _radio_recv(self, timeout_ms: int) -> bytes:
-        """Direct radio receive callback for ARQ."""
+        """Direct radio receive callback for ARQ.
+
+        Boundary translation (critical): the ARQ layer only understands
+        :class:`ARQTimeoutError`.  Radio timeouts and *all* link-layer
+        decode failures (CRC after RS correction, FEC overflow, corrupted
+        interleave header) are frame *loss* — they are translated here so
+        the ARQ retransmission machinery can do its job instead of dying
+        on an unhandled exception.
+        """
         from ptac.link.codec import LinkFrame
         try:
             raw = await self.radio.receive(timeout_ms=timeout_ms)
+        except RadioTimeoutError as exc:
+            raise ARQTimeoutError(f"radio timeout: {exc}") from exc
+        try:
             frame, clean_payload = LinkFrame.decode_from_rx(raw)
-            return clean_payload
-        except RadioTimeoutError:
-            raise
+        except LinkError as exc:
+            logger.debug("Frame dropped at link layer (treated as loss): %s", exc)
+            raise ARQTimeoutError(f"frame lost at link layer: {exc}") from exc
+        return clean_payload
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -671,96 +775,113 @@ async def cmd_send(args) -> int:
         use_loopback=args.loopback, port=args.port, baudrate=args.baudrate,
         loopback_role="client", loopback_port=args.loopback_port,
     )
-    await radio.initialize()
 
-    node = PTACNode(
-        radio=radio,
-        db_path=args.db,
-        compression=args.compression,
-        hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
-    )
-
-    # Pre-read file info for UI setup
-    file_path = args.file
-    file_name = os.path.basename(file_path)
-    file_size = os.path.getsize(file_path)
-
-    # Estimate total frames
-    from ptac.app.file_transfer import compress
-    with open(file_path, "rb") as f:
-        raw_data = f.read()
-    if args.compression == "lz4":
-        compressed_size = len(compress(raw_data))
-    else:
-        compressed_size = len(raw_data)
-    est_frames = max(1, (compressed_size + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE)
-    compression_ratio = compressed_size / file_size if file_size > 0 else 0
-
-    DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
-    display = DisplayClass(
-        mode="TX",
-        file_name=file_name,
-        file_size=file_size,
-        total_frames=est_frames,
-    )
-
-    display.start()
-    display.set_status("CONNECTING")
-    display.add_log(f"Radio initialized on {args.port}", level="INFO")
-    display.update_stats(compression_ratio=compression_ratio)
-
+    # BUG-10: EVERYTHING after radio creation lives inside try/finally so
+    # the serial port is released even if initialize() or setup throws.
+    node: Optional[PTACNode] = None
     try:
-        display.set_status("TRANSFERRING")
-        if args.identify:
-            display.add_log(f"Transmitting Morse ID: {args.identify}", level="INFO")
-            await radio.send_morse(args.identify)
+        await radio.initialize()
 
-        display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
-        metrics = await node.send_file(file_path, peer_address=args.peer)
-
-        display.update_progress(file_size, est_frames)
-        display.update_stats(
-            frames_sent=metrics.frames_sent,
-            frames_acked=metrics.frames_acked,
-            retransmissions=metrics.frames_retransmitted,
-            fer=metrics.fer,
-            pdr=metrics.pdr,
-            throughput_bps=metrics.throughput_bps,
+        node = PTACNode(
+            radio=radio,
+            db_path=args.db,
+            compression=args.compression,
+            hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+            skip_syn=args.skip_syn,
+            enforce_size_limit=not args.no_size_limit,
         )
 
-        # Try to get RSSI
+        # BUG-21: read the file exactly ONCE.  The same bytes drive the UI
+        # estimate AND the transfer (no TOCTOU window, half the memory churn).
+        file_path = args.file
+        file_name = os.path.basename(file_path)
         try:
-            rssi = await radio.get_rssi()
-            display.update_stats(rssi_dbm=rssi)
-        except Exception:
-            pass
+            with open(file_path, "rb") as f:
+                raw_data = f.read()
+        except OSError as e:
+            logger.error("Cannot read file: %s", e)
+            return 1
+        file_size = len(raw_data)
 
-        display.set_status("COMPLETE")
-        display.add_log("Transfer complete ✓", level="INFO")
-        import time as _t; _t.sleep(1)
-        display.stop()
+        # Estimate total frames from the actual compressed size
+        if args.compression == "lz4":
+            compressed_size = len(compress_data(raw_data, "lz4"))
+        else:
+            compressed_size = file_size
+        est_frames = max(1, (compressed_size + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE)
+        compression_ratio = compressed_size / file_size if file_size > 0 else 0
 
-        # Print formatted summary
-        format_transfer_summary(metrics, mode="TX")
-
-        # Export metrics to JSON
-        os.makedirs(args.metrics_dir, exist_ok=True)
-        metrics_path = os.path.join(
-            args.metrics_dir,
-            f"tx_{metrics.session_id[:16]}_{int(time.time())}.json",
+        DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
+        display = DisplayClass(
+            mode="TX",
+            file_name=file_name,
+            file_size=file_size,
+            total_frames=est_frames,
         )
-        with open(metrics_path, "w") as f:
-            json.dump(metrics.to_dict(), f, indent=2)
-        return 0
 
+        display.start()
+        display.set_status("CONNECTING")
+        display.add_log(f"Radio initialized on {args.port}", level="INFO")
+        display.update_stats(compression_ratio=compression_ratio)
+
+        try:
+            display.set_status("TRANSFERRING")
+            if args.identify:
+                display.add_log(f"Transmitting Morse ID: {args.identify}", level="INFO")
+                await radio.send_morse(args.identify)
+
+            display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
+            metrics = await node.send_file(file_path, peer_address=args.peer, data=raw_data)
+
+            display.update_progress(file_size, est_frames)
+            display.update_stats(
+                frames_sent=metrics.frames_sent,
+                frames_acked=metrics.frames_acked,
+                retransmissions=metrics.frames_retransmitted,
+                fer=metrics.fer,
+                pdr=metrics.pdr,
+                throughput_bps=metrics.throughput_bps,
+            )
+
+            # Try to get RSSI
+            try:
+                rssi = await radio.get_rssi()
+                display.update_stats(rssi_dbm=rssi)
+            except Exception:
+                pass
+
+            display.set_status("COMPLETE")
+            display.add_log("Transfer complete ✓", level="INFO")
+            import time as _t; _t.sleep(1)
+            display.stop()
+
+            # Print formatted summary
+            format_transfer_summary(metrics, mode="TX")
+
+            # Export metrics to JSON
+            os.makedirs(args.metrics_dir, exist_ok=True)
+            metrics_path = os.path.join(
+                args.metrics_dir,
+                f"tx_{metrics.session_id[:16]}_{int(time.time())}.json",
+            )
+            with open(metrics_path, "w") as f:
+                json.dump(metrics.to_dict(), f, indent=2)
+            return 0
+
+        except Exception as e:
+            display.set_status("FAILED")
+            display.add_log(f"Send failed: {e}", level="ERROR")
+            import time as _t; _t.sleep(1)
+            display.stop()
+            logger.error("Send failed: %s", e)
+            return 1
     except Exception as e:
-        display.set_status("FAILED")
-        display.add_log(f"Send failed: {e}", level="ERROR")
-        import time as _t; _t.sleep(1)
-        display.stop()
-        logger.error("Send failed: %s", e)
+        # Radio init / setup failure — display may not exist yet
+        logger.error("Send setup failed: %s", e)
         return 1
     finally:
+        if node is not None:
+            node.close()
         await radio.close()
 
 
@@ -775,70 +896,85 @@ async def cmd_receive(args) -> int:
         use_loopback=args.loopback, port=args.port, baudrate=args.baudrate,
         loopback_role="server", loopback_port=args.loopback_port,
     )
-    await radio.initialize()
 
-    node = PTACNode(
-        radio=radio,
-        db_path=args.db,
-        compression=args.compression,
-        hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
-        receive_dir=args.output_dir,
-    )
-
-    # RX display — we don't know file details yet, so start with placeholders
-    DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
-    display = DisplayClass(
-        mode="RX",
-        file_name="(waiting…)",
-        file_size=1,  # placeholder
-        total_frames=1,  # placeholder
-    )
-
-    display.start()
-    display.set_status("WAITING")
-    display.add_log(f"Listening on {args.port} (timeout: {args.timeout}s)", level="INFO")
-    display.add_log("Waiting for incoming SYN…", level="INFO")
-
+    # BUG-10: try/finally covers radio.initialize() and all setup — the
+    # serial port is released no matter where an exception occurs.
+    node: Optional[PTACNode] = None
     try:
-        outpath = await node.receive_file(
-            output_dir=args.output_dir,
-            timeout_s=args.timeout,
+        await radio.initialize()
+
+        node = PTACNode(
+            radio=radio,
+            db_path=args.db,
+            compression=args.compression,
+            hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+            receive_dir=args.output_dir,
+            skip_syn=args.skip_syn,
         )
 
-        display.set_status("COMPLETE")
-        display.add_log(f"File saved: {outpath}", level="INFO")
-        display.add_log("Transfer complete ✓", level="INFO")
-        import time as _t; _t.sleep(1)
-        display.stop()
+        # RX display — we don't know file details yet, so start with placeholders
+        DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
+        display = DisplayClass(
+            mode="RX",
+            file_name="(waiting…)",
+            file_size=1,  # placeholder
+            total_frames=1,  # placeholder
+        )
 
-        # Print a simple completion message (receive_file doesn't return full metrics)
-        if RICH_AVAILABLE:
-            from rich.console import Console
-            from rich.panel import Panel
-            console = Console()
-            console.print(Panel(
-                f"[bold green]File received successfully![/]\n\n"
-                f"  [bold]Saved to:[/] {outpath}",
-                title="[bold magenta]━━━ PTAC Transfer Complete ━━━[/]",
-                border_style="magenta",
-                padding=(1, 2),
-            ))
+        display.start()
+        display.set_status("WAITING")
+        display.add_log(f"Listening on {args.port} (timeout: {args.timeout}s)", level="INFO")
+        if args.skip_syn:
+            display.add_log("Simplex mode: waiting directly for FILE_META", level="WARNING")
         else:
-            print(f"\n{'═' * 60}")
-            print(f"  PTAC File Received")
-            print(f"{'═' * 60}")
-            print(f"  Saved to: {outpath}")
-            print(f"{'═' * 60}")
-        return 0
+            display.add_log("Waiting for incoming SYN…", level="INFO")
 
+        try:
+            outpath = await node.receive_file(
+                output_dir=args.output_dir,
+                timeout_s=args.timeout,
+            )
+
+            display.set_status("COMPLETE")
+            display.add_log(f"File saved: {outpath}", level="INFO")
+            display.add_log("Transfer complete ✓", level="INFO")
+            import time as _t; _t.sleep(1)
+            display.stop()
+
+            # Print a simple completion message (receive_file doesn't return full metrics)
+            if RICH_AVAILABLE:
+                from rich.console import Console
+                from rich.panel import Panel
+                console = Console()
+                console.print(Panel(
+                    f"[bold green]File received successfully![/]\n\n"
+                    f"  [bold]Saved to:[/] {outpath}",
+                    title="[bold magenta]━━━ PTAC Transfer Complete ━━━[/]",
+                    border_style="magenta",
+                    padding=(1, 2),
+                ))
+            else:
+                print(f"\n{'═' * 60}")
+                print(f"  PTAC File Received")
+                print(f"{'═' * 60}")
+                print(f"  Saved to: {outpath}")
+                print(f"{'═' * 60}")
+            return 0
+
+        except Exception as e:
+            display.set_status("FAILED")
+            display.add_log(f"Receive failed: {e}", level="ERROR")
+            import time as _t; _t.sleep(1)
+            display.stop()
+            logger.error("Receive failed: %s", e)
+            return 1
     except Exception as e:
-        display.set_status("FAILED")
-        display.add_log(f"Receive failed: {e}", level="ERROR")
-        import time as _t; _t.sleep(1)
-        display.stop()
-        logger.error("Receive failed: %s", e)
+        # Radio init / setup failure — display may not exist yet
+        logger.error("Receive setup failed: %s", e)
         return 1
     finally:
+        if node is not None:
+            node.close()
         await radio.close()
 
 
@@ -1008,6 +1144,8 @@ async def cmd_test(args) -> int:
         return 0
 
     finally:
+        node_tx.close()
+        node_rx.close()
         os.unlink(src_path)
         await radio_a.close()
         await radio_b.close()
@@ -1015,20 +1153,24 @@ async def cmd_test(args) -> int:
 
 def cmd_info(_args) -> int:
     """Handle the 'info' subcommand — show system information."""
+    from ptac import config as cfg  # BUG-04: single source of truth
     print(f"\n{'═' * 60}")
     print(f"  PTAC — Protocolo de Transmisión de Archivos Críticos")
     print(f"{'═' * 60}")
     print(f"  Version:      {__version__}")
     print(f"  Author:       Bruno Moraga Torres")
     print(f"  University:   UNAB — Ingeniería en Computación e Informática")
-    print(f"  Frequency:    433.95 MHz (ISM Chile)")
-    print(f"  Modulation:   2-GFSK @ 250 kbps")
-    print(f"  FEC:          Reed-Solomon RS(255,193) — 31 byte correction")
-    print(f"  Integrity:    CRC-16-CCITT + SHA-256 end-to-end")
-    print(f"  Compression:  LZ4 (30-50% reduction)")
-    print(f"  Transport:    Selective-Repeat ARQ (window=8)")
+    print(f"  Frequency:    {cfg.RF_FREQUENCY_HZ / 1e6:.2f} MHz (ISM Chile)")
+    print(f"  Modulation:   {cfg.RF_MODULATION} @ {cfg.RF_DATA_RATE_BPS / 1000:.0f} kbps")
+    print(f"  FEC:          Reed-Solomon RS({cfg.RS_NSymbols},{cfg.RS_NDATA})"
+          f" — {cfg.RS_MAX_CORRECT} byte correction (shortened RS(255,193))")
+    print(f"  Integrity:    CRC-16-CCITT (in-FEC block) + SHA-256 end-to-end")
+    print(f"  Compression:  {cfg.COMPRESSION_ALGO.upper()} (30-50% reduction)")
+    print(f"  Transport:    Selective-Repeat ARQ (window={cfg.ARQ_WINDOW_SIZE},"
+          f" retries={cfg.ARQ_MAX_RETRIES}, EWMA timeout)")
+    print(f"  Payload:      {cfg.PAYLOAD_MAX_SIZE} B/chunk (derived from RS params)")
     print(f"  Auth:         HMAC-SHA256/64 (optional, no encryption)")
-    print(f"  Max File:     ~7.5 MB")
+    print(f"  Max File:     ~{cfg.MAX_FILE_SIZE / 1024 / 1024:.1f} MB")
     print(f"  Hardware:     Pi Zero 2W + Pi Pico RP2040 + CC1101")
     print(f"  Philosophy:   \"Autenticidad sin Ocultamiento\"")
     print(f"{'═' * 60}")
@@ -1110,6 +1252,12 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
     send_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
     send_p.add_argument("--metrics-dir", type=str, default=METRICS_DIR, help="Metrics output dir")
+    send_p.add_argument("--skip-syn", action="store_true",
+                        help="Simplex mode: transmit without SYN/SYN-ACK handshake "
+                             "(receiver must also use --skip-syn)")
+    send_p.add_argument("--no-size-limit", action="store_true",
+                        help="Lab/debug: disable the 7.5 MB file size limit "
+                             "(RAM and 16-bit seq warnings apply)")
 
     # ── identify ──
     id_p = subparsers.add_parser("identify", help="Send Morse code ID only")
@@ -1130,6 +1278,8 @@ def build_parser() -> argparse.ArgumentParser:
                          choices=["lz4", "none"], help="Compression algorithm")
     recv_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
     recv_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+    recv_p.add_argument("--skip-syn", action="store_true",
+                        help="Simplex mode: listen directly for FILE_META, no SYN handshake")
 
     # ── status ──
     stat_p = subparsers.add_parser("status", help="Show transfer sessions")
