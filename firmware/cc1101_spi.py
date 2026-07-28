@@ -471,7 +471,7 @@ class CC1101:
         time.sleep_ms(1)
 
     def send_morse(self, callsign: str, wpm: int = 20):
-        """Send a callsign via CW (Morse code) using OOK/ASK modulation.
+        """Send a callsign or message in CW (Morse code) using OOK/ASK modulation.
         
         Uses direct TX mode control to key the carrier on/off.
         """

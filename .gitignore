@@ -31,4 +31,3 @@ tmp*.bin
 
 # Generated reports
 premortem/
-compliance/

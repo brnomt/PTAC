@@ -3,6 +3,7 @@
 reedsolo>=1.7.0
 lz4>=4.0.0
 pyserial>=3.5
+pyserial-asyncio>=0.6
 
 # Optional: YAML config file support
 pyyaml>=6.0
