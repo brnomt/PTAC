@@ -880,6 +880,557 @@ class TestCompressionAlgo(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-22 — FILE_END handshake (TX retries + RX contiguity + FILE_ACK grace)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug22FileEndHandshake(unittest.TestCase):
+    """FILE_END must not be a single point of failure."""
+
+    def _make_arq_pair(self, ack_timeout=0.3):
+        """Two ARQ instances wired through queues; returns (tx, rx, q_tx2rx, q_rx2tx)."""
+        from ptac.transport.arq import SelectiveRepeatARQ
+        q_tx2rx: asyncio.Queue = asyncio.Queue()
+        q_rx2tx: asyncio.Queue = asyncio.Queue()
+
+        async def tx_send(b): await q_tx2rx.put(b)
+        async def tx_recv(t): return await asyncio.wait_for(q_rx2tx.get(), timeout=t / 1000)
+        async def rx_send(b): await q_rx2tx.put(b)
+        async def rx_recv(t): return await asyncio.wait_for(q_tx2rx.get(), timeout=t / 1000)
+
+        tx = SelectiveRepeatARQ(tx_send, tx_recv, window_size=4, ack_timeout=ack_timeout,
+                                max_retries=5, file_end_max_retries=3)
+        rx = SelectiveRepeatARQ(rx_send, rx_recv, window_size=4, ack_timeout=ack_timeout,
+                                max_retries=5, file_end_max_retries=3)
+        return tx, rx, q_tx2rx, q_rx2tx
+
+    def test_file_end_loss_recovered_by_contiguity_and_retry(self):
+        """Drop the FIRST FILE_END: RX completes by contiguity, answers the
+        retransmitted FILE_END from the grace loop, TX completes."""
+        from ptac.transport.arq import ARQFrame
+
+        async def run():
+            tx, rx, q_tx2rx, _ = self._make_arq_pair()
+            dropped = {"done": False}
+            orig_put = q_tx2rx.put
+
+            async def filtering_put(data):
+                # Drop exactly one FILE_END frame TX→RX
+                try:
+                    f = ARQFrame.from_bytes(data)
+                    if f.frame_type == FrameType.FILE_END and not dropped["done"]:
+                        dropped["done"] = True
+                        return
+                except TransportError:
+                    pass
+                await orig_put(data)
+
+            q_tx2rx.put = filtering_put  # type: ignore[assignment]
+
+            payloads = [f"chunk{i}".encode() for i in range(5)]
+            send_task = asyncio.create_task(tx.send(payloads, session_id="s22"))
+            received = await rx.receive(session_id="s22", expected_total=5)
+            await asyncio.wait_for(send_task, timeout=10)
+            return received, payloads, dropped["done"]
+
+        received, payloads, dropped = asyncio.run(run())
+        self.assertTrue(dropped, "test must actually drop a FILE_END")
+        self.assertEqual(received, payloads)
+
+    def test_file_ack_loss_recovered_by_retransmit(self):
+        """Drop the FIRST FILE_ACK: TX retransmits FILE_END, RX grace loop
+        answers it, both sides complete."""
+        from ptac.transport.arq import ARQFrame
+
+        async def run():
+            tx, rx, _, q_rx2tx = self._make_arq_pair()
+            dropped = {"done": False}
+            orig_put = q_rx2tx.put
+
+            async def filtering_put(data):
+                try:
+                    f = ARQFrame.from_bytes(data)
+                    if f.frame_type == FrameType.FILE_ACK and not dropped["done"]:
+                        dropped["done"] = True
+                        return
+                except TransportError:
+                    pass
+                await orig_put(data)
+
+            q_rx2tx.put = filtering_put  # type: ignore[assignment]
+
+            payloads = [f"chunk{i}".encode() for i in range(3)]
+            send_task = asyncio.create_task(tx.send(payloads, session_id="s22"))
+            received = await rx.receive(session_id="s22", expected_total=3)
+            await asyncio.wait_for(send_task, timeout=10)
+            return received, payloads, dropped["done"]
+
+        received, payloads, dropped = asyncio.run(run())
+        self.assertTrue(dropped, "test must actually drop a FILE_ACK")
+        self.assertEqual(received, payloads)
+
+    def test_file_end_retries_exhausted_raises(self):
+        """A receiver that ACKs data but never answers FILE_END must make
+        send() fail after bounded FILE_END retries — not hang, not succeed."""
+        from ptac.transport.arq import SelectiveRepeatARQ, ARQFrame
+
+        async def run():
+            q_tx2rx: asyncio.Queue = asyncio.Queue()
+            q_rx2tx: asyncio.Queue = asyncio.Queue()
+
+            async def tx_send(b): await q_tx2rx.put(b)
+            async def tx_recv(t): return await asyncio.wait_for(q_rx2tx.get(), timeout=t / 1000)
+
+            async def deaf_receiver():
+                """ACKs every DATA frame; swallows FILE_END silently."""
+                while True:
+                    raw = await q_tx2rx.get()
+                    try:
+                        f = ARQFrame.from_bytes(raw)
+                    except TransportError:
+                        continue
+                    if f.frame_type == FrameType.DATA:
+                        ack = ARQFrame(FrameType.ACK, f.seq, b"OK",
+                                       session_id=f.session_id)
+                        await q_rx2tx.put(ack.to_bytes())
+                    # FILE_END: never answered
+
+            arq = SelectiveRepeatARQ(tx_send, tx_recv, window_size=2,
+                                     ack_timeout=0.1, max_retries=3,
+                                     file_end_max_retries=3)
+            rx_task = asyncio.create_task(deaf_receiver())
+            try:
+                t0 = time.monotonic()
+                with self.assertRaises(TransportError):
+                    await arq.send([b"one", b"two"], session_id="s22")
+                return time.monotonic() - t0
+            finally:
+                rx_task.cancel()
+
+        elapsed = asyncio.run(run())
+        # 3 FILE_END attempts × 2×0.1 s wait ≈ 0.6 s — bounded, not a hang
+        self.assertLess(elapsed, 10, "must fail in bounded time, not hang")
+
+    def test_empty_payload_list_completes(self):
+        """Zero-chunk transfer must not hang (regression: _ack_listener used
+        to exit instantly, leaving _send_done unset forever)."""
+        async def run():
+            tx, rx, _, _ = self._make_arq_pair()
+            send_task = asyncio.create_task(tx.send([], session_id="s22"))
+            received = await rx.receive(session_id="s22", expected_total=0)
+            await asyncio.wait_for(send_task, timeout=10)
+            return received
+
+        received = asyncio.run(run())
+        self.assertEqual(received, [])
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-23 — Session filtering (multi-node cross-talk)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug23SessionFiltering(unittest.TestCase):
+    """Frames from foreign sessions must be ignored everywhere."""
+
+    def test_receive_drops_foreign_session_frames(self):
+        """A foreign DATA frame with the right seq must not be accepted."""
+        from ptac.transport.arq import SelectiveRepeatARQ, ARQFrame
+
+        async def run():
+            q: asyncio.Queue = asyncio.Queue()
+
+            async def send(b): pass
+            async def recv(t): return await asyncio.wait_for(q.get(), timeout=t / 1000)
+
+            arq = SelectiveRepeatARQ(send, recv, window_size=4, ack_timeout=0.2,
+                                     max_retries=3)
+            foreign = ARQFrame(FrameType.DATA, 0, b"EVIL", session_id="theirs")
+            legit = ARQFrame(FrameType.DATA, 0, b"GOOD", session_id="ours")
+            await q.put(foreign.to_bytes())
+            await q.put(legit.to_bytes())
+            received = await arq.receive(session_id="ours", expected_total=1)
+            return received
+
+        received = asyncio.run(run())
+        self.assertEqual(received, [b"GOOD"])
+
+    def test_ack_listener_drops_foreign_acks(self):
+        """Foreign ACKs must not mark TX frames as acknowledged."""
+        from ptac.transport.arq import SelectiveRepeatARQ, ARQFrame
+
+        async def run():
+            q_tx2rx: asyncio.Queue = asyncio.Queue()
+            q_rx2tx: asyncio.Queue = asyncio.Queue()
+
+            async def tx_send(b): await q_tx2rx.put(b)
+            async def tx_recv(t): return await asyncio.wait_for(q_rx2tx.get(), timeout=t / 1000)
+            async def rx_send(b): await q_rx2tx.put(b)
+            async def rx_recv(t): return await asyncio.wait_for(q_tx2rx.get(), timeout=t / 1000)
+
+            tx = SelectiveRepeatARQ(tx_send, tx_recv, window_size=4, ack_timeout=0.3,
+                                    max_retries=5, file_end_max_retries=3)
+            rx = SelectiveRepeatARQ(rx_send, rx_recv, window_size=4, ack_timeout=0.3,
+                                    max_retries=5, file_end_max_retries=3)
+
+            async def inject_foreign():
+                # Flood the TX with foreign ACKs for seq 0..3 — must be ignored
+                for _ in range(3):
+                    for seq in range(4):
+                        f = ARQFrame(FrameType.ACK, seq, b"", session_id="theirs")
+                        await q_rx2tx.put(f.to_bytes())
+                    await asyncio.sleep(0.05)
+
+            payloads = [f"c{i}".encode() for i in range(4)]
+            send_task = asyncio.create_task(tx.send(payloads, session_id="ours"))
+            flood_task = asyncio.create_task(inject_foreign())
+            received = await rx.receive(session_id="ours", expected_total=4)
+            await asyncio.wait_for(send_task, timeout=10)
+            flood_task.cancel()
+            # All real frames must have been ACKed by the real receiver,
+            # not by the foreign flood
+            return received, payloads, tx.frames_acked
+
+        received, payloads, acked = asyncio.run(run())
+        self.assertEqual(received, payloads)
+        self.assertGreaterEqual(acked, len(payloads))
+
+    def test_two_sessions_share_medium_without_crosstalk(self):
+        """Two concurrent transfers on one SharedMedium, different sessions:
+        both complete with intact data (BUG-23 acceptance scenario)."""
+        from ptac.radio.loopback import SharedMedium
+        from ptac.transport.arq import SelectiveRepeatARQ
+
+        async def run():
+            medium = SharedMedium(data_rate_bps=250_000, latency_ms=1.0)
+
+            def make_node():
+                rx_q = medium.attach()
+
+                async def send(b): await medium.transmit(b, rx_q)
+                async def recv(t): return await asyncio.wait_for(rx_q.get(), timeout=t / 1000)
+                return send, recv
+
+            async def transfer(session, payloads):
+                tx_send, tx_recv = make_node()
+                rx_send, rx_recv = make_node()
+                tx = SelectiveRepeatARQ(tx_send, tx_recv, window_size=4,
+                                        ack_timeout=0.5, max_retries=6,
+                                        file_end_max_retries=4)
+                rx = SelectiveRepeatARQ(rx_send, rx_recv, window_size=4,
+                                        ack_timeout=0.5, max_retries=6,
+                                        file_end_max_retries=4)
+                send_task = asyncio.create_task(tx.send(payloads, session_id=session))
+                # 0.5 s × 20 = 10 s no-progress budget: a livelocked or dead
+                # peer must surface well before the 60 s test bound.
+                received = await rx.receive(timeout_per_frame=0.5,
+                                            max_consecutive_timeouts=20,
+                                            session_id=session,
+                                            expected_total=len(payloads))
+                await asyncio.wait_for(send_task, timeout=20)
+                return received
+
+            pa = [f"A{i}".encode() * 3 for i in range(5)]
+            pb = [f"B{i}".encode() * 3 for i in range(5)]
+            ra, rb = await asyncio.wait_for(
+                asyncio.gather(transfer("sess-A", pa), transfer("sess-B", pb)),
+                timeout=60,
+            )
+            return ra, pa, rb, pb
+
+        ra, pa, rb, pb = asyncio.run(run())
+        self.assertEqual(ra, pa)
+        self.assertEqual(rb, pb)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-26 — Immediate retransmission on NACK
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug26ImmediateNackRetransmit(unittest.TestCase):
+
+    def test_nack_retransmits_immediately(self):
+        from ptac.transport.arq import SelectiveRepeatARQ, ARQFrame
+
+        async def run():
+            sent: list[bytes] = []
+
+            async def send(b): sent.append(b)
+            async def recv(t):
+                await asyncio.sleep(t / 1000)
+                raise asyncio.TimeoutError()
+
+            arq = SelectiveRepeatARQ(send, recv, window_size=4, ack_timeout=10.0,
+                                     max_retries=3)
+            frame = ARQFrame(FrameType.DATA, 5, b"payload", session_id="s26")
+            # Outstanding tuple shape: (frame, retries, sent_at)
+            arq._outstanding[5] = (frame, 0, time.monotonic() - 0.5)
+            await arq._handle_nack(5)
+            return sent, arq._outstanding[5][1]
+
+        sent, retries = asyncio.run(run())
+        self.assertEqual(len(sent), 1, "NACK must trigger an immediate retransmission")
+        self.assertEqual(retries, 1, "retry counter must be incremented on NACK resend")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-27 — unique_output_path (no silent overwrite)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug27UniqueOutputPath(unittest.TestCase):
+
+    def test_no_overwrite_existing_file(self):
+        from ptac.app.file_transfer import unique_output_path
+        with tempfile.TemporaryDirectory() as tmp:
+            # Free name → returned as-is
+            p1 = unique_output_path(tmp, "data.bin")
+            self.assertEqual(p1, os.path.join(tmp, "data.bin"))
+            with open(p1, "wb") as f:
+                f.write(b"original")
+            # Taken name → numeric suffix
+            p2 = unique_output_path(tmp, "data.bin")
+            self.assertNotEqual(p2, p1)
+            self.assertTrue(p2.endswith("data_1.bin"))
+            with open(p2, "wb") as f:
+                f.write(b"second")
+            p3 = unique_output_path(tmp, "data.bin")
+            self.assertTrue(p3.endswith("data_2.bin"))
+            # Original content untouched
+            with open(p1, "rb") as f:
+                self.assertEqual(f.read(), b"original")
+
+    def test_traversal_still_rejected(self):
+        """safe_output_path clamps to basename and raises IntegrityError on
+        degenerate names; unique_output_path inherits that behaviour."""
+        from ptac.app.file_transfer import unique_output_path
+        from ptac.exceptions import IntegrityError
+        with tempfile.TemporaryDirectory() as tmp:
+            # Directory components are stripped (basename clamping)
+            self.assertEqual(unique_output_path(tmp, "../evil.bin"),
+                             os.path.join(tmp, "evil.bin"))
+            self.assertEqual(unique_output_path(tmp, "sub/dir.bin"),
+                             os.path.join(tmp, "dir.bin"))
+            # Degenerate names are rejected outright
+            for bad in ("", "..", ".", "  "):
+                with self.assertRaises(IntegrityError, msg=f"name={bad!r}"):
+                    unique_output_path(tmp, bad)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-28 / BUG-29 — CC1101 receive() and get_rssi() robustness
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class _StubTransport:
+    def __init__(self, response: str):
+        self.response = response
+
+    async def send_command(self, cmd: str, timeout: float = 5.0) -> str:
+        return self.response
+
+
+class TestBug28Bug29RadioRobustness(unittest.TestCase):
+
+    def _radio(self, response: str):
+        from ptac.radio.cc1101 import PicoCC1101Radio
+        r = PicoCC1101Radio(port="/dev/null", baudrate=115200)
+        r._transport = _StubTransport(response)
+        r._initialized = True
+        return r
+
+    def test_receive_ok_rx_without_payload_raises_radio_error(self):
+        from ptac.exceptions import RadioError
+        radio = self._radio("OK RX")
+        with self.assertRaises(RadioError):
+            asyncio.run(radio.receive(timeout_ms=100))
+
+    def test_receive_malformed_hex_raises_radio_error(self):
+        from ptac.exceptions import RadioError
+        radio = self._radio("OK RX zz-not-hex")
+        with self.assertRaises(RadioError):
+            asyncio.run(radio.receive(timeout_ms=100))
+
+    def test_receive_valid_payload(self):
+        radio = self._radio("OK RX deadbeef")
+        data = asyncio.run(radio.receive(timeout_ms=100))
+        self.assertEqual(data, bytes.fromhex("deadbeef"))
+
+    def test_get_rssi_parse_failure_returns_none(self):
+        radio = self._radio("OK RSSI raw=512 dbm=garbage")
+        self.assertIsNone(asyncio.run(radio.get_rssi()))
+
+    def test_get_rssi_valid(self):
+        radio = self._radio("OK RSSI raw=512 dbm=-55.5")
+        self.assertAlmostEqual(asyncio.run(radio.get_rssi()), -55.5)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-24 / BUG-30 — UART resync and Pico connect retries
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class _FakeSerial:
+    """Minimal pyserial stand-in driven by a script of readline() results."""
+
+    def __init__(self, lines: list):
+        self._lines = list(lines)
+        self.writes: list = []
+        self.reset_count = 0
+        self.port = None
+        self.baudrate = None
+        self.timeout = None
+        self.write_timeout = None
+        self.opened = False
+
+    def open(self):
+        self.opened = True
+
+    def close(self):
+        self.opened = False
+
+    @property
+    def is_open(self):
+        return self.opened
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        self.reset_count += 1
+
+    def readline(self):
+        if self._lines:
+            return self._lines.pop(0)
+        return b""
+
+
+class TestBug24Bug30UartRobustness(unittest.TestCase):
+
+    def test_send_command_discards_async_lines(self):
+        """READY/DEBUG noise before the real response must be discarded."""
+        from ptac.radio.cc1101 import PicoSerialTransport
+        fake = _FakeSerial([b"READY\n", b"DEBUG noise\n", b"OK VER 1.0\n"])
+        transport = PicoSerialTransport(port="/dev/null", baudrate=115200)
+        transport._serial = fake
+        resp = transport._blocking_send_command("VER", timeout=5.0)
+        self.assertEqual(resp, "OK VER 1.0")
+        self.assertEqual(fake.reset_count, 1, "input buffer must be reset before TX")
+
+    def test_send_command_flood_gives_up(self):
+        """Endless async lines must raise, not loop forever."""
+        from ptac.radio.cc1101 import PicoSerialTransport
+        from ptac.exceptions import RadioPicoError
+        fake = _FakeSerial([b"DEBUG spam\n"] * 100)
+        transport = PicoSerialTransport(port="/dev/null", baudrate=115200)
+        transport._serial = fake
+        with self.assertRaises(RadioPicoError):
+            transport._blocking_send_command("VER", timeout=60.0)
+
+    def test_blocking_connect_retries_ver_probe(self):
+        """Empty responses must not abort the probe; VER is re-sent."""
+        import types
+        from unittest import mock
+        from ptac.radio.cc1101 import PicoSerialTransport
+
+        # Two empty reads, then a valid banner
+        fake = _FakeSerial([b"", b"", b"OK VER 1.0\n"])
+        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
+
+        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=115200)
+        with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
+            ser, line = transport._blocking_connect()
+        self.assertIn("OK VER", line)
+        ver_probes = [w for w in fake.writes if w == b"VER\n"]
+        self.assertGreaterEqual(len(ver_probes), 2,
+                                "VER probe must be re-sent on each attempt")
+
+    def test_blocking_connect_gives_up_after_max_attempts(self):
+        import types
+        from unittest import mock
+        from ptac.radio.cc1101 import PicoSerialTransport
+        from ptac.exceptions import RadioInitError
+
+        fake = _FakeSerial([])  # readline() always b""
+        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
+        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=115200)
+        with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
+            with self.assertRaises(RadioInitError):
+                transport._blocking_connect()
+        ver_probes = [w for w in fake.writes if w == b"VER\n"]
+        self.assertEqual(len(ver_probes), 3, "exactly 3 VER probes before giving up")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-25 — Honest loopback error models (BER + SharedMedium)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug25LoopbackFidelity(unittest.TestCase):
+
+    def test_inject_bit_errors_deterministic_extremes(self):
+        from ptac.radio.loopback import inject_bit_errors
+        data = bytes(range(256))
+        self.assertEqual(inject_bit_errors(data, 0.0), data)
+        flipped = inject_bit_errors(data, 1.0)
+        self.assertEqual(len(flipped), len(data))
+        for a, b in zip(data, flipped):
+            self.assertEqual(a ^ b, 0xFF, "ber=1.0 must flip every bit")
+        self.assertEqual(inject_bit_errors(b"", 1.0), b"")
+
+    def test_shared_medium_delivers_to_others_not_self(self):
+        from ptac.radio.loopback import SharedMedium
+
+        async def run():
+            m = SharedMedium(data_rate_bps=1_000_000, latency_ms=0.1)
+            qa = m.attach()
+            qb = m.attach()
+            await m.transmit(b"hello", qa)
+            got_b = await asyncio.wait_for(qb.get(), timeout=2)
+            self.assertEqual(got_b, b"hello")
+            with self.assertRaises(asyncio.TimeoutError):
+                await asyncio.wait_for(qa.get(), timeout=0.2)
+
+        asyncio.run(run())
+
+    def test_shared_medium_collision_loses_both_frames(self):
+        from ptac.radio.loopback import SharedMedium
+
+        async def run():
+            # 80 B frame at 800 bps = 0.8 s airtime — overlap guaranteed
+            m = SharedMedium(data_rate_bps=800, latency_ms=0.0)
+            qa = m.attach()
+            qb = m.attach()
+            t1 = asyncio.create_task(m.transmit(b"A" * 80, qa))
+            await asyncio.sleep(0.05)
+            t2 = asyncio.create_task(m.transmit(b"B" * 80, qb))
+            await asyncio.gather(t1, t2)
+            self.assertGreaterEqual(m.collisions, 1)
+            for q in (qa, qb):
+                with self.assertRaises(asyncio.TimeoutError):
+                    await asyncio.wait_for(q.get(), timeout=0.3)
+
+        asyncio.run(run())
+
+    def test_create_loopback_pair_half_duplex(self):
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.exceptions import RadioTimeoutError
+
+        async def run():
+            a, b = create_loopback_pair(half_duplex=True, ber=0.0,
+                                        data_rate_bps=1_000_000)
+            await a.initialize()
+            await b.initialize()
+            await a.send(b"ping")
+            got = await b.receive(timeout_ms=2000)
+            self.assertEqual(got, b"ping")
+            # A half-duplex node must never hear its own transmission
+            with self.assertRaises(RadioTimeoutError):
+                await a.receive(timeout_ms=200)
+            await a.close()
+            await b.close()
+
+        asyncio.run(run())
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  Run
 # ═══════════════════════════════════════════════════════════════════════════════
 

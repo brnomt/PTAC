@@ -105,6 +105,24 @@ def safe_output_path(output_dir: str, name: str) -> str:
     return outpath
 
 
+def unique_output_path(output_dir: str, name: str) -> str:
+    """Like :func:`safe_output_path`, but never overwrites (BUG-27).
+
+    If the target already exists, a numeric suffix is appended
+    (``name_1.ext``, ``name_2.ext``, …) until a free path is found.
+    Both reception paths (CLI ``cmd_receive`` and the
+    :class:`FileTransfer` API) share this helper so their behaviour is
+    identical.
+    """
+    outpath = safe_output_path(output_dir, name)
+    base, ext = os.path.splitext(outpath)
+    counter = 1
+    while os.path.exists(outpath):
+        outpath = f"{base}_{counter}{ext}"
+        counter += 1
+    return outpath
+
+
 # =====================================================================
 #  SHA-256 Integrity
 # =====================================================================
@@ -329,8 +347,8 @@ class FileTransfer:
         frames_retransmitted = arq_metrics["frames_retransmitted"]
         metrics = TransferMetrics(
             session_id="",
-            frames_sent=frames_sent_total + 2,  # +meta +end
-            frames_acked=frames_acked_total + 2,
+            frames_sent=frames_sent_total + 1,  # +meta (FILE_END counted by ARQ, BUG-22)
+            frames_acked=frames_acked_total + 1,
             frames_retransmitted=frames_retransmitted,
             bytes_sent=payload_bytes + len(meta_bytes),
             bytes_payload=total_bytes,
@@ -376,8 +394,9 @@ class FileTransfer:
             verify_hash(data, metadata.sha256)
 
         # Write to disk (BUG-09: the filename comes from the RF link and is
-        # untrusted — reduce to basename and verify it cannot escape output_dir)
-        outpath = safe_output_path(output_dir, metadata.name)
+        # untrusted — reduce to basename and verify it cannot escape
+        # output_dir.  BUG-27: never silently overwrite an existing file.)
+        outpath = unique_output_path(output_dir, metadata.name)
         with open(outpath, "wb") as f:
             f.write(data)
 

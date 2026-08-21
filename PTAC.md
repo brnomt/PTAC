@@ -794,6 +794,24 @@ Validación rápida de salud del stack:
 9. LZ4 + SHA-256 — compresión + integridad
 10. LoopbackRadio — transmisión simulada
 
+### Semántica del canal simulado (LoopbackRadio)
+
+Qué modela exactamente cada parámetro del harness de pruebas (BUG-25 —
+para no sobreestimar la robustez validada en software):
+
+| Parámetro | Modelo | Qué NO es |
+|---|---|---|
+| `ber` | **BER real**: cada bit recibido se invierte con probabilidad `ber`. Supervivencia de paquete = `(1-ber)^(8·bytes)`. BER 1 % destruye ~100 % de paquetes de 243 B | — |
+| `error_rate` | **Tasa de corrupción por paquete**: con probabilidad `error_rate` se corrompe *un solo byte* (o una ráfaga) del paquete. `error_rate=0.01` equivale a BER ≈ 5×10⁻⁶, no a BER 1 % | No es BER |
+| `burst_error_len` | Largo de ráfaga contigua corrompida cuando `error_rate` dispara | No modela desvanecimiento |
+| `latency_ms` | Retardo de propagación unidireccional fijo | No modela jitter |
+| `half_duplex` | Medio compartido (`SharedMedium`): cada TX ocupa el canal por su tiempo de aire real (`bytes·8 / 250 kbps`); TX solapadas **colisionan y ambas se pierden**; un nodo nunca se escucha a sí mismo | Modo por defecto (colas/TCP) es full-duplex: DATA y ACKs *nunca* colisionan |
+
+**Advertencia:** en el modo por defecto (full-duplex), las colisiones
+TX/ACK y el escenario multi-nodo (2 TX + 2 RX en la misma frecuencia) son
+invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
+`--half-duplex` o en hardware.
+
 ---
 
 ## 🔮 LIMITACIONES Y TRABAJO FUTURO

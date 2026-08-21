@@ -386,14 +386,38 @@ class PTACNode:
             await self._send_link_frame(syn_frame)
             logger.info("SYN sent (session=%s…)", session_id[:16])
 
-            # Wait for SYN-ACK (corrupted frames are treated as loss, never fatal)
-            try:
-                syn_ack = await self._receive_link_frame(timeout_ms=2000)
+            # Wait for SYN-ACK (corrupted frames are treated as loss, never fatal).
+            # BUG-23: only an ACK carrying *our* session id and the SYN-ACK
+            # payload qualifies — a foreign pair sharing the frequency must
+            # not be able to complete (or confuse) our handshake.
+            syn_deadline = time.monotonic() + 2.0
+            syn_ack_ok = False
+            while not syn_ack_ok:
+                remaining_ms = int((syn_deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    break
+                try:
+                    syn_ack = await self._receive_link_frame(timeout_ms=remaining_ms)
+                except RadioTimeoutError:
+                    break
+                except (LinkError, TransportError) as exc:
+                    logger.debug("Corrupted frame dropped while awaiting SYN-ACK: %s", exc)
+                    continue
+                if (
+                    syn_ack.frame_type == FrameType.ACK
+                    and syn_ack.session_id == session_id
+                    and syn_ack.payload == b"SYN-ACK"
+                ):
+                    syn_ack_ok = True
+                else:
+                    logger.debug(
+                        "Ignoring %s while awaiting SYN-ACK (foreign session/type)",
+                        syn_ack.frame_type.name,
+                    )
+            if syn_ack_ok:
                 logger.info("SYN-ACK received")
-            except RadioTimeoutError:
+            else:
                 logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
-            except (LinkError, TransportError) as exc:
-                logger.warning("Corrupted SYN-ACK dropped (%s) — proceeding anyway", exc)
 
         # ── 7. Send FILE_META ──
         meta_frame = self._ARQFrame(
@@ -547,6 +571,14 @@ class PTACNode:
             except (LinkError, TransportError) as exc:
                 logger.debug("Corrupted frame dropped while waiting for META: %s", exc)
                 continue
+            # BUG-23: once a session is bound (via SYN), ignore any frame
+            # that does not carry its id — two pairs may share the channel.
+            if session_id and meta_frame.session_id != session_id:
+                logger.debug(
+                    "Ignoring %s from foreign session while waiting for FILE_META",
+                    meta_frame.frame_type.name,
+                )
+                continue
             if meta_frame.frame_type != FrameType.FILE_META:
                 # A DATA frame that raced ahead of META — ARQ will retry it
                 logger.debug("Ignoring %s frame while waiting for FILE_META",
@@ -603,7 +635,15 @@ class PTACNode:
             send_callback=self._radio_send,
             recv_callback=self._radio_recv,
         )
-        chunks = await arq.receive(timeout_per_frame=10.0)
+        # BUG-22 (RX defence): derive the expected chunk count from the
+        # compressed size in FILE_META — a lost FILE_END can no longer sink
+        # a complete transfer.  BUG-23: only accept our session's frames.
+        expected_chunks = (metadata["c"] + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE
+        chunks = await arq.receive(
+            timeout_per_frame=10.0,
+            session_id=session_id,
+            expected_total=expected_chunks,
+        )
         logger.info("Received %d data chunks", len(chunks))
 
         # ── 4. Reassemble ──
@@ -642,15 +682,10 @@ class PTACNode:
                         "sender authenticity cannot be confirmed (Error 0x06)"
                     )
 
-        # ── 8. Write to disk (BUG-09: path traversal defence) ──
-        from ptac.app.file_transfer import safe_output_path
-        outpath = safe_output_path(output_dir, name)
-        # Avoid overwriting
-        base, ext = os.path.splitext(outpath)
-        counter = 1
-        while os.path.exists(outpath):
-            outpath = f"{base}_{counter}{ext}"
-            counter += 1
+        # ── 8. Write to disk (BUG-09: path traversal defence; BUG-27: the
+        # shared helper dedupes so a re-received file never overwrites) ──
+        from ptac.app.file_transfer import unique_output_path
+        outpath = unique_output_path(output_dir, name)
 
         with open(outpath, "wb") as f:
             f.write(data)
@@ -1078,6 +1113,8 @@ async def cmd_test(args) -> int:
         error_rate=args.error_rate,
         burst_error_len=args.burst_errors,
         latency_ms=args.latency,
+        ber=args.ber,
+        half_duplex=args.half_duplex,
     )
     await radio_a.initialize()
     await radio_b.initialize()
@@ -1095,9 +1132,11 @@ async def cmd_test(args) -> int:
     print(f"  Test file:    {src_path}")
     print(f"  Size:         {test_size:,} bytes")
     print(f"  SHA-256:      {original_hash[:32]}…")
-    print(f"  Error rate:   {args.error_rate}")
+    print(f"  Packet corruption rate: {args.error_rate}")
+    print(f"  Bit error rate (BER):   {args.ber}")
     print(f"  Burst errors: {args.burst_errors}")
     print(f"  Latency:      {args.latency}ms")
+    print(f"  Medium:       {'half-duplex shared (collisions on)' if args.half_duplex else 'full-duplex (no collisions)'}")
     print()
 
     node_tx = PTACNode(radio=radio_a, compression=args.compression, db_path=":memory:")
@@ -1294,9 +1333,17 @@ def build_parser() -> argparse.ArgumentParser:
     # ── test ──
     test_p = subparsers.add_parser("test", help="Run loopback transfer test")
     test_p.add_argument("--size", type=int, default=5000, help="Test file size (bytes)")
-    test_p.add_argument("--error-rate", type=float, default=0.0, help="Simulated error rate [0.0-1.0]")
+    test_p.add_argument("--error-rate", type=float, default=0.0,
+                        help="Packet corruption rate [0.0-1.0] — one corrupted byte/burst "
+                             "per packet with this probability (NOT a bit error rate)")
+    test_p.add_argument("--ber", type=float, default=0.0,
+                        help="True bit error rate [0.0-1.0] — flips each received bit "
+                             "independently (BUG-25). 1%% BER destroys ~100%% of 243 B packets")
     test_p.add_argument("--burst-errors", type=int, default=0, help="Burst error length (bytes)")
     test_p.add_argument("--latency", type=float, default=0.0, help="Simulated latency (ms)")
+    test_p.add_argument("--half-duplex", action="store_true",
+                        help="Share one simulated frequency: real airtime + collision loss "
+                             "(BUG-25). Default is full-duplex (no collisions)")
     test_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
 

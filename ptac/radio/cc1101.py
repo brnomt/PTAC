@@ -12,6 +12,7 @@ Uses synchronous pyserial + asyncio.to_thread() for maximum compatibility.
 import asyncio
 import logging
 import sys
+import time
 from abc import ABC, abstractmethod
 
 from ptac.exceptions import (
@@ -107,7 +108,6 @@ class PicoSerialTransport:
         This runs in a worker thread via asyncio.to_thread().
         """
         import serial
-        import time
 
         port = self._port
         # Auto-detect if port is the Pi Zero default and we're not on a Pi
@@ -137,23 +137,31 @@ class PicoSerialTransport:
         time.sleep(0.15)
         ser.reset_input_buffer()
 
-        # Send VER probe
-        ser.write(b"VER\n")
-        ser.flush()
-
-        # Read response with retry (max 3 attempts)
-        for attempt in range(3):
+        # BUG-30: resend the VER probe on *every* attempt and only give up
+        # after N consecutive real timeouts.  Previously the loop broke on
+        # the first empty readline(), so a slow-booting Pico (USB just
+        # enumerated, firmware still starting) produced a false negative.
+        line = ""
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            ser.write(b"VER\n")
+            ser.flush()
             line = ser.readline().decode("utf-8", errors="replace").strip()
             if "OK VER" in line or "READY" in line:
                 self._port = port  # Save the resolved port
                 return ser, line
-            if not line:
-                # Timeout on readline — Pico might not be responding
-                break
+            if line:
+                # Stale/async output (e.g. a late boot banner) — log it and
+                # probe again; it does not count as a Pico answer.
+                logger.debug("VER probe attempt %d/%d got unexpected line: %r",
+                             attempt, max_attempts, line)
+            else:
+                logger.debug("VER probe attempt %d/%d timed out (5 s)",
+                             attempt, max_attempts)
 
         ser.close()
         raise RadioInitError(
-            f"Pico not responding on {port}. "
+            f"Pico not responding on {port} after {max_attempts} VER probes. "
             f"Last response: '{line}'. "
             f"Check USB cable and verify firmware is flashed."
         )
@@ -176,12 +184,53 @@ class PicoSerialTransport:
         except Exception as e:
             raise RadioInitError(f"Pico connection failed: {e}")
 
+    # Firmware command responses always start with one of these prefixes;
+    # anything else (boot banner, "READY", debug output) is asynchronous.
+    _RESPONSE_PREFIXES = ("OK", "ERR")
+    # Bound on async lines discarded per command — protects against a
+    # firmware fault flooding garbage, which would otherwise look like a
+    # hang until the per-command deadline.
+    _MAX_DISCARDED_LINES = 32
+
     def _blocking_send_command(self, cmd: str, timeout: float) -> str:
-        """Send a command and read the response. Runs in a worker thread."""
-        self._serial.timeout = timeout
+        """Send a command and read the response. Runs in a worker thread.
+
+        BUG-24: the old code read exactly one line, so a single async
+        firmware line (debug output, a late "READY" after a brownout)
+        permanently desynchronised the host — every command would read
+        the *previous* command's response.  Now the input buffer is
+        flushed before transmitting and lines are read until a real
+        response prefix (``OK``/``ERR``) shows up; async lines are
+        discarded with a warning.  The per-command *timeout* is a hard
+        deadline for the whole resync loop.
+        """
+        self._serial.reset_input_buffer()
         self._serial.write((cmd + "\n").encode("utf-8"))
         self._serial.flush()
-        return self._serial.readline().decode("utf-8", errors="replace").strip()
+        deadline = time.monotonic() + timeout
+        discarded = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""  # caller maps empty response to TimeoutError
+            self._serial.timeout = remaining
+            line = self._serial.readline().decode("utf-8", errors="replace").strip()
+            if not line:
+                return ""  # readline hit the deadline
+            if line.startswith(self._RESPONSE_PREFIXES):
+                if discarded:
+                    logger.warning(
+                        "UART resync: discarded %d async firmware line(s) "
+                        "before response to %r", discarded, cmd,
+                    )
+                return line
+            discarded += 1
+            logger.debug("Discarding async firmware line: %r", line)
+            if discarded >= self._MAX_DISCARDED_LINES:
+                raise RadioPicoError(
+                    f"Pico emitted {discarded} non-protocol lines after {cmd!r} "
+                    f"— firmware may be misbehaving"
+                )
 
     async def send_command(self, cmd, timeout=PICO_UART_TIMEOUT):
         """Send a command and read the response (async)."""
@@ -305,9 +354,19 @@ class PicoCC1101Radio(CC1101RadioBase):
             f"RX:{timeout_ms}", timeout=(timeout_ms / 1000) + 1.0
         )
         if resp.startswith("OK RX"):
-            hex_data = resp.split(" ", 2)[2]
+            # BUG-28: a bare "OK RX" (no payload) used to crash with a
+            # naked IndexError that escaped the radio-layer exception
+            # contract.  Validate the shape and fail with RadioPicoError.
+            parts = resp.split(" ", 2)
+            if len(parts) < 3 or not parts[2]:
+                self._rx_errors += 1
+                raise RadioPicoError(f"Malformed RX response (no payload): {resp!r}")
+            try:
+                data = bytes.fromhex(parts[2])
+            except ValueError as exc:
+                self._rx_errors += 1
+                raise RadioPicoError(f"Malformed RX hex payload: {resp!r}") from exc
             self._rx_count += 1
-            data = bytes.fromhex(hex_data)
             logger.debug("RX %d bytes OK", len(data))
             return data
         elif "timeout" in resp.lower():
@@ -318,7 +377,13 @@ class PicoCC1101Radio(CC1101RadioBase):
             raise RadioPicoError(resp)
 
     async def get_rssi(self):
-        """Get current RSSI in dBm."""
+        """Get current RSSI in dBm, or ``None`` if unavailable (BUG-29).
+
+        The old code returned the sentinel ``-120.0`` on a parse failure —
+        indistinguishable from a genuine very-weak signal, which polluted
+        RSSI metrics.  ``None`` lets the UI render "N/A" instead of
+        recording a fake measurement.
+        """
         resp = await self._transport.send_command("RSSI")
         if resp.startswith("OK RSSI"):
             parts = resp.split()
@@ -326,8 +391,12 @@ class PicoCC1101Radio(CC1101RadioBase):
                 if "=" in p:
                     k, v = p.split("=", 1)
                     if k == "dbm":
-                        return float(v)
-        return -120.0
+                        try:
+                            return float(v)
+                        except ValueError:
+                            break
+        logger.warning("Could not parse RSSI from firmware response %r", resp)
+        return None
 
     async def get_stats(self):
         """Get radio statistics."""

@@ -36,10 +36,102 @@ import struct
 import time
 from typing import Optional
 
+from ptac.config import RF_DATA_RATE_BPS
 from ptac.radio.cc1101 import CC1101RadioBase
 from ptac.exceptions import RadioTimeoutError, RadioError
 
 logger = logging.getLogger(__name__)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Shared Medium (half-duplex, collision detection) — BUG-25
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class SharedMedium:
+    """Half-duplex shared RF medium for multi-node loopback tests.
+
+    The plain queue/TCP loopbacks are full-duplex: DATA and ACKs never
+    collide, so multi-node cross-talk and TX/ACK collisions are invisible
+    in those tests.  This medium instead models a single shared frequency:
+
+    - a transmission occupies the medium for its airtime
+      (``len(data) * 8 / data_rate_bps`` seconds, in real time);
+    - any two transmissions whose airtimes overlap **collide** and both
+      frames are destroyed (no capture effect — on air, both CRCs fail);
+    - a completed transmission is delivered to every *other* attached
+      radio, never to the transmitter (the CC1101 is half-duplex and
+      cannot hear itself).
+
+    Counters ``tx_delivered`` and ``collisions`` are exposed for tests.
+    """
+
+    def __init__(
+        self,
+        data_rate_bps: float = RF_DATA_RATE_BPS,
+        latency_ms: float = 0.0,
+    ) -> None:
+        self._data_rate_bps = data_rate_bps
+        self._latency_s = latency_ms / 1000.0
+        self._queues: list[asyncio.Queue] = []
+        self._inflight: list[dict] = []
+        self._lock = asyncio.Lock()
+        self.tx_delivered = 0
+        self.collisions = 0
+
+    def attach(self) -> asyncio.Queue:
+        """Register a radio on the medium and return its receive queue."""
+        q: asyncio.Queue = asyncio.Queue()
+        self._queues.append(q)
+        return q
+
+    async def transmit(self, data: bytes, sender_queue: asyncio.Queue) -> None:
+        """Transmit *data* from the radio that owns *sender_queue*."""
+        airtime = (len(data) * 8) / self._data_rate_bps
+        loop = asyncio.get_running_loop()
+        slot: dict = {"collided": False}
+        async with self._lock:
+            now = loop.time()
+            for other in self._inflight:
+                if now < other["end"]:
+                    # Overlapping airtimes — both frames are destroyed
+                    other["collided"] = True
+                    slot["collided"] = True
+            slot["end"] = now + airtime
+            self._inflight.append(slot)
+        await asyncio.sleep(airtime + self._latency_s)
+        async with self._lock:
+            if slot in self._inflight:
+                self._inflight.remove(slot)
+        if slot["collided"]:
+            self.collisions += 1
+            logger.debug("[SharedMedium] Collision — %d-byte frame destroyed", len(data))
+            return
+        for q in self._queues:
+            if q is not sender_queue:
+                q.put_nowait(data)
+        self.tx_delivered += 1
+
+
+def inject_bit_errors(data: bytes, ber: float) -> bytes:
+    """Flip each bit of *data* independently with probability *ber*.
+
+    This is the honest BER model (BUG-25): packet survival follows
+    ``(1 - ber) ** (8 * len(data))``, so a BER of 1 % destroys virtually
+    every 243-byte packet instead of corrupting one byte in 1 % of them.
+    """
+    if len(data) == 0 or ber <= 0.0:
+        return data
+    byte_hit = 1.0 - (1.0 - ber) ** 8  # P(≥1 bit error in a byte)
+    corrupted = bytearray(data)
+    for i in range(len(corrupted)):
+        if random.random() >= byte_hit:
+            continue
+        mask = 0
+        for bit in range(8):
+            if random.random() < ber:
+                mask |= 1 << bit
+        corrupted[i] ^= mask
+    return bytes(corrupted)
 
 
 class LoopbackRadio(CC1101RadioBase):
@@ -48,19 +140,32 @@ class LoopbackRadio(CC1101RadioBase):
     Parameters
     ----------
     tx_queue : asyncio.Queue
-        Queue where transmitted packets are placed.
+        Queue where transmitted packets are placed (ignored when *medium*
+        is given).
     rx_queue : asyncio.Queue
-        Queue from which received packets are read.
+        Queue from which received packets are read (ignored when *medium*
+        is given — the radio is attached to the medium instead).
     error_rate : float
-        Probability [0.0 – 1.0] of injecting a random byte error
-        into each received packet (for testing FEC).
+        **Packet corruption rate** [0.0 – 1.0]: probability of corrupting
+        one received packet with a random byte error (or a burst when
+        *burst_error_len* > 0).  This is NOT a bit error rate — see *ber*.
+    ber : float
+        True bit error rate [0.0 – 1.0] (BUG-25): every received bit is
+        flipped independently with this probability.  For reference, a
+        BER of 1 % destroys ~100 % of 243-byte packets beyond FEC repair;
+        the legacy ``error_rate=0.01`` case only corrupts a single byte in
+        1 % of packets (equivalent to BER ≈ 5×10⁻⁶).
     burst_error_len : int
         If > 0, simulates burst errors of this length when errors
-        are injected.
+        are injected via *error_rate*.
     latency_ms : float
         Simulated one-way propagation delay in milliseconds.
     name : str
         Human-readable name for logging.
+    medium : SharedMedium, optional
+        When given, transmissions go through the shared half-duplex
+        medium (collision detection, multi-node delivery) instead of a
+        private full-duplex queue.
     """
 
     def __init__(
@@ -71,10 +176,18 @@ class LoopbackRadio(CC1101RadioBase):
         burst_error_len: int = 0,
         latency_ms: float = 0.0,
         name: str = "LoopbackRadio",
+        ber: float = 0.0,
+        medium: Optional[SharedMedium] = None,
     ) -> None:
-        self._tx_queue = tx_queue or asyncio.Queue()
-        self._rx_queue = rx_queue or asyncio.Queue()
+        self._medium = medium
+        if medium is not None:
+            self._tx_queue = None
+            self._rx_queue = medium.attach()
+        else:
+            self._tx_queue = tx_queue or asyncio.Queue()
+            self._rx_queue = rx_queue or asyncio.Queue()
         self._error_rate = error_rate
+        self._ber = ber
         self._burst_error_len = burst_error_len
         self._latency_ms = latency_ms
         self._name = name
@@ -103,11 +216,15 @@ class LoopbackRadio(CC1101RadioBase):
         if len(data) > 255:
             raise RadioError(f"[{self._name}] Packet too large: {len(data)} > 255")
 
-        # Simulate propagation delay
-        if self._latency_ms > 0:
-            await asyncio.sleep(self._latency_ms / 1000.0)
-
-        await self._tx_queue.put(data)
+        if self._medium is not None:
+            # Half-duplex shared medium: airtime + collision handling live
+            # in SharedMedium.transmit(); the medium applies the latency.
+            await self._medium.transmit(data, self._rx_queue)
+        else:
+            # Simulate propagation delay
+            if self._latency_ms > 0:
+                await asyncio.sleep(self._latency_ms / 1000.0)
+            await self._tx_queue.put(data)
         self._tx_count += 1
         logger.debug("[%s] TX %d bytes", self._name, len(data))
 
@@ -126,7 +243,9 @@ class LoopbackRadio(CC1101RadioBase):
                 f"[{self._name}] RX timeout after {timeout_ms}ms"
             )
 
-        # Simulate channel errors
+        # Simulate channel errors (BUG-25: two distinct, documented models)
+        if self._ber > 0:
+            data = inject_bit_errors(data, self._ber)
         if self._error_rate > 0 and random.random() < self._error_rate:
             data = self._inject_errors(data)
 
@@ -139,7 +258,7 @@ class LoopbackRadio(CC1101RadioBase):
         corrupted = bytearray(data)
         if len(corrupted) == 0:
             return bytes(corrupted)  # Cannot inject errors into empty packet
-        
+
         if self._burst_error_len > 0:
             # Burst error: corrupt a contiguous block
             start = random.randint(0, max(0, len(corrupted) - self._burst_error_len))
@@ -210,7 +329,11 @@ class TCPLoopbackRadio(CC1101RadioBase):
     server : bool
         ``True`` = bind and accept; ``False`` = connect to server.
     error_rate : float
-        Probability [0.0–1.0] of injecting a random byte error.
+        **Packet corruption rate** [0.0–1.0]: probability of corrupting a
+        received packet with a random byte error.  Not a BER — see *ber*.
+    ber : float
+        True bit error rate [0.0–1.0] (BUG-25): each received bit is
+        flipped independently with this probability.
     burst_error_len : int
         If > 0, simulates burst errors.
     latency_ms : float
@@ -227,10 +350,12 @@ class TCPLoopbackRadio(CC1101RadioBase):
         burst_error_len: int = 0,
         latency_ms: float = 0.0,
         name: str = "TCPLoopback",
+        ber: float = 0.0,
     ) -> None:
         self._port = port
         self._server = server
         self._error_rate = error_rate
+        self._ber = ber
         self._burst_error_len = burst_error_len
         self._latency_ms = latency_ms
         self._name = name
@@ -364,7 +489,9 @@ class TCPLoopbackRadio(CC1101RadioBase):
             self._rx_errors += 1
             raise RadioError(f"[{self._name}] Connection closed by peer")
 
-        # Simulate channel errors
+        # Simulate channel errors (BUG-25: two distinct, documented models)
+        if self._ber > 0:
+            data = inject_bit_errors(data, self._ber)
         if self._error_rate > 0 and random.random() < self._error_rate:
             data = self._inject_errors(data)
 
@@ -377,7 +504,7 @@ class TCPLoopbackRadio(CC1101RadioBase):
         corrupted = bytearray(data)
         if len(corrupted) == 0:
             return bytes(corrupted)  # Cannot inject errors into empty packet
-        
+
         if self._burst_error_len > 0:
             start = random.randint(0, max(0, len(corrupted) - self._burst_error_len))
             for i in range(start, min(start + self._burst_error_len, len(corrupted))):
@@ -429,14 +556,52 @@ def create_loopback_pair(
     error_rate: float = 0.0,
     burst_error_len: int = 0,
     latency_ms: float = 0.0,
+    ber: float = 0.0,
+    half_duplex: bool = False,
+    data_rate_bps: float = RF_DATA_RATE_BPS,
 ) -> tuple:
     """Create a pair of linked LoopbackRadio instances.
+
+    Parameters
+    ----------
+    error_rate : float
+        Packet corruption rate (probability of one corrupted byte/burst
+        per packet) — NOT a bit error rate.  See *ber*.
+    ber : float
+        True bit error rate; each received bit is flipped with this
+        probability (BUG-25).
+    half_duplex : bool
+        When True, both radios share a :class:`SharedMedium` on a single
+        simulated frequency: transmissions occupy real airtime and
+        overlapping transmissions collide (both frames lost).  When
+        False (default), the pair uses private full-duplex queues where
+        DATA and ACKs can never collide.
+    data_rate_bps : float
+        Medium bit rate used for airtime calculation in half-duplex mode.
 
     Returns
     -------
     (radio_a, radio_b) : tuple[LoopbackRadio, LoopbackRadio]
         Two radios wired together so that A's TX feeds B's RX and vice versa.
     """
+    if half_duplex:
+        medium = SharedMedium(data_rate_bps=data_rate_bps, latency_ms=latency_ms)
+        radio_a = LoopbackRadio(
+            medium=medium,
+            error_rate=error_rate,
+            burst_error_len=burst_error_len,
+            ber=ber,
+            name="Node-A",
+        )
+        radio_b = LoopbackRadio(
+            medium=medium,
+            error_rate=error_rate,
+            burst_error_len=burst_error_len,
+            ber=ber,
+            name="Node-B",
+        )
+        return radio_a, radio_b
+
     ch_a_to_b: asyncio.Queue = asyncio.Queue()
     ch_b_to_a: asyncio.Queue = asyncio.Queue()
 
@@ -447,6 +612,7 @@ def create_loopback_pair(
         burst_error_len=burst_error_len,
         latency_ms=latency_ms,
         name="Node-A",
+        ber=ber,
     )
     radio_b = LoopbackRadio(
         tx_queue=ch_b_to_a,
@@ -455,5 +621,6 @@ def create_loopback_pair(
         burst_error_len=burst_error_len,
         latency_ms=latency_ms,
         name="Node-B",
+        ber=ber,
     )
     return radio_a, radio_b

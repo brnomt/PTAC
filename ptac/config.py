@@ -58,6 +58,7 @@ ARQ_WINDOW_SIZE = 8                 # Sliding window size (frames)
 ARQ_MAX_RETRIES = 5                 # Max retransmission attempts per frame
 ARQ_ACK_TIMEOUT_MS = 2000           # Initial ACK timeout (ms) — adapted by EWMA
 ARQ_SESSION_TIMEOUT_S = 300         # Global ARQ session timeout (BUG-13)
+ARQ_FILE_END_MAX_RETRIES = 5        # FILE_END retransmissions awaiting FILE_ACK (BUG-22)
 ARQ_KEEPALIVE_INTERVAL_MS = 5000    # Keepalive interval (ms)
 ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout (RFC 6298)
 SESSION_ID_BYTES = 16               # Random session ID length (binary)
@@ -213,6 +214,7 @@ def validate_config() -> None:
         ("ARQ_MAX_RETRIES", ARQ_MAX_RETRIES, 1, 100),
         ("ARQ_ACK_TIMEOUT_MS", ARQ_ACK_TIMEOUT_MS, 50, 60_000),
         ("ARQ_SESSION_TIMEOUT_S", ARQ_SESSION_TIMEOUT_S, 10, 86_400),
+        ("ARQ_FILE_END_MAX_RETRIES", ARQ_FILE_END_MAX_RETRIES, 1, 100),
         ("SESSION_ID_BYTES", SESSION_ID_BYTES, 8, 32),
         ("PAYLOAD_MAX_SIZE", PAYLOAD_MAX_SIZE, 16, RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES),
         ("PICO_UART_BAUDRATE", PICO_UART_BAUDRATE, 1200, 1_000_000),
@@ -343,6 +345,8 @@ def load_config(path: str) -> Dict[str, Any]:
         g["ARQ_FLOW_EWMA_ALPHA"] = float(transport["ewma_alpha"])
     if transport.get("session_id_bytes") is not None:
         g["SESSION_ID_BYTES"] = int(transport["session_id_bytes"])
+    if transport.get("file_end_max_retries") is not None:
+        g["ARQ_FILE_END_MAX_RETRIES"] = int(transport["file_end_max_retries"])
 
     # Application
     app = cfg.get("application", {})
@@ -421,6 +425,7 @@ transport:
   keepalive_interval_ms: {ARQ_KEEPALIVE_INTERVAL_MS}
   ewma_alpha: {ARQ_FLOW_EWMA_ALPHA}
   session_id_bytes: {SESSION_ID_BYTES}
+  file_end_max_retries: {ARQ_FILE_END_MAX_RETRIES}
 
 application:
   compression: "{COMPRESSION_ALGO}"

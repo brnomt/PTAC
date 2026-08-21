@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import random
 import struct
 import time
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from typing import Callable, List, Optional
 
 from ptac.config import (
     ARQ_ACK_TIMEOUT_MS,
+    ARQ_FILE_END_MAX_RETRIES,
     ARQ_FLOW_EWMA_ALPHA,
     ARQ_MAX_RETRIES,
     ARQ_SESSION_TIMEOUT_S,
@@ -155,6 +157,9 @@ class SelectiveRepeatARQ:
     session_timeout : float
         Global bound (seconds) for a whole :meth:`send` session — a dead
         link fails in bounded time instead of blocking for hours (BUG-13).
+    file_end_max_retries : int
+        Max FILE_END transmissions while waiting for FILE_ACK before the
+        transfer is declared failed at the end-of-transfer stage (BUG-22).
     """
 
     def __init__(
@@ -165,6 +170,7 @@ class SelectiveRepeatARQ:
         max_retries: int = ARQ_MAX_RETRIES,
         ack_timeout: float = ARQ_ACK_TIMEOUT_MS / 1000.0,
         session_timeout: float = ARQ_SESSION_TIMEOUT_S,
+        file_end_max_retries: int = ARQ_FILE_END_MAX_RETRIES,
     ) -> None:
         self._send = send_callback
         self._recv = recv_callback
@@ -172,8 +178,10 @@ class SelectiveRepeatARQ:
         self.max_retries = max_retries
         self.ack_timeout = ack_timeout
         self.session_timeout = session_timeout
+        self.file_end_max_retries = file_end_max_retries
 
         # Adaptive timeout state (BUG-02) — RFC 6298 EWMA
+        self._initial_ack_timeout = ack_timeout  # protocol constant (see below)
         self._rtt_estimate = ack_timeout   # SRTT
         self._rtt_dev = 0.0                # RTTVAR
         self._ewma_alpha = ARQ_FLOW_EWMA_ALPHA
@@ -220,6 +228,12 @@ class SelectiveRepeatARQ:
         and retransmits on timeout.  Raises :class:`ARQMaxRetriesError`
         if any frame exceeds *max_retries*, or :class:`ARQTimeoutError`
         if the whole session exceeds *session_timeout* seconds.
+
+        Once every chunk is ACKed, FILE_END is transmitted and confirmed
+        with FILE_ACK (bounded retries, BUG-22); :class:`TransportError`
+        is raised if the receiver never confirms end-of-transfer.
+        Frames carrying a foreign ``session_id`` are ignored throughout
+        (BUG-23).
         """
         total = len(payload_list)
         # BUG-06: sequence numbers are 16-bit on the wire.  Guard the
@@ -243,45 +257,41 @@ class SelectiveRepeatARQ:
         self._session_state = SessionState.TX_DATA
         self._send_started_at = time.monotonic()
 
-        # Launch sender and ACK listener tasks
-        send_task = asyncio.create_task(self._sender_loop(payload_list, session_id))
-        ack_task = asyncio.create_task(self._ack_listener(total))
+        if total > 0:
+            # Launch sender and ACK listener tasks
+            send_task = asyncio.create_task(self._sender_loop(payload_list, session_id))
+            ack_task = asyncio.create_task(self._ack_listener(total, session_id))
 
-        try:
-            await self._send_done.wait()
-            if self._error is not None:
-                raise self._error
-        finally:
-            send_task.cancel()
-            ack_task.cancel()
             try:
-                await send_task
-            except asyncio.CancelledError:
-                pass
-            try:
-                await ack_task
-            except asyncio.CancelledError:
-                pass
+                await self._send_done.wait()
+                if self._error is not None:
+                    raise self._error
+            finally:
+                send_task.cancel()
+                ack_task.cancel()
+                try:
+                    await send_task
+                except asyncio.CancelledError:
+                    pass
+                try:
+                    await ack_task
+                except asyncio.CancelledError:
+                    pass
 
-        if self.frames_acked < total:
-            self._session_state = SessionState.FAILED
-            raise ARQMaxRetriesError(
-                f"Transfer incomplete: {self.frames_acked}/{total} frames acked"
-            )
+            if self.frames_acked < total:
+                self._session_state = SessionState.FAILED
+                raise ARQMaxRetriesError(
+                    f"Transfer incomplete: {self.frames_acked}/{total} frames acked"
+                )
 
         self._session_state = SessionState.TX_END
 
-        # Send FILE_END frame so the receiver knows the transfer is complete
-        end_frame = ARQFrame(
-            frame_type=FrameType.FILE_END,
-            seq=total,
-            payload=b"",
-            session_id=session_id,
-        )
-        if inspect.iscoroutinefunction(self._send):
-            await self._send(end_frame.to_bytes())
-        else:
-            self._send(end_frame.to_bytes())
+        # BUG-22: FILE_END must be acknowledged.  A single unacknowledged
+        # FILE_END was enough to strand the receiver (it only exits
+        # receive() on FILE_END) even when 100% of the data was ACKed —
+        # TX reported success while RX failed after ~500 s of timeouts.
+        # Retransmit FILE_END until FILE_ACK arrives, with bounded retries.
+        await self._send_file_end(session_id, seq=total)
 
         self._session_state = SessionState.COMPLETED
 
@@ -307,12 +317,83 @@ class SelectiveRepeatARQ:
         self._outstanding[frame.seq] = (frame, 0, time.monotonic())
         self.frames_sent += 1
         logger.debug("TX seq=%d", frame.seq)
-        if inspect.iscoroutinefunction(self._send):
-            await self._send(frame.to_bytes())
-        else:
-            self._send(frame.to_bytes())
+        await self._send_frame_bytes(frame.to_bytes())
 
-    async def _ack_listener(self, total_frames: int) -> None:
+    async def _send_frame_bytes(self, data: bytes) -> None:
+        """Send serialised frame bytes via the (maybe async) callback."""
+        if inspect.iscoroutinefunction(self._send):
+            await self._send(data)
+        else:
+            self._send(data)
+
+    async def _send_file_end(self, session_id: str, seq: int) -> None:
+        """Transmit FILE_END and wait for FILE_ACK, with bounded retries (BUG-22).
+
+        The receiver answers every FILE_END with a FILE_ACK (and lingers
+        after completion to answer retransmitted FILE_ENDs), so a lost
+        FILE_END *or* FILE_ACK is recovered by retransmission here.  If no
+        FILE_ACK arrives after ``file_end_max_retries`` attempts the link
+        is effectively dead in the RX→TX direction and the transfer fails
+        loudly instead of desynchronising node states (TX "success" vs
+        RX "failure").
+        """
+        end_frame = ARQFrame(
+            frame_type=FrameType.FILE_END,
+            seq=seq,
+            payload=b"",
+            session_id=session_id,
+        )
+        # The retry cadence must be predictable by the receiver's grace
+        # loop, which keys off its own (never adapted) ack_timeout — so
+        # use the *configured* timeout, not the EWMA-adapted one.  Both
+        # sides share the same config value, giving the invariant
+        # cadence (2×τ) < grace extension (2.5×τ): the receiver keeps
+        # listening for the whole retry sequence, however long it runs.
+        wait_s = self._initial_ack_timeout * 2
+        for attempt in range(1, self.file_end_max_retries + 1):
+            await self._send_frame_bytes(end_frame.to_bytes())
+            self.frames_sent += 1
+            if attempt > 1:
+                self.frames_retransmitted += 1
+            deadline = time.monotonic() + wait_s
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    raw = await asyncio.wait_for(
+                        self._recv_async(int(remaining * 1000)),
+                        timeout=remaining,
+                    )
+                except (ARQTimeoutError, asyncio.TimeoutError):
+                    break
+                try:
+                    ack = ARQFrame.from_bytes(raw)
+                except TransportError as exc:
+                    logger.debug("Dropping unparseable frame awaiting FILE_ACK: %s", exc)
+                    continue
+                # BUG-23: never accept control frames from another session
+                if ack.session_id != session_id:
+                    logger.debug(
+                        "Ignoring %s from foreign session while awaiting FILE_ACK",
+                        ack.frame_type.name,
+                    )
+                    continue
+                if ack.frame_type == FrameType.FILE_ACK:
+                    logger.debug("FILE_ACK received (FILE_END attempt %d)", attempt)
+                    return
+                # Late DATA ACK/NACK — harmless, keep waiting until deadline
+            logger.warning(
+                "FILE_END attempt %d/%d: no FILE_ACK within %.1fs",
+                attempt, self.file_end_max_retries, wait_s,
+            )
+        self._session_state = SessionState.FAILED
+        raise TransportError(
+            f"FILE_END was not acknowledged after {self.file_end_max_retries} "
+            f"attempts — receiver state unknown (Error 0x02 TIMEOUT_END_ACK)"
+        )
+
+    async def _ack_listener(self, total_frames: int, session_id: str) -> None:
         """Listen for ACKs and handle retransmissions.
 
         A corrupted frame (bad CRC/FEC at the link layer, or an unparseable
@@ -351,10 +432,20 @@ class SelectiveRepeatARQ:
                 except TransportError as exc:
                     logger.debug("Dropping unparseable frame: %s", exc)
                     continue
+                # BUG-23: two TX/RX pairs can share the frequency — never
+                # accept ACKs/NACKs belonging to a foreign session.  A
+                # foreign ACK with a coincident seq would falsely retire an
+                # outstanding frame and leave a hole in the file.
+                if ack.session_id != session_id:
+                    logger.debug(
+                        "Ignoring %s seq=%d from foreign session",
+                        ack.frame_type.name, ack.seq,
+                    )
+                    continue
                 if ack.frame_type in (FrameType.ACK, FrameType.FILE_ACK):
                     self._handle_ack(ack.seq)
                 elif ack.frame_type == FrameType.NACK:
-                    self._handle_nack(ack.seq)
+                    await self._handle_nack(ack.seq)
 
             if self.frames_acked >= total_frames:
                 self._send_done.set()
@@ -397,19 +488,29 @@ class SelectiveRepeatARQ:
             self._timeout_ceiling,
         )
 
-    def _handle_nack(self, nack_seq: int) -> None:
-        """Process a received NACK — immediate retransmission of the frame."""
-        if nack_seq in self._outstanding:
-            frame, retries, _ = self._outstanding[nack_seq]
-            if retries >= self.max_retries:
-                self._error = ARQMaxRetriesError(
-                    f"Frame seq={nack_seq} exceeded max retries ({self.max_retries})"
-                )
-                self._send_done.set()
-                return
-            # Reset timestamp to trigger immediate retransmit on next check
-            self._outstanding[nack_seq] = (frame, retries, 0.0)
-            logger.debug("NACK seq=%d — scheduled for retransmit", nack_seq)
+    async def _handle_nack(self, nack_seq: int) -> None:
+        """Process a received NACK — retransmit the frame immediately (BUG-26).
+
+        Previously this only zeroed the timestamp and waited for
+        :meth:`_retransmit_expired`, which runs solely on the ACK-listener
+        timeout branch — so under a steady stream of ACKs a NACKed frame
+        could wait up to 2×ack_timeout before going back on air.
+        """
+        if nack_seq not in self._outstanding:
+            return
+        frame, retries, _ = self._outstanding[nack_seq]
+        if retries >= self.max_retries:
+            self._error = ARQMaxRetriesError(
+                f"Frame seq={nack_seq} exceeded max retries ({self.max_retries})"
+            )
+            self._send_done.set()
+            return
+        self._outstanding[nack_seq] = (frame, retries + 1, time.monotonic())
+        self.frames_sent += 1
+        self.frames_retransmitted += 1
+        logger.debug("NACK seq=%d — retransmitting now (attempt %d)",
+                     nack_seq, retries + 1)
+        await self._send_frame_bytes(frame.to_bytes())
 
     async def _retransmit_expired(self) -> None:
         """Retransmit frames whose timers have expired."""
@@ -431,15 +532,39 @@ class SelectiveRepeatARQ:
             self.frames_sent += 1
             self.frames_retransmitted += 1
             logger.debug("Retransmit seq=%d (attempt %d)", seq, retries + 1)
-            if inspect.iscoroutinefunction(self._send):
-                await self._send(frame.to_bytes())
-            else:
-                self._send(frame.to_bytes())
+            # BUG-23 (multi-node): nodes whose frames collided on a shared
+            # half-duplex frequency have near-identical retransmission
+            # timers — without backoff they re-collide every round and the
+            # transfer livelocks.  A random pre-transmission delay
+            # desynchronises them (frame airtime is ≪ this backoff).
+            await asyncio.sleep(random.uniform(0, 0.5 * self.ack_timeout))
+            await self._send_frame_bytes(frame.to_bytes())
 
     # ── Receiver ──────────────────────────────────────────────────────
 
-    async def receive(self, timeout_per_frame: float = 5.0, max_consecutive_timeouts: int = 50) -> list[bytes]:
+    async def receive(
+        self,
+        timeout_per_frame: float = 5.0,
+        max_consecutive_timeouts: int = 50,
+        session_id: str = "",
+        expected_total: int = -1,
+    ) -> list[bytes]:
         """Receive frames using selective-repeat ARQ.
+
+        Parameters
+        ----------
+        session_id : str
+            Active session to accept frames for (BUG-23).  Frames carrying
+            a different session id are dropped with a debug log, so two
+            TX/RX pairs sharing the frequency cannot contaminate each
+            other's reassembly buffer.  Empty string accepts any session.
+        expected_total : int
+            Expected number of DATA chunks, derived by the caller from the
+            FILE_META compressed size (``ceil(c / PAYLOAD_MAX_SIZE)``).
+            When >= 0, a contiguous buffer of ``expected_total`` chunks
+            completes the transfer even if FILE_END was lost (BUG-22);
+            FILE_END then acts as a hint rather than a single point of
+            failure.  -1 disables the check (legacy behaviour).
 
         Returns in-order payloads as a list.
         """
@@ -447,21 +572,35 @@ class SelectiveRepeatARQ:
         self._recv_buffer.clear()
         self._recv_done.clear()
         result: list[bytes] = []
-        consecutive_timeouts = 0
+
+        # Wall-clock "no progress" budget.  A pure empty-read timeout
+        # counter is not enough on a shared frequency (BUG-23): foreign
+        # traffic keeps recv() returning, so the counter would never fire
+        # and a dead sender would be masked indefinitely by a busy channel.
+        progress_budget = timeout_per_frame * max_consecutive_timeouts
+        last_progress = time.monotonic()
 
         while True:
+            # BUG-22 (RX defence): if every expected chunk is already
+            # contiguous in the buffer, the transfer is complete even if
+            # the single FILE_END frame was lost on air.
+            if 0 <= expected_total <= self._recv_expected:
+                logger.info(
+                    "All %d expected chunks received contiguously — "
+                    "completing without waiting for FILE_END", expected_total,
+                )
+                break
+            if time.monotonic() - last_progress > progress_budget:
+                raise TransportError(
+                    f"Receiver saw no progress for {progress_budget:.0f}s — "
+                    f"sender may have died"
+                )
             try:
                 raw = await asyncio.wait_for(
                     self._recv_async(int(timeout_per_frame * 1000)),
                     timeout=timeout_per_frame,
                 )
             except (ARQTimeoutError, asyncio.TimeoutError):
-                consecutive_timeouts += 1
-                if consecutive_timeouts >= max_consecutive_timeouts:
-                    raise TransportError(
-                        f"Receiver timed out after {max_consecutive_timeouts} "
-                        f"consecutive timeouts — sender may have died"
-                    )
                 continue
             try:
                 frame = ARQFrame.from_bytes(raw)
@@ -470,20 +609,37 @@ class SelectiveRepeatARQ:
                 # will retransmit.  Never crash the receive loop.
                 logger.debug("Dropping unparseable frame: %s", exc)
                 continue
-            consecutive_timeouts = 0
+            # BUG-23: drop frames from other sessions sharing the channel.
+            # Foreign traffic is NOT progress for this transfer — the
+            # wall-clock budget above still bounds a dead sender.
+            if session_id and frame.session_id != session_id:
+                logger.debug(
+                    "Dropping %s seq=%d from foreign session",
+                    frame.frame_type.name, frame.seq,
+                )
+                continue
+            last_progress = time.monotonic()
 
             if frame.frame_type == FrameType.FILE_END:
+                if 0 <= expected_total and self._recv_expected < expected_total:
+                    # FILE_END arrived with gaps in the buffer: only possible
+                    # via cross-session false ACKs (BUG-23) or sender bugs.
+                    # Treat it as a hint, not gospel — keep receiving.
+                    logger.warning(
+                        "FILE_END received but buffer has gaps "
+                        "(%d/%d chunks contiguous) — ignoring",
+                        self._recv_expected, expected_total,
+                    )
+                    continue
                 # Signal end of transfer
-                ack = ARQFrame(
-                    frame_type=FrameType.FILE_ACK,
-                    seq=frame.seq,
-                    payload=b"END",
-                    session_id=frame.session_id,
+                await self._send_frame_bytes(
+                    ARQFrame(
+                        frame_type=FrameType.FILE_ACK,
+                        seq=frame.seq,
+                        payload=b"END",
+                        session_id=frame.session_id,
+                    ).to_bytes()
                 )
-                if inspect.iscoroutinefunction(self._send):
-                    await self._send(ack.to_bytes())
-                else:
-                    self._send(ack.to_bytes())
                 break
             elif frame.frame_type in (FrameType.DATA, FrameType.FILE_DATA):
                 # BUG-07: a frame behind the window is a *duplicate* of one
@@ -526,6 +682,13 @@ class SelectiveRepeatARQ:
                     continue
                 await self._process_received_frame(frame, timeout_per_frame)
 
+        # BUG-22: the sender now retransmits FILE_END until it sees a
+        # FILE_ACK, so linger briefly to answer those retransmissions.
+        # Without this, a single lost FILE_ACK would make the sender
+        # exhaust its retries and fail a transfer the receiver has
+        # already completed — the exact node-state desync BUG-22 reports.
+        await self._answer_file_end_retries(session_id)
+
         # Assemble in-order payloads
         seq = 0
         while seq in self._recv_buffer:
@@ -533,6 +696,50 @@ class SelectiveRepeatARQ:
             seq += 1
 
         return result
+
+    async def _answer_file_end_retries(self, session_id: str) -> None:
+        """Linger after completion to (re)answer FILE_END with FILE_ACK.
+
+        Bounded window derived from the ACK timeout; every answered
+        FILE_END extends it once, so a sender on a flaky RX→TX path always
+        gets its FILE_ACK while a finished receiver still exits promptly.
+        """
+        grace = max(2.5 * self.ack_timeout, 1.0)
+        deadline = time.monotonic() + grace
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                raw = await asyncio.wait_for(
+                    self._recv_async(int(remaining * 1000)),
+                    timeout=remaining,
+                )
+            except (ARQTimeoutError, asyncio.TimeoutError):
+                return
+            except Exception as exc:
+                # The transfer is already complete — a radio error during
+                # the linger must not retroactively fail it.
+                logger.debug("Ending FILE_END grace early: %s", exc)
+                return
+            try:
+                frame = ARQFrame.from_bytes(raw)
+            except TransportError:
+                continue
+            if session_id and frame.session_id != session_id:
+                continue
+            if frame.frame_type != FrameType.FILE_END:
+                continue
+            await self._send_frame_bytes(
+                ARQFrame(
+                    frame_type=FrameType.FILE_ACK,
+                    seq=frame.seq,
+                    payload=b"END",
+                    session_id=frame.session_id,
+                ).to_bytes()
+            )
+            logger.debug("Answered retransmitted FILE_END with FILE_ACK")
+            deadline = time.monotonic() + grace
 
     async def _process_received_frame(self, frame: ARQFrame, timeout: float) -> None:
         """Process a received DATA/FILE_DATA frame, send ACK."""

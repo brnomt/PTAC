@@ -35,6 +35,7 @@ async def run_e2e_test(
     compression: str = "lz4",
     error_rate: float = 0.0,
     burst_error_len: int = 0,
+    ber: float = 0.0,
     verbose: bool = True,
 ) -> bool:
     """Run a complete end-to-end loopback test.
@@ -46,9 +47,13 @@ async def run_e2e_test(
     compression : str
         "lz4" or "none".
     error_rate : float
-        Simulated channel error rate [0.0 – 1.0].
+        Packet corruption rate [0.0 – 1.0] — probability of corrupting
+        one byte (or burst) per packet.  NOT a bit error rate (BUG-25).
     burst_error_len : int
         Simulated burst error length (0 = no burst).
+    ber : float
+        True bit error rate [0.0 – 1.0]: each received bit is flipped
+        independently with this probability.
     verbose : bool
         Print detailed progress.
 
@@ -68,7 +73,8 @@ async def run_e2e_test(
         print(f"  PTAC End-to-End Test")
         print(f"  File size:    {file_size:,} bytes")
         print(f"  Compression:  {compression}")
-        print(f"  Error rate:   {error_rate}")
+        print(f"  Packet corruption rate: {error_rate}")
+        print(f"  Bit error rate (BER):   {ber}")
         print(f"  Burst errors: {burst_error_len}")
         print("=" * 60)
 
@@ -125,6 +131,7 @@ async def run_e2e_test(
     radio_a, radio_b = create_loopback_pair(
         error_rate=error_rate,
         burst_error_len=burst_error_len,
+        ber=ber,
     )
     await radio_a.initialize()
     await radio_b.initialize()
@@ -217,8 +224,12 @@ async def run_test_suite():
         {"file_size": 5000, "compression": "none", "error_rate": 0.0, "label": "Medium file, no compression"},
         {"file_size": 10000, "compression": "lz4", "error_rate": 0.0, "label": "10 KB file, LZ4, clean"},
         {"file_size": 50000, "compression": "lz4", "error_rate": 0.0, "label": "50 KB file, LZ4, clean"},
-        # BUG-01 regression: FEC must repair a noisy channel WITHOUT ARQ
-        {"file_size": 5000, "compression": "lz4", "error_rate": 0.01, "label": "5 KB, 1% BER — FEC repairs"},
+        # BUG-01 regression: FEC must repair a noisy channel WITHOUT ARQ.
+        # BUG-25: honest labels — error_rate is a *packet* corruption rate,
+        # not a BER; the old "1% BER" case was really BER ≈ 5×10⁻⁶.
+        {"file_size": 5000, "compression": "lz4", "error_rate": 0.05, "label": "5 KB, 5% packet corruption — FEC repairs"},
+        {"file_size": 5000, "compression": "lz4", "ber": 0.001, "label": "5 KB, true BER 1e-3 — FEC repairs"},
+        {"file_size": 5000, "compression": "lz4", "ber": 0.003, "label": "5 KB, true BER 3e-3 (harsh) — FEC repairs"},
         {"file_size": 5000, "compression": "lz4", "error_rate": 0.0, "burst_error_len": 20, "label": "5 KB, 20 B bursts — interleaver"},
     ]
 
@@ -257,7 +268,10 @@ def main():
     parser = argparse.ArgumentParser(description="PTAC End-to-End Test")
     parser.add_argument("--size", type=int, default=5000, help="Test file size")
     parser.add_argument("--compression", choices=["lz4", "none"], default="lz4")
-    parser.add_argument("--error-rate", type=float, default=0.0)
+    parser.add_argument("--error-rate", type=float, default=0.0,
+                        help="Packet corruption rate [0-1] (NOT a BER)")
+    parser.add_argument("--ber", type=float, default=0.0,
+                        help="True bit error rate [0-1] — flips each bit independently")
     parser.add_argument("--burst-errors", type=int, default=0)
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--suite", action="store_true", help="Run full test suite")
@@ -271,6 +285,7 @@ def main():
                 file_size=args.size,
                 compression=args.compression,
                 error_rate=args.error_rate,
+                ber=args.ber,
                 burst_error_len=args.burst_errors,
                 verbose=not args.quiet,
             )

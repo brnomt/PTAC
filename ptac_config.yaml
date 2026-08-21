@@ -47,6 +47,7 @@ transport:
   keepalive_interval_ms: 5000   # Keepalive interval
   ewma_alpha: 0.125             # EWMA smoothing factor for RTT
   session_id_bytes: 16          # Random session ID length
+  file_end_max_retries: 5       # FILE_END retransmissions awaiting FILE_ACK (BUG-22)
 
 # ── Application Layer ──────────────────────────────────────────────────────
 application:
