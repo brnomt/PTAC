@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 1080" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <filter id="sh"><feDropShadow dx="0.8" dy="1.5" stdDeviation="2" flood-opacity="0.1"/></filter>
+  </defs>
+  <rect width="1140" height="1080" fill="#F8FAFC"/>
+
+  <text x="570" y="30" text-anchor="middle" font-size="17" font-weight="bold" fill="#1E3A5F">Árbol de Utilidad (Utility Tree) — PTAC</text>
+  <text x="570" y="49" text-anchor="middle" font-size="11" fill="#627D98">Método ATAM · 3 Atributos de Calidad · 8 Escenarios con Estímulo, Entorno, Respuesta y Medida</text>
+  <line x1="40" y1="58" x2="1100" y2="58" stroke="#1E3A5F" stroke-width="1.2"/>
+
+  <!-- ═══ RAÍZ ═══ -->
+  <rect x="460" y="72" width="220" height="38" rx="19" fill="#1E3A5F" filter="url(#sh)"/>
+  <text x="570" y="96" text-anchor="middle" font-size="15" font-weight="bold" fill="#fff" letter-spacing="3">UTILIDAD</text>
+  <line x1="500" y1="110" x2="190" y2="155" stroke="#829AB1" stroke-width="1.8"/>
+  <line x1="570" y1="110" x2="570" y2="155" stroke="#829AB1" stroke-width="1.8"/>
+  <line x1="640" y1="110" x2="950" y2="155" stroke="#829AB1" stroke-width="1.8"/>
+
+  <!-- ═══ COL WIDTHS: 350 each. Cols at x=20, x=395, x=770. Gap=25. ═══ -->
+
+  <!-- ═══════════ COLUMNA 1: INTEGRIDAD ═══════════ -->
+  <rect x="20" y="155" width="350" height="34" rx="6" fill="#0F4C81" filter="url(#sh)"/>
+  <text x="195" y="177" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">INTEGRIDAD (Reliability)</text>
+
+  <!-- INT-01: title 218, detail 246+84=330 -->
+  <line x1="195" y1="189" x2="195" y2="218" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="25" y="218" width="340" height="24" rx="4" fill="#D4E6F1" stroke="#0F4C81" stroke-width="1" filter="url(#sh)"/>
+  <text x="195" y="234" text-anchor="middle" font-size="10" font-weight="bold" fill="#0F4C81">INT-01 · Verificación SHA-256 End-to-End</text>
+  <rect x="25" y="246" width="340" height="84" rx="4" fill="#fff" stroke="#D4E6F1" stroke-width="0.5"/>
+  <text x="40" y="265" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Archivo de 500 KB transmitido completo</text>
+  <text x="40" y="280" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF limpio (0% errores, laboratorio)</text>
+  <text x="40" y="295" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> SHA-256 emisor = SHA-256 receptor (bit a bit)</text>
+  <text x="40" y="310" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% coincidencia de hash</text>
+  <rect x="120" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="146" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
+  <rect x="182" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="208" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- INT-02: title 360, detail 388+84=472 -->
+  <line x1="195" y1="330" x2="195" y2="360" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="25" y="360" width="340" height="24" rx="4" fill="#D4E6F1" stroke="#0F4C81" stroke-width="1" filter="url(#sh)"/>
+  <text x="195" y="376" text-anchor="middle" font-size="10" font-weight="bold" fill="#0F4C81">INT-02 · Detección de Corrupción por CRC-16</text>
+  <rect x="25" y="388" width="340" height="84" rx="4" fill="#fff" stroke="#D4E6F1" stroke-width="0.5"/>
+  <text x="40" y="407" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Una trama sufre corrupción de 1 byte en tránsito</text>
+  <text x="40" y="422" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con ruido simulado (BER 0.1%)</text>
+  <text x="40" y="437" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> CRC-16 no coincide → trama descartada</text>
+  <text x="40" y="452" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% detección; prob. no detección &lt; 1/65536</text>
+  <rect x="120" y="460" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="146" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
+  <rect x="182" y="460" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="208" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- INT-03: title 500, detail 528+84=612 -->
+  <line x1="195" y1="472" x2="195" y2="500" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="25" y="500" width="340" height="24" rx="4" fill="#D4E6F1" stroke="#0F4C81" stroke-width="1" filter="url(#sh)"/>
+  <text x="195" y="516" text-anchor="middle" font-size="10" font-weight="bold" fill="#0F4C81">INT-03 · Corrección de Errores Reed-Solomon</text>
+  <rect x="25" y="528" width="340" height="84" rx="4" fill="#fff" stroke="#D4E6F1" stroke-width="0.5"/>
+  <text x="40" y="547" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Bloque RS(255,193) con 31 bytes erróneos (t máx.)</text>
+  <text x="40" y="562" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con errores aleatorios uniformes</text>
+  <text x="40" y="577" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Decodificador RS corrige los 31 bytes</text>
+  <text x="40" y="592" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% bloques corregidos si errores ≤ 31</text>
+  <rect x="120" y="600" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="146" y="612" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
+  <rect x="182" y="600" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="208" y="612" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- ═══════════ COLUMNA 2: ROBUSTEZ ═══════════ -->
+  <rect x="395" y="155" width="350" height="34" rx="6" fill="#186A3B" filter="url(#sh)"/>
+  <text x="570" y="177" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">ROBUSTEZ (Fault Tolerance)</text>
+
+  <!-- ROB-01 -->
+  <line x1="570" y1="189" x2="570" y2="218" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="400" y="218" width="340" height="24" rx="4" fill="#D5F5E3" stroke="#186A3B" stroke-width="1" filter="url(#sh)"/>
+  <text x="570" y="234" text-anchor="middle" font-size="10" font-weight="bold" fill="#186A3B">ROB-01 · Recuperación ante Pérdida vía ARQ</text>
+  <rect x="400" y="246" width="340" height="84" rx="4" fill="#fff" stroke="#D5F5E3" stroke-width="0.5"/>
+  <text x="415" y="265" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> 50 de 1000 frames (5%) no reciben ACK</text>
+  <text x="415" y="280" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con packet loss simulado 5%</text>
+  <text x="415" y="295" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Selective-Repeat retransmite solo frames perdidos</text>
+  <text x="415" y="310" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% recuperación; máx 5 reintentos por frame</text>
+  <rect x="495" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="521" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
+  <rect x="557" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="583" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- ROB-02 -->
+  <line x1="570" y1="330" x2="570" y2="360" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="400" y="360" width="340" height="24" rx="4" fill="#D5F5E3" stroke="#186A3B" stroke-width="1" filter="url(#sh)"/>
+  <text x="570" y="376" text-anchor="middle" font-size="10" font-weight="bold" fill="#186A3B">ROB-02 · Resistencia a Errores en Ráfaga</text>
+  <rect x="400" y="388" width="340" height="84" rx="4" fill="#fff" stroke="#D5F5E3" stroke-width="0.5"/>
+  <text x="415" y="407" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Ráfaga de 100 bits erróneos consecutivos</text>
+  <text x="415" y="422" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con errores en ráfaga (burst)</text>
+  <text x="415" y="437" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Interleaving (depth=16) dispersa la ráfaga</text>
+  <text x="415" y="452" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% recuperación de ráfagas ~100 símbolos</text>
+  <rect x="495" y="460" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="521" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
+  <rect x="557" y="460" width="52" height="16" rx="3" fill="#F0B429"/>
+  <text x="583" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Media</text>
+
+  <!-- ROB-03 -->
+  <line x1="570" y1="472" x2="570" y2="500" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="400" y="500" width="340" height="24" rx="4" fill="#D5F5E3" stroke="#186A3B" stroke-width="1" filter="url(#sh)"/>
+  <text x="570" y="516" text-anchor="middle" font-size="10" font-weight="bold" fill="#186A3B">ROB-03 · Timeout Adaptativo EWMA</text>
+  <rect x="400" y="528" width="340" height="84" rx="4" fill="#fff" stroke="#D5F5E3" stroke-width="0.5"/>
+  <text x="415" y="547" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> RTT del canal cambia de 50 ms a 200 ms</text>
+  <text x="415" y="562" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Operación en campo con interferencia</text>
+  <text x="415" y="577" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> EWMA (α=0.125) recalibra timeout a μ+4σ</text>
+  <text x="415" y="592" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Converge en ≤10 obs; falsos timeout &lt; 1%</text>
+  <rect x="495" y="600" width="52" height="16" rx="3" fill="#F0B429"/>
+  <text x="521" y="612" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Media</text>
+  <rect x="557" y="600" width="52" height="16" rx="3" fill="#F0B429"/>
+  <text x="583" y="612" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Media</text>
+
+  <!-- ═══════════ COLUMNA 3: DESEMPEÑO ═══════════ -->
+  <rect x="770" y="155" width="350" height="34" rx="6" fill="#7B241C" filter="url(#sh)"/>
+  <text x="945" y="177" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">DESEMPEÑO (Performance)</text>
+
+  <!-- PERF-01 -->
+  <line x1="945" y1="189" x2="945" y2="218" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="775" y="218" width="340" height="24" rx="4" fill="#FADBD8" stroke="#7B241C" stroke-width="1" filter="url(#sh)"/>
+  <text x="945" y="234" text-anchor="middle" font-size="10" font-weight="bold" fill="#7B241C">PERF-01 · Throughput en Transferencia</text>
+  <rect x="775" y="246" width="340" height="84" rx="4" fill="#fff" stroke="#FADBD8" stroke-width="0.5"/>
+  <text x="790" y="265" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Archivo de 1 MB comprimido con LZ4</text>
+  <text x="790" y="280" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal limpio (0% err), Pi Zero 2W + loopback</text>
+  <text x="790" y="295" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Throughput efectivo ≥150 kbps</text>
+  <text x="790" y="310" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Archivo de 1 MB en ≤4 minutos</text>
+  <rect x="870" y="318" width="52" height="16" rx="3" fill="#F0B429"/>
+  <text x="896" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Media</text>
+  <rect x="932" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="958" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- PERF-02 -->
+  <line x1="945" y1="330" x2="945" y2="360" stroke="#829AB1" stroke-width="1.2"/>
+  <rect x="775" y="360" width="340" height="24" rx="4" fill="#FADBD8" stroke="#7B241C" stroke-width="1" filter="url(#sh)"/>
+  <text x="945" y="376" text-anchor="middle" font-size="10" font-weight="bold" fill="#7B241C">PERF-02 · Reducción por Compresión LZ4</text>
+  <rect x="775" y="388" width="340" height="84" rx="4" fill="#fff" stroke="#FADBD8" stroke-width="0.5"/>
+  <text x="790" y="407" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Archivo de texto/JSON de 2 MB a transmitir</text>
+  <text x="790" y="422" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Capa de aplicación en Pi Zero 2W</text>
+  <text x="790" y="437" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> LZ4 comprime a ≤1.2 MB en &lt;500 ms</text>
+  <text x="790" y="452" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Ratio de compresión ≥30%</text>
+  <rect x="870" y="460" width="52" height="16" rx="3" fill="#F0B429"/>
+  <text x="896" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Media</text>
+  <rect x="932" y="460" width="52" height="16" rx="3" fill="#27AB83"/>
+  <text x="958" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">I: Alta</text>
+
+  <!-- ═══ LEYENDA ═══ -->
+  <rect x="30" y="660" width="1080" height="160" rx="6" fill="#fff" stroke="#DBE2EA" stroke-width="1" filter="url(#sh)"/>
+  <text x="55" y="686" font-size="12" font-weight="bold" fill="#1E3A5F">Leyenda</text>
+
+  <rect x="55" y="704" width="14" height="14" rx="3" fill="#27AB83"/>
+  <text x="76" y="716" font-size="9.5" fill="#334E68">P: Alta — Prioridad Alta (crítico para la operación del sistema)</text>
+  <rect x="400" y="704" width="14" height="14" rx="3" fill="#F0B429"/>
+  <text x="421" y="716" font-size="9.5" fill="#334E68">P: Media — Prioridad Media (optimización deseable, no bloqueante)</text>
+
+  <rect x="55" y="732" width="14" height="14" rx="3" fill="#27AB83"/>
+  <text x="76" y="744" font-size="9.5" fill="#334E68">I: Alta — Implementabilidad Alta (factible con stack y tecnologías actuales)</text>
+  <rect x="400" y="732" width="14" height="14" rx="3" fill="#F0B429"/>
+  <text x="421" y="744" font-size="9.5" fill="#334E68">I: Media — Implementabilidad Media (requiere validación adicional)</text>
+
+  <text x="55" y="772" font-size="9" fill="#627D98"><tspan font-weight="bold">Formato:</tspan> Cada escenario especifica Estímulo (evento disparador) → Entorno (condiciones) → Respuesta esperada → Medida de éxito cuantificable.</text>
+  <text x="55" y="790" font-size="9" fill="#627D98"><tspan font-weight="bold">Abreviaturas:</tspan> INT = Integridad · ROB = Robustez · PERF = Desempeño · P = Prioridad · I = Implementabilidad · RS = Reed-Solomon · ARQ = Automatic Repeat reQuest · EWMA = Exponentially Weighted Moving Average.</text>
+  <text x="55" y="808" font-size="9" fill="#627D98"><tspan font-weight="bold">Fuente:</tspan> Control 3 ATAM — PTAC (Moraga, Mayo 2026). Adaptado del método ATAM del Software Engineering Institute (SEI), Carnegie Mellon University.</text>
+</svg>
