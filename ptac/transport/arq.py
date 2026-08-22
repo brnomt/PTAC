@@ -620,6 +620,21 @@ class SelectiveRepeatARQ:
                 continue
             last_progress = time.monotonic()
 
+            if frame.frame_type == FrameType.FILE_META:
+                # BUG-31: the sender retransmits FILE_META until it sees a
+                # META-ACK.  We already consumed the META (its ACK was lost),
+                # so this duplicate arrives mid-transfer — answer it again
+                # and let the sender proceed to the DATA phase.
+                await self._send_frame_bytes(
+                    ARQFrame(
+                        frame_type=FrameType.ACK,
+                        seq=frame.seq,
+                        payload=b"META-ACK",
+                        session_id=frame.session_id,
+                    ).to_bytes()
+                )
+                logger.debug("Duplicate FILE_META mid-transfer — re-ACK")
+                continue
             if frame.frame_type == FrameType.FILE_END:
                 if 0 <= expected_total and self._recv_expected < expected_total:
                     # FILE_END arrived with gaps in the buffer: only possible

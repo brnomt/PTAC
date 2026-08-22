@@ -27,7 +27,7 @@ import select
 import binascii
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.1.0"
+FIRMWARE_VERSION = "0.2.0"
 
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
@@ -67,8 +67,13 @@ def cmd_rx(timeout_ms: int):
         packet = radio.receive(timeout_ms=timeout_ms)
         hex_packet = binascii.hexlify(packet).decode()
         return f"OK RX {hex_packet}"
-    except TimeoutError:
-        return "ERR RX timeout"
+    except TimeoutError as e:
+        return f"ERR RX timeout: {e}"
+    except ValueError as e:
+        # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
+        # report it as a timeout so the host's ARQ treats the frame as
+        # lost and retransmits, instead of surfacing a radio fault (BUG-37).
+        return f"ERR RX timeout (packet lost: {e})"
     except Exception as e:
         return f"ERR RX {e}"
 

@@ -36,6 +36,8 @@ if PROJECT_ROOT not in sys.path:
 
 from ptac import __version__
 from ptac.config import (
+    ARQ_ACK_TIMEOUT_MS,
+    ARQ_FILE_END_MAX_RETRIES,
     COMPRESSION_ALGO,
     DEFAULT_DB_PATH,
     HMAC_ENABLED,
@@ -222,6 +224,8 @@ class PTACNode:
         receive_dir: str = RECEIVE_DIR,
         skip_syn: bool = False,
         enforce_size_limit: bool = True,
+        meta_max_retries: Optional[int] = None,
+        meta_ack_timeout: Optional[float] = None,
     ) -> None:
         self.radio = radio
         self.compression = compression
@@ -232,6 +236,11 @@ class PTACNode:
         # the operator — there is no channel arbitration.
         self.skip_syn = skip_syn
         self.enforce_size_limit = enforce_size_limit
+        # BUG-31: FILE_META handshake budget.  Same failure class as the
+        # FILE_END handshake (one lost frame must not kill a transfer),
+        # so it reuses that retry count by default.
+        self._meta_max_retries = meta_max_retries or ARQ_FILE_END_MAX_RETRIES
+        self._meta_ack_timeout = meta_ack_timeout or (ARQ_ACK_TIMEOUT_MS / 1000.0)
 
         # Lazy imports to avoid circular deps
         from ptac.link.codec import LinkFrame, ReedSolomonCodec, Interleaver
@@ -419,14 +428,14 @@ class PTACNode:
             else:
                 logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
 
-        # ── 7. Send FILE_META ──
+        # ── 7. Send FILE_META (handshake — BUG-31) ──
         meta_frame = self._ARQFrame(
             frame_type=FrameType.FILE_META,
             seq=0,
             payload=meta_bytes,
             session_id=session_id,
         )
-        await self._send_link_frame(meta_frame)
+        await self._send_file_meta(meta_frame, session_id)
         logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
 
         # ── 8. Fragment and send ──
@@ -626,6 +635,17 @@ class PTACNode:
                 file_hash=sha256,
                 status="transferring",
             )
+            # BUG-31: acknowledge META — the sender retransmits FILE_META
+            # until it sees this, so a lost META (or a lost META-ACK) no
+            # longer kills the transfer.  Duplicates arriving mid-transfer
+            # are re-answered by the ARQ receive loop.
+            meta_ack = self._ARQFrame(
+                frame_type=FrameType.ACK,
+                seq=0,
+                payload=b"META-ACK",
+                session_id=session_id,
+            )
+            await self._send_link_frame(meta_ack)
             break
         else:
             raise PTACError("Timeout waiting for FILE_META")
@@ -721,6 +741,58 @@ class PTACNode:
         return outpath
 
     # ── Link Layer Wrappers ──────────────────────────────────────────────
+
+    async def _send_file_meta(self, meta_frame, session_id: str) -> None:
+        """Send FILE_META and wait for META-ACK, with bounded retries (BUG-31).
+
+        FILE_META carries the name/size/hash the receiver needs to
+        reassemble and verify the file.  Sending it exactly once made it
+        a single point of failure: one lost frame killed the whole
+        transfer (TX burned all ARQ retries on DATA the receiver was
+        silently dropping; RX timed out waiting for META).  The receiver
+        answers every valid FILE_META — including duplicates that arrive
+        mid-transfer — with an ACK carrying payload ``b"META-ACK"``.
+        """
+        last_exc: Optional[Exception] = None
+        for attempt in range(self._meta_max_retries):
+            await self._send_link_frame(meta_frame)
+            deadline = time.monotonic() + self._meta_ack_timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    reply = await self._receive_link_frame(
+                        timeout_ms=max(1, int(remaining * 1000))
+                    )
+                except (RadioTimeoutError, LinkError, TransportError) as exc:
+                    last_exc = exc
+                    break
+                if (
+                    reply.frame_type == FrameType.ACK
+                    and reply.session_id == session_id
+                    and reply.payload == b"META-ACK"
+                ):
+                    if attempt:
+                        logger.info(
+                            "FILE_META acknowledged after %d retransmission(s)",
+                            attempt,
+                        )
+                    return
+                # Foreign/garbage frame on a shared channel — keep waiting
+                # for our META-ACK until this attempt's deadline expires.
+                logger.debug(
+                    "Ignoring %s while awaiting META-ACK", reply.frame_type.name,
+                )
+            logger.warning(
+                "FILE_META attempt %d/%d not acknowledged — retransmitting",
+                attempt + 1, self._meta_max_retries,
+            )
+        self.session_mgr.close_session(session_id, status="failed")
+        raise TransportError(
+            f"FILE_META was not acknowledged after "
+            f"{self._meta_max_retries} attempts"
+        ) from last_exc
 
     async def _send_link_frame(self, arq_frame) -> None:
         """Encode an ARQ frame through the link layer and transmit."""

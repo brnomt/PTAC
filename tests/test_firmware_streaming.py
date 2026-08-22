@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Contract tests for the CC1101 MicroPython firmware driver (BUG-37).
+
+Runs ``firmware/cc1101_spi.py`` under CPython with stubbed ``machine`` /
+``time`` modules and a simulated 64-byte FIFO, verifying:
+
+  - ``send()`` prepends the packet-length byte (variable-length mode)
+  - ``send()`` streams payloads larger than the 64-byte FIFO without
+    ever overflowing it
+  - ``receive()`` reassembles packets larger than the FIFO by draining
+    it while the packet arrives
+  - CRC failure / FIFO overflow / truncation surface as loss-class
+    ``ValueError`` (the host maps them to frame loss, not a crash)
+"""
+
+import importlib.util
+import os
+import sys
+import time as real_time
+import types
+import unittest
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+FIRMWARE = os.path.join(PROJECT_ROOT, "firmware", "cc1101_spi.py")
+
+
+def _load_firmware():
+    """Import cc1101_spi.py with MicroPython-only modules stubbed out."""
+    fake_machine = types.ModuleType("machine")
+
+    class _Pin:
+        IN = 1
+        OUT = 2
+
+        def __init__(self, *args, **kwargs):
+            self._v = 0
+
+        def value(self, v=None):
+            if v is None:
+                return self._v
+            self._v = v
+
+    class _SPI:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def write(self, b):
+            pass
+
+        def read(self, n, *args):
+            return bytes(n)
+
+        def write_readinto(self, w, r):
+            pass
+
+        def deinit(self):
+            pass
+
+    fake_machine.Pin = _Pin
+    fake_machine.SPI = _SPI
+
+    fake_time = types.ModuleType("time")
+    fake_time.ticks_ms = lambda: int(real_time.monotonic() * 1000)
+    fake_time.ticks_us = lambda: int(real_time.monotonic() * 1_000_000)
+    fake_time.ticks_diff = lambda a, b: a - b
+    fake_time.sleep_ms = lambda ms: real_time.sleep(ms / 1000.0)
+    fake_time.sleep_us = lambda us: real_time.sleep(us / 1_000_000.0)
+
+    saved = {name: sys.modules.get(name) for name in ("machine", "time")}
+    sys.modules["machine"] = fake_machine
+    sys.modules["time"] = fake_time
+    try:
+        spec = importlib.util.spec_from_file_location("cc1101_spi_fw", FIRMWARE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        for name, old in saved.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+    return mod
+
+
+class _SimulatedCC1101:
+    """Minimal CC1101 model: 64-byte TX/RX FIFOs drained/filled per poll.
+
+    TX: bytes written to the FIFO are drained ``tx_drain_per_poll`` bytes
+    per TXBYTES/MARCSTATE read (simulating airtime).  TX completes (radio
+    back to IDLE) once every streamed byte has left the FIFO.
+    RX: the on-air packet is fed into the RX FIFO ``rx_feed_per_poll``
+    bytes per RXBYTES read, starting when SRX is strobed.  GDO0 is high
+    while packet bytes remain undelivered.
+    """
+
+    FIFO = 64
+
+    def __init__(self, fw, rx_packet=b"", deliver=True,
+                 rx_feed_per_poll=10, tx_drain_per_poll=16):
+        self.fw = fw
+        self.deliver = deliver
+        self.rx_feed_per_poll = rx_feed_per_poll
+        self.tx_drain_per_poll = tx_drain_per_poll
+
+        self.tx_fifo = bytearray()
+        self.tx_written = bytearray()
+        self.tx_expected = None
+        self.tx_overflowed = False
+        self.tx_active = False
+
+        self.rx_unfed = bytearray(rx_packet)
+        self.rx_fifo = bytearray()
+        self.rx_started = False
+        self.rx_overflow = False
+
+        self.strobes = []
+
+    # ── driver touchpoints ────────────────────────────────────────────
+
+    def strobe(self, s):
+        self.strobes.append(s)
+        if s == self.fw.CC1101_SFTX:
+            self.tx_fifo.clear()
+            self.tx_written.clear()
+            self.tx_expected = None
+        elif s == self.fw.CC1101_SFRX:
+            self.rx_fifo.clear()
+        elif s == self.fw.CC1101_STX:
+            self.tx_active = True
+        elif s == self.fw.CC1101_SRX:
+            if self.deliver:
+                self.rx_started = True
+        elif s == self.fw.CC1101_SIDLE:
+            self.tx_active = False
+
+    def write_burst(self, addr, data):
+        assert addr == self.fw.CC1101_FIFO_WR, f"unexpected burst addr {addr:#x}"
+        if self.tx_expected is None and data:
+            self.tx_expected = 1 + data[0]  # first byte on air = length
+        if len(self.tx_fifo) + len(data) > self.FIFO:
+            self.tx_overflowed = True
+        self.tx_fifo.extend(data)
+        self.tx_written.extend(data)
+
+    def read_burst(self, addr, n):
+        assert addr == self.fw.CC1101_FIFO_RD, f"unexpected burst addr {addr:#x}"
+        out = bytes(self.rx_fifo[:n])
+        del self.rx_fifo[:n]
+        return out
+
+    def _drain_tx(self):
+        if self.tx_active and self.tx_fifo:
+            del self.tx_fifo[:self.tx_drain_per_poll]
+
+    def read_status(self, addr):
+        if addr == self.fw.CC1101_TXBYTES:
+            self._drain_tx()
+            return len(self.tx_fifo)
+        if addr == self.fw.CC1101_RXBYTES:
+            if self.rx_started and self.rx_unfed and len(self.rx_fifo) < self.FIFO:
+                n = min(self.rx_feed_per_poll, len(self.rx_unfed),
+                        self.FIFO - len(self.rx_fifo))
+                self.rx_fifo.extend(self.rx_unfed[:n])
+                del self.rx_unfed[:n]
+            return len(self.rx_fifo) | (0x80 if self.rx_overflow else 0)
+        if addr == self.fw.CC1101_MARCSTATE:
+            self._drain_tx()
+            done = (self.tx_expected is not None
+                    and len(self.tx_written) >= self.tx_expected
+                    and not self.tx_fifo)
+            if self.tx_active and not done:
+                return self.fw.MARCSTATE_TX
+            return self.fw.MARCSTATE_IDLE
+        return 0
+
+    def gdo0_value(self):
+        if not self.rx_started:
+            return 0
+        return 1 if self.rx_unfed else 0
+
+
+def _make_driver(fw, sim):
+    """A CC1101 instance bypassing __init__, wired to the simulation."""
+    drv = fw.CC1101.__new__(fw.CC1101)
+    drv._initialized = True
+    drv._command_strobe = sim.strobe
+    drv._spi_write_burst = sim.write_burst
+    drv._spi_read_burst = sim.read_burst
+    drv._spi_read_status = sim.read_status
+    drv._gdo0 = types.SimpleNamespace(value=sim.gdo0_value)
+    return drv
+
+
+class TestFirmwareTXStreaming(unittest.TestCase):
+    """BUG-37 (TX): length byte + FIFO streaming."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = _load_firmware()
+
+    def test_send_prepends_length_and_streams_long_packet(self):
+        payload = os.urandom(245)  # full PTAC wire frame
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+
+        drv.send(payload)
+
+        self.assertEqual(bytes(sim.tx_written), bytes([len(payload)]) + payload)
+        self.assertFalse(sim.tx_overflowed,
+                         "TX FIFO overflowed: streaming is not respecting 64 B")
+        self.assertEqual(sim.strobes[0], self.fw.CC1101_SFTX)
+        self.assertIn(self.fw.CC1101_STX, sim.strobes)
+
+    def test_send_short_packet_single_fifo_write(self):
+        payload = os.urandom(10)
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+
+        drv.send(payload)
+
+        self.assertEqual(bytes(sim.tx_written), bytes([10]) + payload)
+        self.assertFalse(sim.tx_overflowed)
+
+    def test_send_rejects_oversize_and_empty(self):
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+        with self.assertRaises(ValueError):
+            drv.send(os.urandom(256))
+        with self.assertRaises(ValueError):
+            drv.send(b"")
+
+
+class TestFirmwareRXStreaming(unittest.TestCase):
+    """BUG-37 (RX): drain the FIFO while the packet arrives."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = _load_firmware()
+
+    @staticmethod
+    def _on_air(payload: bytes, crc_ok: bool = True) -> bytes:
+        status = bytes([0x55, 0x80 if crc_ok else 0x00])  # RSSI, LQI|CRC_OK
+        return bytes([len(payload)]) + payload + status
+
+    def test_receive_streams_long_packet(self):
+        payload = os.urandom(245)
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload))
+        drv = _make_driver(self.fw, sim)
+
+        self.assertEqual(drv.receive(timeout_ms=1000), payload)
+
+    def test_receive_short_packet(self):
+        payload = os.urandom(12)
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload))
+        drv = _make_driver(self.fw, sim)
+
+        self.assertEqual(drv.receive(timeout_ms=1000), payload)
+
+    def test_receive_crc_failure_is_loss_class(self):
+        payload = os.urandom(60)
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload, crc_ok=False))
+        drv = _make_driver(self.fw, sim)
+
+        with self.assertRaises(ValueError):
+            drv.receive(timeout_ms=1000)
+
+    def test_receive_fifo_overflow_is_loss_class(self):
+        payload = os.urandom(100)
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload))
+        sim.rx_overflow = True
+        drv = _make_driver(self.fw, sim)
+
+        with self.assertRaises(ValueError):
+            drv.receive(timeout_ms=1000)
+
+    def test_receive_truncated_packet_is_loss_class(self):
+        payload = os.urandom(200)
+        wire = self._on_air(payload)
+        truncated = wire[:100]  # packet "ends" early on air
+        sim = _SimulatedCC1101(self.fw, rx_packet=truncated)
+        drv = _make_driver(self.fw, sim)
+
+        with self.assertRaises(ValueError):
+            drv.receive(timeout_ms=1000)
+
+    def test_receive_timeout_without_sync(self):
+        sim = _SimulatedCC1101(self.fw, deliver=False)
+        drv = _make_driver(self.fw, sim)
+
+        with self.assertRaises(self.fw.TimeoutError):
+            drv.receive(timeout_ms=50)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

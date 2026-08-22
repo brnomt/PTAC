@@ -24,8 +24,8 @@ test_received/
 __pycache__/
 *.bin
 
-# Temporary test files
-test_*.py
+# Temporary test files (root only — tests/test_*.py are real suite files)
+/test_*.py
 test.txt
 tmp*.bin
 

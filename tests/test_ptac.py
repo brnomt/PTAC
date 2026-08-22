@@ -1431,6 +1431,137 @@ class TestBug25LoopbackFidelity(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-31: FILE_META handshake (META → META-ACK with bounded retries)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug31FileMetaHandshake(unittest.TestCase):
+    """FILE_META must not be a single point of failure: one lost META — or
+    one lost META-ACK — must not kill the transfer."""
+
+    def _make_nodes(self, tmpdir):
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        radio_tx, radio_rx = create_loopback_pair()
+        node_tx = ptac_main.PTACNode(
+            radio=radio_tx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        node_rx = ptac_main.PTACNode(
+            radio=radio_rx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        return node_tx, node_rx, radio_tx, radio_rx
+
+    def _run_transfer(self, node_tx, node_rx, radio_tx, radio_rx, tmpdir):
+        content = os.urandom(2048)
+        src = os.path.join(tmpdir, "meta_test.bin")
+        with open(src, "wb") as f:
+            f.write(content)
+
+        async def run():
+            await radio_tx.initialize()
+            await radio_rx.initialize()
+            tx_task = asyncio.create_task(node_tx.send_file(src))
+            rx_task = asyncio.create_task(
+                node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0)
+            )
+            return await asyncio.gather(tx_task, rx_task)
+
+        _, outpath = asyncio.run(run())
+        with open(outpath, "rb") as f:
+            self.assertEqual(f.read(), content)
+
+    def test_meta_loss_recovered_by_retransmit(self):
+        """Drop the FIRST FILE_META on air: TX must retransmit until the
+        RX acknowledges, and the file must arrive intact."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, node_rx, radio_tx, radio_rx = self._make_nodes(tmpdir)
+            orig_send = node_tx._send_link_frame
+            state = {"dropped": False, "meta_sends": 0}
+
+            async def filtering_send(frame):
+                if frame.frame_type == FrameType.FILE_META:
+                    state["meta_sends"] += 1
+                    if not state["dropped"]:
+                        state["dropped"] = True
+                        return  # swallowed on air
+                await orig_send(frame)
+
+            node_tx._send_link_frame = filtering_send
+            try:
+                self._run_transfer(node_tx, node_rx, radio_tx, radio_rx, tmpdir)
+            finally:
+                node_tx.close()
+                node_rx.close()
+            self.assertGreaterEqual(state["meta_sends"], 2)
+
+    def test_meta_ack_loss_recovered_by_dup_meta_answer(self):
+        """Drop the FIRST META-ACK: TX retransmits META while the RX is
+        already in the ARQ data phase; the ARQ loop must re-answer the
+        duplicate META so the sender can proceed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, node_rx, radio_tx, radio_rx = self._make_nodes(tmpdir)
+            orig_rx_send = node_rx._send_link_frame
+            orig_tx_send = node_tx._send_link_frame
+            state = {"ack_dropped": False, "meta_sends": 0}
+
+            async def rx_filtering_send(frame):
+                if (frame.frame_type == FrameType.ACK
+                        and frame.payload == b"META-ACK"
+                        and not state["ack_dropped"]):
+                    state["ack_dropped"] = True
+                    return  # META-ACK swallowed on air
+                await orig_rx_send(frame)
+
+            async def tx_counting_send(frame):
+                if frame.frame_type == FrameType.FILE_META:
+                    state["meta_sends"] += 1
+                await orig_tx_send(frame)
+
+            node_rx._send_link_frame = rx_filtering_send
+            node_tx._send_link_frame = tx_counting_send
+            try:
+                self._run_transfer(node_tx, node_rx, radio_tx, radio_rx, tmpdir)
+            finally:
+                node_tx.close()
+                node_rx.close()
+            self.assertTrue(state["ack_dropped"])
+            self.assertGreaterEqual(state["meta_sends"], 2)
+
+    def test_meta_retries_exhausted_raises(self):
+        """If every FILE_META is lost, send_file must fail with
+        TransportError after the bounded retry budget — not hang, and not
+        burn the ARQ retry budget on DATA the RX is dropping."""
+        from ptac.exceptions import TransportError as PTACTransportError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, _, radio_tx, _ = self._make_nodes(tmpdir)
+            src = os.path.join(tmpdir, "lost.bin")
+            with open(src, "wb") as f:
+                f.write(os.urandom(1024))
+
+            orig_send = node_tx._send_link_frame
+
+            async def filtering_send(frame):
+                if frame.frame_type == FrameType.FILE_META:
+                    return  # all META frames swallowed on air
+                await orig_send(frame)
+
+            node_tx._send_link_frame = filtering_send
+
+            async def run():
+                await radio_tx.initialize()
+                await node_tx.send_file(src)
+
+            try:
+                with self.assertRaises(PTACTransportError):
+                    asyncio.run(run())
+            finally:
+                node_tx.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  Run
 # ═══════════════════════════════════════════════════════════════════════════════
 

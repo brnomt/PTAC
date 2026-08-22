@@ -34,7 +34,7 @@ En Chile —uno de los países más sísmicos del mundo— terremotos, tsunamis,
 | Radio de voz | ✅ | ❌ (solo audio) | Bajo |
 | LoRaWAN (~300 bps) | ✅ | ❌ (muy lento) | Bajo |
 | Meshtastic | ✅ | ❌ (solo texto corto) | Bajo |
-| **PTAC** | ✅ | ✅ (~150-250 kbps) | **< USD 50/nodo** |
+| **PTAC** | ✅ | ✅ (~20-25 kbps efectivos, ver §Métricas) | **< USD 50/nodo** |
 
 ### Consecuencias sin PTAC
 - Aislamiento operativo entre Bomberos, Carabineros, SAR y SENAPRED
@@ -68,7 +68,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 2. **Calcula** el hash SHA-256 del archivo original
 3. **Fragmenta** los datos comprimidos en chunks de ≤138 bytes (payload ARQ)
 4. **Codifica** cada chunk con Reed-Solomon RS(240,178) — corrige hasta 31 bytes erróneos
-5. **Aplica interleaving** (profundidad 16) para dispersar errores en ráfaga
+5. **Permuta** los bytes de cada codeword (interleaving depth 16 — hoy no añade protección extra contra ráfagas; ver §Interleaving, BUG-39)
 6. **Transmite** vía radio en 433.95 MHz con 2-GFSK a 250 kbps
 7. **Verifica** CRC-16 por trama + SHA-256 end-to-end
 8. **Retransmite** selectivamente (ARQ) solo los paquetes que fallaron
@@ -217,14 +217,14 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 | Parámetro | Valor | Justificación |
 |---|---|---|
 | **Frecuencia** | 433.95 MHz | Banda ISM en Chile, atribución primaria 430-440 MHz |
-| **Modulación** | 2-GFSK | 2 bits por símbolo (vs 1 bit en 2-GFSK) |
+| **Modulación** | 2-GFSK | 1 bit por símbolo; el pulso gaussiano reduce la ocupación espectral |
 | **Deviation** | ±158 kHz | Optimizado para 250 kbps en 2-GFSK |
 | **Raw bitrate** | 250 kbps | Máximo práctico para CC1101 en 2-GFSK |
 | **Ancho de canal** | 200 kHz | Canalización estándar |
 | **Potencia TX** | 0 dBm (lab) | Modo laboratorio, licencia Aspirant CD3ILE |
 | **Sync Word** | 0xD391 | 16 bits, robusta contra falsos positivos |
 | **CRC hardware** | CRC-16 | Verificación automática en el CC1101 |
-| **Modo paquete** | Fixed packet length (255 bytes) | Simplifica framing |
+| **Modo paquete** | Variable packet length (máx 255 B) | PKTLEN=0xFF, PKTCTRL0=0x05; el firmware antepone el byte de longitud |
 | **Alcance estimado** | Varios km (línea de vista — LOS) | Depende de terreno y antena |
 
 ### Justificación de CC1101 vs alternativas
@@ -242,15 +242,17 @@ Canales de 200 kHz dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo o
 ### Estructura del paquete físico (hardware)
 
 ```
-┌──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐
-│ Preamble │ Sync Word│ Length   │ Address  │ Payload  │ CRC-16   │
-│ (4-24 B) │ (2 B)    │ (1 B)    │ (1 B)    │ (≤255 B) │ (2 B)    │
-└──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘
+┌──────────┬──────────┬──────────┬──────────┬──────────┐
+│ Preamble │ Sync Word│ Length   │ Payload  │ CRC-16   │
+│ (4 B)    │ (2 B)    │ (1 B)    │ (≤255 B) │ (2 B)    │
+└──────────┴──────────┴──────────┴──────────┴──────────┘
 ```
+
+Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 245 B. El firmware (v0.2.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
 
 ### MCU RP2040
 
-El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (desarrollo) y **C++ con Pico SDK** (producción). Maneja timing de radio en tiempo real. Se comunica con la Pi Zero 2W vía UART a 115200 bps mediante un protocolo de comandos texto (INIT, TX, RX, RSSI, STATUS, RESET, SLEEP, WAKE, VER).
+El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, v0.2.0). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART a 115200 bps mediante un protocolo de comandos texto (INIT, TX, RX, RSSI, STATUS, RESET, SLEEP, WAKE, VER, MORSE).
 
 ### Realidades de la Capa Física
 
@@ -369,13 +371,13 @@ Es el mecanismo principal de **Forward Error Correction (FEC)**. Permite corregi
 
 ### ¿Por qué RS(240,178) y no RS(255,193)?
 
-La restricción dura es el **paquete máximo del CC1101: 255 bytes**. El paquete por cable PTAC es:
+La restricción dura es el **paquete máximo del CC1101: 255 bytes** (registro PKTLEN en modo variable; las FIFOs de 64 B se sirven con streaming, ver §Capa 1). El paquete por cable PTAC es:
 
 ```
-[SOH:1][len:2][codeword RS intercalado:240]  =  243 bytes ≤ 255 ✓
+[SOH:1][len:2][orig_len:2][codeword RS intercalado:240]  =  245 bytes ≤ 255 ✓
 ```
 
-Con RS(255,193) el paquete sería 258 bytes — **imposible de transmitir** en un solo paquete de longitud fija. Además, 240 = 15 × 16: la matriz del interleaver de profundidad 16 divide exactamente el bloque, sin padding residual. Se conserva la capacidad de corrección t = 31, que era el objetivo de diseño.
+Con RS(255,193) el paquete sería 260 bytes — **imposible de transmitir** en un solo paquete CC1101. Además, 240 = 15 × 16: la matriz del interleaver de profundidad 16 divide exactamente el bloque, sin padding residual. Se conserva la capacidad de corrección t = 31, que era el objetivo de diseño.
 
 | Configuración RS | Overhead | Corrección | Uso |
 |---|---|---|---|
@@ -391,30 +393,24 @@ El 34.8% de overhead es un **tradeoff intencional**: se sacrifica velocidad para
 A diferencia del diseño clásico (CRC fuera del FEC), PTAC coloca el CRC-16 **dentro** del área de datos protegida por RS. En recepción, Reed-Solomon **corrige primero** los errores del canal y sólo entonces el CRC valida el bloque limpio. Si el CRC validara antes de decodificar, un solo bit erróneo descartaría la trama y la FEC nunca tendría oportunidad de repararla — anulando por completo la inversión de 31 bytes de redundancia.
 
 ```
-TX:  [payload ≤176 B][CRC-16:2] → RS encode → [178+62 = 240 B] → interleave → [SOH][len] → radio
+TX:  [payload ≤176 B][CRC-16:2] → RS encode (+62 B paridad) → interleave (+2 B orig_len) → [SOH][len] → radio
 RX:  radio → [SOH][len] → deinterleave → RS decode (corrige ≤31 B) → CRC-16 valida → payload
 ```
 
-### Padding virtual (payloads cortos)
+### Acortamiento RS y payloads cortos
 
-Para payloads menores a 176 bytes, el área de datos se completa con ceros **virtuales** (implícitos en el decodificador, no se transmiten). Esto permite usar el mismo código para cualquier tamaño de payload ≤ 176 bytes.
+RS(240,178) es un **acortamiento de RS(255,193)**: los 15 símbolos de información faltantes son ceros virtuales que el codificador/decodificador asume sin transmitirlos. Además, el codeword transmitido es de **largo variable**: un payload de información de `m` bytes (m ≤ 176, más 2 B de CRC) genera un codeword de `m + 2 + 62` bytes — solo los payloads completos de 176 B producen el codeword máximo de 240 B. Combinado con el modo de paquete variable del CC1101, los frames de control (SYN, ACK, META) no pagan el costo de aire de un frame completo.
 
 ```
-Datos originales:     [D₀, ..., D₁₇₅, CRC₀, CRC₁]            (178 bytes)
-Con padding virtual:  [0×15, D₀, ..., D₁₇₅, CRC₀, CRC₁]      (255 conceptuales)
-Codificación RS:      [0×15, D₀, ..., CRC₁, P₀, ..., P₆₁]
-Transmitido real:     [D₀, ..., D₁₇₅, CRC₀, CRC₁, P₀, ..., P₆₁]  (240 bytes)
+Payload completo (176 B):  [D₀..D₁₇₅, CRC₀, CRC₁, P₀..P₆₁]   (240 B + headers)
+Payload de 50 B:           [D₀..D₄₉, CRC₀, CRC₁, P₀..P₆₁]    (114 B + headers)
 ```
 
 ### Interleaving (profundidad 16)
 
-El **block interleaving** con depth=16 dispersa errores en ráfaga a través de 16 bloques RS diferentes. Una ráfaga que corrompería 60 bytes consecutivos se convierte en ~4 bytes erróneos por bloque (muy por debajo de la capacidad de corrección de 31).
+El **block interleaver** (depth=16) permuta los bytes *dentro de cada codeword RS* (escritura por filas, lectura por columnas) y antepone un header de 2 bytes con el largo original.
 
-| Profundidad | Ráfaga máxima protegida | Latencia añadida |
-|---|---|---|
-| 8 | 2040 bytes | ~65 ms |
-| **16** | **4080 bytes** | **~130 ms** |
-| 32 | 8160 bytes | ~260 ms |
+> **Nota de honestidad técnica (BUG-39):** como cada paquete PTAC transporta **un solo** codeword RS, la permutación ocurre dentro de ese único bloque — y Reed-Solomon corrige errores de símbolo sin importar su posición dentro del bloque. Por tanto el interleaving **no añade hoy protección extra contra ráfagas**: una ráfaga de N bytes consecutivos en el aire sigue siendo N errores de símbolo sobre el mismo codeword tras el deinterleaving. La protección real contra ráfagas requiere intercalar **varios** codewords (trabajo futuro, v2.0). El interleaver se mantiene en el pipeline porque su costo es nulo y habilita esa mejora sin cambiar el formato por cable.
 
 ### CRC-16-CCITT
 
@@ -423,15 +419,9 @@ El **block interleaving** con depth=16 dispersa errores en ráfaga a través de 
 - **Por paquete de enlace** (adicional al CRC-16 por hardware del CC1101)
 - Defensa en profundidad: si el CRC del hardware falla, el CRC del software lo detecta
 
-### Rendimiento del decodificador RS en RP2040
+### Dónde corre el decodificador RS
 
-| Operación | Ciclos | Tiempo @ 133 MHz |
-|---|---|---|
-| Codificación (240 B) | ~20,000 | ~150 µs |
-| Cálculo de síndromes | ~32,000 | ~240 µs |
-| Berlekamp-Massey | ~15,000 | ~113 µs |
-| Chien + Forney | ~40,000 | ~300 µs |
-| **Decodificación total** | **~90,000** | **~675 µs** |
+Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Python, librería `reedsolo`) — el RP2040 solo transporta bytes entre la UART y el CC1101 (no implementa FEC). El tiempo de decodificación por bloque es despreciable frente al tiempo en aire del paquete (~8 ms a 250 kbps) y frente al cuello de botella real del sistema: el canal de comandos UART a 115200 bps con payload en hexadecimal (~43 ms por frame de 245 B en cada sentido, ver §Métricas y Rendimiento).
 
 ---
 
@@ -445,14 +435,24 @@ El **block interleaving** con depth=16 dispersa errores en ráfaga a través de 
 | Ventana deslizante | 8 frames |
 | Máximo de reintentos | 5 por frame |
 | Timeout ACK | Adaptativo (EWMA, α=0.125, margen 4σ) |
-| Timeout inicial SYN-ACK | 2000 ms |
+| Timeout inicial SYN-ACK | 2000 ms — si expira, el TX **continúa en modo simplex** con una advertencia (no es error fatal) |
+| Handshake FILE_META | META-ACK; el TX retransmite META hasta 5 veces (BUG-31) |
+| Handshake FILE_END | FILE_ACK; el TX retransmite END hasta 5 veces y el RX puede completar por contigüidad si END se pierde (BUG-22) |
+| Presupuesto de progreso RX | 500 s sin progreso de la sesión → error; el tráfico de sesiones ajenas no lo resetea (BUG-23) |
 
 ### Máquina de estados de sesión
 
 ```
-IDLE → SYN_SENT → SYNCED → TX_DATA → TX_END → WAIT_ACK → COMPLETED
-  │                                       │          │
-  └───────────────────────────────────────┴──────────┴──→ FAILED
+TX: IDLE → SYN_SENT → SYNCED ──(timeout SYN-ACK: fallback simplex)──┐
+           │                                                        │
+           ▼                                                        ▼
+      META_SENT → META_ACKED → TX_DATA → TX_END (FILE_END×N) → WAIT_FILE_ACK → COMPLETED
+           │                                        │
+           └────────── (reintentos agotados) ───────┴──→ FAILED
+
+RX: IDLE → LISTEN (SYN o, con --skip-syn, FILE_META) → META_VALIDADA (META-ACK)
+      → RX_DATA → FILE_END (o buffer contiguo completo) → FILE_ACK
+      → VERIFY_SHA256 → COMPLETED / FAILED
 ```
 
 ### Tipos de paquete (FrameType)
@@ -460,12 +460,15 @@ IDLE → SYN_SENT → SYNCED → TX_DATA → TX_END → WAIT_ACK → COMPLETED
 | Tipo | Valor | Dirección | Propósito |
 |---|---|---|---|
 | DATA | 0x01 | TX→RX | Datos fragmentados |
-| ACK | 0x02 | RX→TX | Confirmación positiva |
+| ACK | 0x02 | RX→TX | Confirmación positiva (también transporta los marcadores `SYN-ACK`, `META-ACK`, `DUP`) |
 | NACK | 0x03 | RX→TX | Confirmación negativa (retransmitir) |
 | SESSION_OPEN | 0x10 | TX→RX | Inicio de sesión (SYN) |
+| SESSION_CLOSE | 0x11 | TX→RX / RX→TX | Cierre de sesión (definido, aún no usado) |
 | FILE_META | 0x20 | TX→RX | Metadatos del archivo (JSON) |
-| FILE_DATA | 0x21 | TX→RX | Datos de archivo |
+| FILE_DATA | 0x21 | TX→RX | Datos de archivo (API `FileTransfer`; el CLI usa DATA) |
 | FILE_END | 0x22 | TX→RX | Fin de transmisión (END) |
+| FILE_ACK | 0x23 | RX→TX | Confirmación de FILE_END a nivel transporte |
+| HEARTBEAT | 0x30 | TX→RX / RX→TX | Keepalive (definido, aún no usado) |
 | ABORT | 0xFF | TX→RX / RX→TX | Abortar sesión |
 
 ### Timeout adaptativo EWMA
@@ -542,7 +545,7 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
 
 ### Modo simplex (sin handshake SYN)
 
-`--skip-syn` (emisor y receptor) omite el handshake SESSION_OPEN/SYN-ACK: el emisor transmite directamente y el receptor entra en espera de FILE_META. Útil en operación táctica cuando el receptor ya está escuchando. **Riesgo:** no hay arbitraje de canal — colisiones multi-emisor no se detectan.
+`--skip-syn` (emisor y receptor) omite el handshake SESSION_OPEN/SYN-ACK: el emisor transmite directamente y el receptor entra en espera de FILE_META. Útil en operación táctica cuando el receptor ya está escuchando. El handshake FILE_META→META-ACK (BUG-31) **se mantiene en ambos modos**. **Riesgo:** no hay arbitraje de canal — colisiones multi-emisor no se detectan.
 
 ---
 
@@ -556,39 +559,47 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
 3. Compresión LZ4 del archivo
 4. Cálculo SHA-256 del original
 5. Construcción de FileMetadata JSON
-6. Fragmentación en chunks ≤ 138 bytes
-7. Apertura de sesión: SYN → SYN-ACK ──→ si timeout: Error 0x01
-8. Para cada fragmento:
+6. Apertura de sesión: SYN → SYN-ACK ──→ si timeout: se continúa en simplex
+   (warning visible; no es un error fatal)
+7. FILE_META → META-ACK              ──→ hasta 5 reintentos; agotados: TransportError (BUG-31)
+8. Fragmentación en chunks ≤ 138 bytes
+9. Para cada fragmento:
    a. CRC-16 sobre los bytes de información (dentro del bloque FEC)
    b. Codificación RS(240,178)
    c. Interleaving (depth=16)
    d. Envelope [SOH][len] + transmisión vía CC1101
-9. Espera ACK/NACK (timeout adaptativo)
-10. Si NACK o timeout: retransmitir    ──→ máx 5 reintentos
-11. FILE_END al completar todos los fragmentos
-12. Receptor reensambla, descomprime, calcula SHA-256
-13. Si hash coincide → FILE_ACK
-    Si hash no coincide → Error 0x05
+      (el firmware antepone el byte de longitud y hace streaming de la FIFO, BUG-37)
+10. Espera ACK/NACK (timeout adaptativo)
+11. Si NACK o timeout: retransmitir    ──→ máx 5 reintentos
+12. FILE_END al completar todos los fragmentos ──→ retransmisión hasta FILE_ACK (máx 5, BUG-22)
+13. FILE_ACK confirma la recepción a nivel transporte — la verificación
+    SHA-256 del receptor es posterior (ver BUG-38 en Limitaciones)
 14. Registro en SQLite (sessions, transfer_logs, metrics)
 ```
 
 ### Pipeline RX (pasos inversos)
 
 ```
-1. Recepción de paquete físico vía CC1101
+0. Espera SESSION_OPEN (SYN) → SYN-ACK     (omitido con --skip-syn)
+0b. Espera FILE_META → validación de esquema → META-ACK (BUG-31)
+    (los duplicados de META durante la fase de datos se re-responden con META-ACK)
+1. Recepción de paquete físico vía CC1101 (firmware: streaming de la FIFO RX;
+   CRC-16 hardware — fallas de CRC/overflow/truncamiento se reportan como
+   pérdida de trama, no como error fatal)
 2. Lectura de envelope [SOH][len]
 3. Deinterleaving (depth=16)
 4. Decodificación RS (síndromes → Berlekamp-Massey → Chien + Forney)
-                                     ──→ si irreparable: Error 0x04
+                                     ──→ si irreparable: trama perdida (ARQ retransmite)
 5. Verificación CRC-16-CCITT del bloque reparado
                                      ──→ si falla: trama perdida (ARQ retransmite)
 6. Envío ACK (re-ACK si la trama es duplicada)
 7. Almacenamiento en buffer de recepción (ordenado por nº secuencia)
-8. Reensamblaje de fragmentos
-9. Descompresión LZ4
-10. Cálculo y verificación SHA-256 (igualdad exacta de 256 bits)
-                                     ──→ si mismatch: Error 0x05
-11. FILE_ACK si exitoso
+8. FILE_END (o buffer contiguo completo, BUG-22) → FILE_ACK a nivel transporte
+9. Reensamblaje de fragmentos
+10. Descompresión LZ4
+11. Cálculo y verificación SHA-256 (igualdad exacta de 256 bits)
+                                     ──→ si mismatch: Error 0x05 (la sesión RX queda
+                                         failed; el TX ya recibió FILE_ACK — BUG-38)
 12. Registro en SQLite
 ```
 
@@ -619,7 +630,7 @@ Tres tablas para trazabilidad completa de cada transferencia:
 | log_id | INTEGER PK | Auto-incremental |
 | session_id | TEXT FK | Referencia a sessions |
 | frame_seq | INTEGER | Número de secuencia |
-| frame_type | INTEGER | Tipo de frame (FrameType) |
+| frame_type | TEXT | Tipo de frame (nombre del FrameType, p. ej. "DATA") |
 | direction | TEXT | TX o RX |
 | timestamp | REAL | Timestamp del evento |
 | notes | TEXT | Notas adicionales |
@@ -671,29 +682,31 @@ Para cumplir con la prohibición de cifrado:
 
 | Métrica | Valor |
 |---|---|
-| Raw bitrate | 250 kbps |
-| Overhead RS(240,178) | 34.8% |
-| Overhead CRC + headers | ~5% |
-| Throughput efectivo (canal limpio) | **150-190 kbps** |
-| Throughput efectivo (canal degradado) | **100-150 kbps** |
+| Raw bitrate (aire) | 250 kbps |
+| Eficiencia de enlace (138 B payload / 245 B por cable) | 56.3% |
+| **Cuello de botella real** | UART 115200 bps con payload en hex (~2× tamaño): ~43 ms por frame de 245 B en cada sentido |
+| Throughput efectivo estimado (canal limpio) | **~20-25 kbps** |
+| Throughput efectivo estimado (canal degradado) | **~10-20 kbps** |
+
+> Estas cifras son **estimaciones teóricas**: la validación en hardware está pendiente (BUG-37 se corrigió en firmware v0.2.0; las pruebas de campo son Nivel 4). El límite teórico del aire sería ~140 kbps (56.3% de 250 kbps), pero el canal de comandos UART entre el Pi Zero y el RP2040 domina el presupuesto de tiempo por frame.
 
 ### Tiempo estimado de transmisión
 
-| Tamaño de archivo | LZ4 (30%) | Tiempo estimado @ 170 kbps |
+| Tamaño de archivo | LZ4 (30%) | Tiempo estimado @ ~20 kbps |
 |---|---|---|
-| 500 KB | 350 KB | ~17 segundos |
-| 1 MB | 700 KB | ~33 segundos |
-| 2 MB | 1.4 MB | ~66 segundos |
-| 5 MB | 3.5 MB | ~165 segundos |
-| 7.5 MB | 5.25 MB | ~250 segundos (~4 min) |
+| 500 KB | 350 KB | ~2.5 minutos |
+| 1 MB | 700 KB | ~5 minutos |
+| 2 MB | 1.4 MB | ~10 minutos |
+| 5 MB | 3.5 MB | ~24 minutos |
+| 7.5 MB | 5.25 MB | ~37 minutos |
 
 ### Comparativa de throughput
 
 | Tecnología | Throughput efectivo | PTAC es... |
 |---|---|---|
-| LoRa (SF12) | ~300 bps | **~500× más rápido** |
-| LoRa (SF7) | ~5.5 kbps | **~30× más rápido** |
-| Meshtastic | ~1-3 kbps | **~60× más rápido** |
+| LoRa (SF12) | ~300 bps | **~70× más rápido** |
+| LoRa (SF7) | ~5.5 kbps | **~4× más rápido** |
+| Meshtastic | ~1-3 kbps | **~8-20× más rápido** |
 
 ### Métricas de calidad objetivo
 
@@ -706,9 +719,9 @@ Para cumplir con la prohibición de cifrado:
 
 ### Ganancia de codificación RS
 
-El código RS(240,178) proporciona una ganancia de codificación de aproximadamente **6.7 dB**, lo que permite:
-- Operar con ~16.7 dB menos de potencia de transmisión, **o**
-- Aumentar el alcance en ~6.8×, **o**
+El código RS(240,178) proporciona una ganancia de codificación estimada de **~6 dB** (orden de magnitud típico para t=31 a BER moderada), lo que permite:
+- Operar con ~4× menos potencia de transmisión, **o**
+- Aumentar el alcance en ~2× (en espacio libre, ~6 dB por duplicación de distancia), **o**
 - Tolerar mayor interferencia manteniendo la misma BER
 
 ---
@@ -742,7 +755,7 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 | Herramienta | Categoría | Propósito |
 |---|---|---|
 | Python 3.x | Lenguaje principal | Stack PTAC en Pi Zero 2W |
-| MicroPython / C++ (Pico SDK) | Firmware | Control del CC1101 en RP2040 |
+| MicroPython | Firmware | Control del CC1101 en RP2040 |
 | VS Code | Editor | Entorno multi-lenguaje con extensiones |
 | Git + Gitea | Control de versiones | Repositorio local offline |
 | draw.io / PlantUML / Mermaid | Modelado UML | Diagramas de arquitectura |
@@ -801,7 +814,7 @@ para no sobreestimar la robustez validada en software):
 
 | Parámetro | Modelo | Qué NO es |
 |---|---|---|
-| `ber` | **BER real**: cada bit recibido se invierte con probabilidad `ber`. Supervivencia de paquete = `(1-ber)^(8·bytes)`. BER 1 % destruye ~100 % de paquetes de 243 B | — |
+| `ber` | **BER real**: cada bit recibido se invierte con probabilidad `ber`. Supervivencia de paquete = `(1-ber)^(8·bytes)`. BER 1 % destruye ~100 % de paquetes de 245 B | — |
 | `error_rate` | **Tasa de corrupción por paquete**: con probabilidad `error_rate` se corrompe *un solo byte* (o una ráfaga) del paquete. `error_rate=0.01` equivale a BER ≈ 5×10⁻⁶, no a BER 1 % | No es BER |
 | `burst_error_len` | Largo de ráfaga contigua corrompida cuando `error_rate` dispara | No modela desvanecimiento |
 | `latency_ms` | Retardo de propagación unidireccional fijo | No modela jitter |
@@ -827,6 +840,10 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 | Sin cifrado (restricción legal) | El contenido es visible para cualquier radio en la frecuencia |
 | Requiere licencia de radioaficionado | Barrera de entrada legal en Chile |
 | Canal único fijo | Sin frequency hopping ni selección dinámica de canal |
+| Interleaving intra-codeword (BUG-39) | Sin protección real contra ráfagas largas hoy; requiere interleaving multi-codeword (v2.0) |
+| FILE_ACK es de nivel transporte (BUG-38) | El TX registra éxito aunque la verificación SHA-256 del RX falle después |
+| Throughput limitado por el UART en hex (~20-25 kbps) | El enlace aéreo de 250 kbps queda infrautilizado; un canal binario (o SPI directo) mejoraría ~5× |
+| Validación en hardware pendiente | BUG-37 (firmware v0.2.0) corrigió el path TX/RX del CC1101; las pruebas de campo (Nivel 4) siguen pendientes |
 
 ### Trabajo futuro
 
@@ -838,6 +855,8 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 - **v2.0:** Frequency hopping para robustez ante interferencia
 - **v2.0:** Migración a banda 868 MHz (sin requisito de licencia en Chile)
 - **v2.0:** FEC convolucional por hardware del CC1101 como capa adicional
+- **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39)
+- **v2.0:** Canal UART binario (sin hex) o SPI directo para superar el cuello de botella de ~20 kbps
 - **Futuro:** Soporte para broadcast (1 TX → múltiples RX simultáneos)
 - **Futuro:** Compresión con pérdida controlada para imágenes
 - **Futuro:** Modo "batería baja" con reducción de potencia y velocidad
@@ -854,7 +873,7 @@ El protocolo de 4 capas implementado como librerías independientes. Contiene lo
 
 ### `firmware/` — Firmware RP2040 en MicroPython
 
-Código de bajo nivel que se ejecuta en el Raspberry Pi Pico. Controla el CC1101 vía SPI y expone comandos por UART (115200 bps) para que el Pi Zero 2W envíe y reciba paquetes. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos.
+Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, v0.2.0). Controla el CC1101 vía SPI —incluido el streaming de las FIFOs de 64 B para paquetes de hasta 255 B (BUG-37)— y expone comandos por UART (115200 bps) para que el Pi Zero 2W envíe y reciba paquetes. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos.
 
 ### `tests/` — Pruebas automatizadas
 

@@ -359,57 +359,100 @@ class CC1101:
             "marcstate": name,
         }
 
+    # The CC1101 TX/RX FIFOs are 64 bytes each, while PTAC wire frames
+    # reach 245 bytes.  Both directions must therefore *stream*: feed the
+    # TX FIFO as the radio drains it over the air, and drain the RX FIFO
+    # as bytes land (BUG-37).
+    FIFO_SIZE = 64
+
     def send(self, payload: bytes):
-        """Transmit a packet via the CC1101.
+        """Transmit a packet via the CC1101 (variable packet length mode).
+
+        The length byte the CC1101 requires as the first FIFO byte is
+        prepended here — callers pass only the raw payload (BUG-37).
+        Payloads larger than the 64-byte FIFO are streamed in as the
+        radio transmits.
 
         Args:
-            payload: Raw bytes to transmit (max 255 bytes including length byte).
-                     The first byte should be the packet length.
+            payload: Raw bytes to transmit (1..255 bytes).
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
-
+        if not payload:
+            raise ValueError("Empty payload")
         if len(payload) > 255:
             raise ValueError(f"Payload too long: {len(payload)} bytes (max 255)")
 
-        # Flush TX FIFO
+        frame = bytes([len(payload)]) + payload
+
+        # Flush TX FIFO, prime it (max 64 bytes), then start TX
         self._command_strobe(CC1101_SFTX)
-
-        # Write packet to TX FIFO (variable length mode: first byte = length)
-        self._spi_write_burst(CC1101_FIFO_WR, payload)
-
-        # Enter TX mode
+        first = min(self.FIFO_SIZE, len(frame))
+        self._spi_write_burst(CC1101_FIFO_WR, frame[:first])
         self._command_strobe(CC1101_STX)
 
-        # Wait for GDO0 to go high (sync word sent, packet transmitted)
+        # Stream the remainder as the FIFO drains.  At 250 kbps one byte
+        # takes ~32 µs on air, so a full FIFO empties in ~2 ms — polling
+        # TXBYTES is plenty fast to keep up.
+        offset = first
         start = time.ticks_ms()
-        while not self._gdo0.value():
-            if time.ticks_diff(time.ticks_ms(), start) > 100:
+        while offset < len(frame):
+            if time.ticks_diff(time.ticks_ms(), start) > 500:
                 self._command_strobe(CC1101_SFTX)
                 self._command_strobe(CC1101_SIDLE)
-                raise TimeoutError("TX timeout: GDO0 never asserted")
-            time.sleep_us(10)
+                raise TimeoutError("TX timeout: FIFO stalled while streaming")
+            txbytes = self._spi_read_status(CC1101_TXBYTES)
+            if txbytes is None:
+                continue
+            if txbytes & 0x80:  # underflow: radio starved, packet aborted
+                self._command_strobe(CC1101_SFTX)
+                self._command_strobe(CC1101_SIDLE)
+                raise RuntimeError("TX FIFO underflow while streaming")
+            free = self.FIFO_SIZE - (txbytes & 0x7F)
+            if free:
+                n = min(free, len(frame) - offset)
+                self._spi_write_burst(CC1101_FIFO_WR, frame[offset:offset + n])
+                offset += n
+            else:
+                time.sleep_us(200)
 
-        # Wait for GDO0 to go low (packet fully transmitted)
-        while self._gdo0.value():
-            if time.ticks_diff(time.ticks_ms(), start) > 200:
+        # Wait for the packet to leave the chip.  MCSM1=0x30 returns the
+        # radio to IDLE when TX completes — more reliable than racing GDO0
+        # on short frames, whose sync pulse may end during streaming.
+        start = time.ticks_ms()
+        while True:
+            state = self._spi_read_status(CC1101_MARCSTATE)
+            if state == MARCSTATE_IDLE:
                 break
-            time.sleep_us(10)
+            if state == MARCSTATE_TXFIFO_UNDERFLOW:
+                self._command_strobe(CC1101_SFTX)
+                self._command_strobe(CC1101_SIDLE)
+                raise RuntimeError("TX FIFO underflow")
+            if time.ticks_diff(time.ticks_ms(), start) > 500:
+                self._command_strobe(CC1101_SIDLE)
+                raise TimeoutError("TX timeout: radio stuck in TX state")
+            time.sleep_us(50)
 
-        # Return to IDLE
         self._command_strobe(CC1101_SIDLE)
 
     def receive(self, timeout_ms: int = 2000) -> bytes:
-        """Receive a packet from the CC1101.
+        """Receive a packet from the CC1101 (variable packet length mode).
+
+        Drains the 64-byte RX FIFO *while* the packet arrives, so packets
+        longer than the FIFO are reassembled correctly (BUG-37).
 
         Args:
             timeout_ms: Maximum time to wait for a packet.
 
         Returns:
-            Raw bytes received (excluding RSSI/LQI/CRC status bytes).
+            Payload bytes (length and RSSI/LQI status bytes stripped).
 
         Raises:
-            TimeoutError: No packet received within timeout.
+            TimeoutError: No sync word within timeout_ms, or the packet
+                stream stalled mid-reception.
+            ValueError: Packet lost — CRC failed, FIFO overflowed, or the
+                packet ended truncated.  Loss-class failure: the host maps
+                it to a timeout so ARQ retransmits instead of crashing.
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
@@ -426,38 +469,60 @@ class CC1101:
             if time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
                 self._command_strobe(CC1101_SIDLE)
                 raise TimeoutError("RX timeout: no sync word detected")
-
-        # Wait for GDO0 to go low (packet fully received)
-        while self._gdo0.value():
-            if time.ticks_diff(time.ticks_ms(), start) > timeout_ms + 200:
-                break
             time.sleep_us(10)
 
-        # Read RX FIFO
-        # First byte = packet length (in variable length mode)
-        rxbytes = self._spi_read_status(CC1101_RXBYTES)
-        rxbytes &= 0x7F  # Mask overflow bit (bit 7)
-        if rxbytes == 0:
-            self._command_strobe(CC1101_SIDLE)
-            return b""
+        # Drain the FIFO as bytes land.  On-air layout in variable-length
+        # mode with appended status (PKTCTRL1=0x04):
+        #   [length][payload × length][RSSI][LQI|CRC_OK]
+        buf = bytearray()
+        expected = None   # 1 + length + 2, once the length byte is in
+        eop_since = None  # first tick with end-of-packet and a dry FIFO
+        drain_start = time.ticks_ms()
+        while True:
+            rxbytes = self._spi_read_status(CC1101_RXBYTES)
+            if rxbytes is None:
+                continue
+            if rxbytes & 0x80:  # overflow: bytes were lost — packet is garbage
+                self._command_strobe(CC1101_SFRX)
+                self._command_strobe(CC1101_SIDLE)
+                raise ValueError("RX FIFO overflow during reception")
+            n = rxbytes & 0x7F
+            if n:
+                buf.extend(self._spi_read_burst(CC1101_FIFO_RD, n))
+                if expected is None:
+                    expected = 1 + buf[0] + 2
+                if len(buf) >= expected:
+                    break
+                eop_since = None
+            else:
+                # FIFO dry: either more bytes are in flight, or the packet
+                # ended (GDO0 fell).  Allow a short grace after GDO0 falls
+                # for the appended status bytes to become readable.
+                if self._gdo0.value():
+                    eop_since = None
+                elif eop_since is None:
+                    eop_since = time.ticks_ms()
+                elif time.ticks_diff(time.ticks_ms(), eop_since) > 5:
+                    break
+                if time.ticks_diff(time.ticks_ms(), drain_start) > 500:
+                    self._command_strobe(CC1101_SFRX)
+                    self._command_strobe(CC1101_SIDLE)
+                    raise TimeoutError("RX timeout: packet stream stalled")
+                time.sleep_us(100)
 
-        # Read the full FIFO
-        packet = self._spi_read_burst(CC1101_FIFO_RD, rxbytes)
-
-        # Return to IDLE
         self._command_strobe(CC1101_SIDLE)
 
-        # PKTCTRL1=0x04 appends 2 status bytes: RSSI + LQI|CRC_OK
-        if rxbytes >= 3:
-            lqi_byte = packet[-1]
-            crc_ok = (lqi_byte & 0x80) != 0
-            if not crc_ok:
-                raise ValueError("CRC check failed on received packet")
-            # Strip length byte (first) and status bytes (last 2)
-            return bytes(packet[1:-2])
-        
-        # If packet too short for status bytes, return as-is
-        return bytes(packet)
+        if expected is None or len(buf) < expected:
+            self._command_strobe(CC1101_SFRX)
+            raise ValueError(
+                f"Truncated packet: got {len(buf)} of {expected or '?'} bytes"
+            )
+
+        length = buf[0]
+        lqi_byte = buf[1 + length + 1]
+        if not (lqi_byte & 0x80):
+            raise ValueError("CRC check failed on received packet")
+        return bytes(buf[1:1 + length])
 
     def sleep(self):
         """Put CC1101 into sleep mode (SPWD)."""
