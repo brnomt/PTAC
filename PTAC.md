@@ -737,7 +737,7 @@ El código RS(240,178) proporciona una ganancia de codificación estimada de **~
 
 Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** de integrarse con la capa superior, siguiendo el modelo V.
 
-### Cronograma de 5 meses (Abril – Julio 2026)
+### Cronograma (Abril – Noviembre 2026)
 
 | Sprint | Período | Duración | Entregable |
 |---|---|---|---|
@@ -971,3 +971,4 @@ Contiene los entregables formales del portafolio de Ingeniería de Software II:
 > **Este documento está diseñado para ser la fuente única de verdad sobre PTAC para cualquier IA que asista en el desarrollo de esta tesis.**
 >
 > *"Building a thesis in public, one validated piece at a time."*
+at a time."*

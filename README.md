@@ -26,6 +26,8 @@
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, PTAC uses an advanced 4-layer protocol stack to prioritize data integrity over speed, ensuring that a file received is **identical bit-by-bit** to the file sent, using cryptographic hashes (SHA-256) and Forward Error Correction (Reed-Solomon).
 
+> ⚡ **Effective throughput is ~20-25 kbps**, not the raw 250 kbps. The bottleneck is the UART command channel between the Pi Zero 2W and the RP2040 (115200 baud + hex encoding), not the radio — which has a theoretical air ceiling of ~140 kbps. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento" for the full breakdown.
+
 ---
 
 ## 🔩 Hardware Architecture
@@ -35,8 +37,8 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 | Component | Role | Specifications |
 |---|---|---|
 | **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
-| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware to manage real-time SPI communication with the radio. |
-| **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm. |
+| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (v0.2.0) to manage real-time SPI communication with the radio. |
+| **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm (lab mode). |
 
 ### Wiring Diagram (Pico ↔ CC1101)
 
@@ -60,11 +62,11 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 
 1. Clone the repository and install the Python dependencies:
    ```bash
-   git clone https://github.com/brnomt/PTAC.git
+   git clone http://192.168.100.61:8085/brnomt-ptac/PTAC.git
    cd PTAC
    pip install -r requirements.txt
    ```
-   *(Dependencies include `reedsolo`, `lz4`, `pyyaml`, and `pyserial-asyncio`)*
+   *(Core dependencies: `reedsolo`, `lz4`, `pyserial`, `pyserial-asyncio`. Optional: `pyyaml` for config, `rich` + `textual` for the terminal UI.)*
 
 2. Generate the default configuration file:
    ```bash
@@ -73,7 +75,7 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 
 ### Firmware Setup (Raspberry Pi Pico)
 
-The Pico runs a custom MicroPython firmware that acts as a UART-to-SPI bridge for the CC1101.
+The Pico runs a custom MicroPython firmware (**v0.2.0**) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
 
 1. **Install MicroPython on the Pico**:
    - Hold the `BOOTSEL` button on the Pico while plugging it into your computer via USB.
@@ -100,16 +102,26 @@ The `main.py` script is the primary entry point for using the PTAC protocol.
 ```bash
 python3 main.py send /path/to/tactical_map.pdf
 ```
-*Options:*
-- `--peer`: Address of the receiving node (default: "RF")
-- `--compression`: Override compression algorithm (default: `lz4`)
-- `--loopback`: Run in loopback simulation mode (no hardware required).
+*Key options:*
+- `--peer`: address/name of the receiving node (default: "RF")
+- `--compression`: override compression algorithm (default: `lz4`)
+- `--skip-syn`: simplex mode (omit the SYN/SYN-ACK handshake)
+- `--no-size-limit`: disable the ~7.5 MB limit (lab toggle)
+- `--hmac-key`: HMAC-SHA256/64 pre-shared key (hex)
+- `--identify <callsign>`: transmit Morse code ID before sending
+- `--baudrate`: UART baudrate (default: auto)
+- `--loopback`: run in loopback simulation mode (no hardware)
 
 ### Receive a File
 ```bash
 python3 main.py receive --output-dir ./received_files
 ```
-*Listens on the radio for incoming SYN packets and automatically negotiates the transfer.*
+*Options: `--skip-syn`, `--hmac-key`, `--timeout`, `--loopback`, `--baudrate`, `--compression`.*
+
+### Identify Station (Morse)
+```bash
+python3 main.py identify <callsign>
+```
 
 ### View Transfer Status & Metrics
 All transfers are logged to a local SQLite database (`ptac_sessions.db`).
@@ -124,7 +136,13 @@ python3 main.py status --session-id <UUID>
 ### Run an End-to-End Simulation
 You can test the entire protocol stack entirely in software (without a Pi Pico or CC1101) by using the Loopback Radio simulator:
 ```bash
-python3 main.py test --size 50000 --error-rate 0.01 --latency 10
+python3 main.py test --size 50000 --error-rate 0.01 --burst-errors 8 --half-duplex
+```
+*Options: `--size`, `--error-rate`, `--ber`, `--burst-errors`, `--latency`, `--half-duplex`, `--compression`.*
+
+### System Info
+```bash
+python3 main.py info
 ```
 
 ---
@@ -139,19 +157,19 @@ PTAC implements a custom 4-layer OSI-inspired stack tailored for critical RF env
 - **Metadata**: JSON metadata (name, size, hash) is sent in a dedicated `FILE_META` frame.
 
 ### 2. Transport Layer (ARQ)
-- **Fragmentation**: The compressed file is fragmented into small chunks.
+- **Fragmentation**: The compressed file is fragmented into small chunks (≤138 bytes).
 - **Selective-Repeat ARQ**: Uses a sliding window (size 8). If a packet is lost, only that specific packet is retransmitted (NACK), up to 5 times.
 - **Adaptive Timeout**: Uses an Exponentially Weighted Moving Average (EWMA) based on the round-trip time (RTT) to dynamically adjust ACK timeouts.
 
 ### 3. Link Layer (FEC & Interleaving)
 This layer ensures that corrupted bits over the air can be repaired without needing a retransmission.
-- **Reed-Solomon RS(255,193)**: Can mathematically repair up to 31 corrupted bytes per packet.
-- **Virtual Padding (Shortened Codes)**: The CC1101 hardware has a strict 255-byte FIFO limit. PTAC uses *Virtual Padding* (66 bytes) to send 127-byte data chunks. Combined with ARQ headers (22B), RS parity (62B), and Link headers (10B), the packet size over the air is exactly 221 bytes—fitting safely inside the hardware limit!
-- **Block Interleaving**: Matrix-based interleaving (depth 16) scatters burst errors across multiple packets.
-- **Software CRC-16**: Added on top of the CC1101's hardware CRC as defense-in-depth.
+- **Reed-Solomon RS(240,178)**: a shortened RS(255,193) code that corrects up to 31 bytes per 240-byte block (34.8% overhead).
+- **CRC-16 inside the FEC block** ("CRC-inside-FEC"): Reed-Solomon corrects first, then the CRC validates the cleaned block — so FEC always gets a chance to repair before validation.
+- **Block Interleaving (depth 16)**: scatters errors *within* each codeword. Currently single-codeword (no extra burst protection — see BUG-39); kept for future multi-codeword interleaving at zero cost.
+- **Software CRC-16-CCITT**: added on top of the CC1101's hardware CRC as defense-in-depth.
 
 ### 4. Physical Layer
-- **CC1101 Driver**: The Pi Pico firmware configures the CC1101 registers via SPI for 2-GFSK at 250 kbps, handles variable-length packet transmission, and reads RSSI/LQI metrics.
+- **CC1101 Driver**: The Pi Pico firmware configures the CC1101 registers via SPI for 2-GFSK at 250 kbps, handles variable-length packet transmission (with 64-byte FIFO streaming), and reads RSSI/LQI metrics.
 
 ---
 
@@ -175,4 +193,5 @@ python3 -m ptac.transport.arq    # Tests ARQ logic and Window management
 ```
 
 ---
+
 *Developed by Bruno Moraga Torres — Ingeniería en Computación e Informática, UNAB (2026).*

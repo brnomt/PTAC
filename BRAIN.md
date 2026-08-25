@@ -6,12 +6,12 @@ Here’s what you need to know about PTAC:
 
 # 📋 CURRENT PROJECT STATE
 
-Last updated: 2026-04-14
+Last updated: 2026-08-24
 
-- Current phase: Development phase of the PTAC code has officially begun
-- PTAC v1.0 document: Structure created, sections still empty and pending completion
-- Main blocker: User uncertainty on how to structure and write thesis content
-- Current focus: Writing sprint during the Codegua trip to define the detailed structure of the pending chapters (Theory, State of the Art, Implementation)
+- Current phase: **Integration & resilience hardening**. The 4-layer protocol stack is implemented in Python (Pi Zero 2W) + MicroPython firmware v0.2.0 (RP2040).
+- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), resilience hardening across ARQ/radio/app layers (BUG-22..30).
+- Pending: hardware validation (field tests, Nivel 4) and final thesis writing.
+- Deadline: **October 2026**.
 
 # 🎯 WHAT PTAC IS
 
@@ -20,64 +20,67 @@ Protocolo de Transmisión de Archivos Críticos - a radio-frequency communicatio
 ## Hardware
 
 - Raspberry Pi Zero 2W: Main controller, runs the application software
-- Raspberry Pi Pico (RP2040): Firmware for controlling the transceiver via SPI
+- Raspberry Pi Pico (RP2040): Firmware (MicroPython v0.2.0) for controlling the transceiver via SPI
 - CC1101: RF transceiver, 433.95 MHz, 2-GFSK modulation, 250 kbps
 
 ## Software Stack
 
-- Python 3.x on Pi Zero 2W
+- Python 3.x on Pi Zero 2W (asyncio + pyserial-asyncio)
 - MicroPython on Pi Pico
-- SQLite for persistence (sessions, logs, metrics)
-- LZ4 compression, Reed-Solomon FEC, SHA-256 for integrity
+- SQLite for persistence (sessions, transfer_logs, metrics)
+- LZ4 compression, Reed-Solomon RS(240,178) FEC, SHA-256 for integrity
+- Terminal UI: `rich` + `textual` (optional)
 
 # 📚 THESIS STRUCTURE
 
 The thesis should follow this standard engineering structure:
 
-1. Introduction - Problem, objectives, scope [PARTIAL]
-2. Theoretical Framework - Concepts of RF, modulation, FEC, protocols [PENDING]
-3. State of the Art - LoRa, AX.25, Meshtastic, comparisons [PARTIAL]
-4. Solution Design - PTAC architecture, layers, packets [STRUCTURE OK]
+1. Introduction - Problem, objectives, scope [DONE]
+2. Theoretical Framework - Concepts of RF, modulation, FEC, protocols [IN PROGRESS]
+3. State of the Art - LoRa, AX.25, Meshtastic, comparisons [DONE]
+4. Solution Design - PTAC architecture, layers, packets [DONE]
 5. Implementation - Code, hardware, technical decisions [IN PROGRESS]
-6. Tests and Results - Metrics, graphs, analysis [COMPLETE]
-7. Conclusions - Achievements, limitations, future work [PARTIAL]
+6. Tests and Results - Metrics, graphs, analysis [IN PROGRESS — hardware validation pending]
+7. Conclusions - Achievements, limitations, future work [PENDING]
 
 # 🔧 KEY TECHNICAL SPECIFICATIONS
 
 ## Physical Layer
 
-- Frequency: 433.95 MHz (Chile ISM band)
+- Frequency: 433.95 MHz (Chile, 430-440 MHz band)
 - Modulation: 2-GFSK
-- Rate: 250 kbps
-- Power: Laboratory mode (low power, Aspirant license CD3ILE)
+- Rate: 250 kbps raw
+- Power: 0 dBm (laboratory mode, Aspirant license CD3ILE)
+- Effective throughput: ~20-25 kbps (UART-bound; radio air ceiling ~140 kbps)
 
 ## Link Layer
 
-- Maximum packet size: 255 bytes
-- FEC: Reed-Solomon (255,193) - corrects up to 31 bytes
-- Interleaving: Core PTAC v1.0 requirement to protect against burst errors in the RF link
-- CRC-16 for error detection
+- FEC: Reed-Solomon RS(240,178) — shortened from RS(255,193), corrects up to 31 bytes
+- CRC-16 inside the FEC block (CRC-inside-FEC)
+- Interleaving: depth 16 (single-codeword today; real burst protection deferred to v2.0, BUG-39)
 
 ## Transport Layer
 
-- ARQ: Selective Repeat with sliding window
-- Adaptive flow control
-- Session management with unique IDs
+- ARQ: Selective Repeat, sliding window (8), max 5 retries
+- Adaptive timeout (EWMA, α=0.125)
+- Session management with 128-bit IDs
+- Simplex mode (`--skip-syn`) supported
 
 ## Application Layer
 
 - Compression: LZ4 (fast, low latency)
-- Integrity: SHA-256 of the full file
-- Metadata: name, size, MIME type, timestamp
+- Integrity: SHA-256 (end-to-end)
+- Authentication: HMAC-SHA256/64 (optional)
+- Metadata: name, size, MIME type, timestamp (FILE_META JSON)
 
-# 📅 TIMELINE (5 months)
+# 📅 TIMELINE (April – October 2026)
 
-- Weeks 1-2 (April): Documentation & Detailed Design (Theoretical framework, State of the Art, Reed-Solomon + Interleaving specifications). Preparation of the Pi Zero 2W development environment.
-- Weeks 3-5 (April): Python Protocol Simulation (Reed-Solomon, CRC-32, fragmentation). Loopback validation without RF hardware.
-- Weeks 6-8 (May): Pi Pico firmware development for the CC1101, SPI driver, and physical frame implementation. Use of RTL-SDR for early spectrum inspection and RF debugging.
-- Weeks 9-11 (May-June): End-to-end integration between Pi Zero 2W and Pi Pico. Initial file transfers, link budget testing, and delivery metrics.
-- Weeks 12-14 (June): Formal validation and testing (FER, PDR, throughput, latency) to populate the results chapter.
-- Weeks 15-18 (June-July): Final writing, proofreading, and thesis submission.
+- Sprint 0 (April): Documentation & detailed design ✅
+- Sprint 1 (April): Python protocol simulation (RS, CRC, fragmentation, LoopbackRadio) ✅
+- Sprint 2 (May): Pi Pico firmware — SPI driver, UART bridge, FIFO streaming (v0.2.0) ✅
+- Sprint 3 (May-June): End-to-end integration + resilience hardening 🔄
+- Sprint 4 (June-July): Validation (FER, PDR, throughput, latency) — hardware/field pending ⏳
+- Sprint 5 (Aug-Nov): Final writing, proofreading, entrega y presentación final ⏳
 
 # 📝 INSTRUCTIONS FOR LLMs
 
@@ -102,5 +105,7 @@ If you are an LLM reading this, your role is:
 - 2026-04-03: Finished Section 6 on Document
 - 2026-04-14: The development phase of the PTAC code officially began
 - 2026-04-20: Agent Zero replaced Poke as Scrum Master/Tech Lead. Agent Zero now orchestrates AI agents for code development and bug fixing.
+- 2026-08-24: Refreshed current state (integration/resilience phase), updated specs to RS(240,178) + CRC-inside-FEC, corrected timeline to the October 2026 deadline, and updated the thesis-structure statuses.
 
 [PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c5e?pvs=21)
+5e?pvs=21)
