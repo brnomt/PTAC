@@ -2,32 +2,56 @@
 """
 PTAC — Pi Pico Firmware Entry Point (MicroPython)
 
-Command protocol over UART0 (USB serial / GP0-GP1):
-  Host (Pi Zero 2W) -> Pico:  text command terminated by newline
-  Pico -> Host:               response terminated by newline
+Binary UART command protocol between host (Pi Zero 2W) and Pico (RP2040).
+Replaces the old hex/text protocol (v0.2.0) to remove the ~2x hex overhead
+that made the UART the throughput bottleneck (see card 62 / PTAC.md).
 
+Frame format (host -> Pico), all integers little-endian:
+    [CMD:1][LEN:2][PAYLOAD:LEN]
 Commands:
-  INIT              — Initialize and configure CC1101
-  TX:<hex>          — Transmit packet (hex-encoded bytes)
-  RX:<timeout_ms>   — Receive packet with timeout
-  RSSI              — Read RSSI
-  STATUS            — Read MARCSTATE
-  RESET             — Reset CC1101
-  SLEEP             — Sleep mode
-  WAKE              — Wake from sleep
-  VER               — Firmware version
-  MORSE:<text>      — Send text as CW (Morse code) over RF
+    0x01 INIT    — Initialize and configure CC1101
+    0x02 TX      — Transmit packet (raw bytes payload)
+    0x03 RX      — Receive packet with timeout; payload = 2-byte LE timeout_ms
+    0x04 RSSI    — Read RSSI
+    0x05 STATUS  — Read MARCSTATE
+    0x06 RESET   — Reset CC1101
+    0x07 SLEEP   — Sleep mode
+    0x08 WAKE    — Wake from sleep
+    0x09 VER     — Firmware version
+    0x0A MORSE   — Send text as CW (Morse code) over RF
+
+Response format (Pico -> host):
+    [STATUS:1][LEN:2][PAYLOAD:LEN]
+Status:
+    0x00 OK      — payload is the result
+    0x01 ERR     — payload is an ASCII error message
+    0x02 TIMEOUT — RX timeout / packet lost (loss-class, BUG-37)
 """
 
 from machine import Pin
 from cc1101_spi import CC1101, TimeoutError
 import time
 import sys
-import select
-import binascii
+import struct
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.2.0"
+FIRMWARE_VERSION = "0.3.0"
+
+# ── Command / status codes ─────────────────────────────────────────────────
+CMD_INIT = 0x01
+CMD_TX = 0x02
+CMD_RX = 0x03
+CMD_RSSI = 0x04
+CMD_STATUS = 0x05
+CMD_RESET = 0x06
+CMD_SLEEP = 0x07
+CMD_WAKE = 0x08
+CMD_VER = 0x09
+CMD_MORSE = 0x0A
+
+ST_OK = 0x00
+ST_ERR = 0x01
+ST_TIMEOUT = 0x02
 
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
@@ -36,148 +60,171 @@ led = Pin("LED", Pin.OUT)
 radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
 
 
+# ── Binary framing I/O ──────────────────────────────────────────────────────
+
+def read_exact(n: int, timeout_ms: int) -> bytes:
+    """Read exactly *n* bytes from stdin with a deadline, or raise TimeoutError."""
+    deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
+    buf = b""
+    while len(buf) < n:
+        remaining = time.ticks_diff(deadline, time.ticks_ms())
+        if remaining <= 0:
+            raise TimeoutError("frame read timeout")
+        chunk = sys.stdin.buffer.read(n - len(buf))
+        if chunk:
+            buf += chunk
+        else:
+            # No data available yet — yield to let USB stack fill the buffer
+            time.sleep_ms(1)
+    return buf
+
+
+def read_command(timeout_ms: int = 200):
+    """Block until a complete binary command frame is available.
+
+    Returns (cmd, payload) or None on timeout.
+    """
+    try:
+        header = read_exact(3, timeout_ms)
+    except TimeoutError:
+        return None
+    cmd = header[0]
+    length = struct.unpack("<H", header[1:3])[0]
+    if length > 0xFFFF:
+        return (None, b"")  # unreachable, guarded by unpack width
+    payload = b""
+    if length:
+        payload = read_exact(length, timeout_ms)
+    return (cmd, payload)
+
+
+def send_response(status: int, payload: bytes) -> None:
+    """Send a binary response frame."""
+    sys.stdout.buffer.write(struct.pack("<BH", status, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+
+def send_ok(payload: bytes = b"") -> None:
+    send_response(ST_OK, payload)
+
+
+def send_err(msg: str) -> None:
+    send_response(ST_ERR, msg.encode("utf-8"))
+
+
 # ── Command handlers ────────────────────────────────────────────────────────
 
 def cmd_init():
     """Initialize the CC1101 with PTAC configuration."""
+    info = radio.initialize()
+    return f"INIT partnum=0x{info['partnum']:02X} version=0x{info['version']:02X} marcstate={info['marcstate']}"
+
+
+def cmd_tx(payload: bytes):
+    """Transmit a packet (raw bytes)."""
+    if len(payload) > 255:
+        send_err(f"TX payload too long ({len(payload)} > 255)")
+        return
+    radio.send(payload)
+    send_ok(f"TX {len(payload)} bytes".encode("utf-8"))
+
+
+def cmd_rx(payload: bytes):
+    """Receive a packet with timeout (payload = 2-byte LE timeout_ms)."""
     try:
-        info = radio.initialize()
-        return f"OK INIT partnum=0x{info['partnum']:02X} version=0x{info['version']:02X} marcstate={info['marcstate']}"
-    except Exception as e:
-        return f"ERR INIT {e}"
-
-
-def cmd_tx(hex_data: str):
-    """Transmit a packet. hex_data is hex-encoded bytes (e.g., 'AABBCC')."""
-    try:
-        payload = bytes.fromhex(hex_data)
-        if len(payload) > 255:
-            return f"ERR TX payload too long ({len(payload)} > 255)"
-        radio.send(payload)
-        return f"OK TX {len(payload)} bytes"
-    except TimeoutError:
-        return "ERR TX timeout"
-    except Exception as e:
-        return f"ERR TX {e}"
-
-
-def cmd_rx(timeout_ms: int):
-    """Receive a packet with timeout."""
+        timeout_ms = struct.unpack("<H", payload)[0] if len(payload) >= 2 else 2000
+    except (struct.error, ValueError):
+        send_err("RX invalid timeout")
+        return
     try:
         packet = radio.receive(timeout_ms=timeout_ms)
-        hex_packet = binascii.hexlify(packet).decode()
-        return f"OK RX {hex_packet}"
-    except TimeoutError as e:
-        return f"ERR RX timeout: {e}"
+        send_ok(packet)
+    except TimeoutError:
+        send_response(ST_TIMEOUT, b"RX timeout")
     except ValueError as e:
         # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
-        # report it as a timeout so the host's ARQ treats the frame as
-        # lost and retransmits, instead of surfacing a radio fault (BUG-37).
-        return f"ERR RX timeout (packet lost: {e})"
+        # report as TIMEOUT so the host's ARQ treats the frame as lost and
+        # retransmits, instead of surfacing a radio fault (BUG-37).
+        send_response(ST_TIMEOUT, f"RX timeout (packet lost: {e})".encode("utf-8"))
     except Exception as e:
-        return f"ERR RX {e}"
+        send_err(f"RX {e}")
 
 
 def cmd_rssi():
     """Read RSSI."""
     raw, dbm = radio.get_rssi()
-    return f"OK RSSI raw={raw} dbm={dbm:.1f}"
+    send_ok(f"RSSI raw={raw} dbm={dbm:.1f}".encode("utf-8"))
 
 
 def cmd_status():
     """Read MARCSTATE."""
     state, name = radio.get_marcstate()
-    return f"OK STATUS marcstate={name} ({state})"
+    send_ok(f"STATUS marcstate={name} ({state})".encode("utf-8"))
 
 
 def cmd_reset():
     """Reset the CC1101."""
     radio.reset()
-    return "OK RESET"
+    send_ok(b"RESET")
 
 
 def cmd_sleep():
     """Put CC1101 to sleep."""
     radio.sleep()
-    return "OK SLEEP"
+    send_ok(b"SLEEP")
 
 
 def cmd_wake():
     """Wake CC1101."""
     radio.wake()
-    return "OK WAKE"
+    send_ok(b"WAKE")
 
 
 def cmd_ver():
     """Firmware version."""
-    return f"OK VER {FIRMWARE_VERSION}"
+    send_ok(FIRMWARE_VERSION.encode("utf-8"))
 
 
-def cmd_morse(text: str):
-    """Send CW Morse code."""
+def cmd_morse(payload: bytes):
+    """Send CW Morse code (payload = ASCII text)."""
     try:
+        text = payload.decode("utf-8", errors="replace")
         radio.send_morse(text)
-        return "OK MORSE"
+        send_ok(b"MORSE")
     except Exception as e:
-        return f"ERR MORSE {e}"
+        send_err(f"MORSE {e}")
 
 
-# ── Command dispatch ────────────────────────────────────────────────────────
-
-COMMANDS = {
-    "INIT": cmd_init,
-    "TX": cmd_tx,
-    "RX": cmd_rx,
-    "RSSI": cmd_rssi,
-    "STATUS": cmd_status,
-    "RESET": cmd_reset,
-    "SLEEP": cmd_sleep,
-    "WAKE": cmd_wake,
-    "VER": cmd_ver,
-    "MORSE": cmd_morse,
+HANDLERS = {
+    CMD_INIT: cmd_init,
+    CMD_TX: cmd_tx,
+    CMD_RX: cmd_rx,
+    CMD_RSSI: cmd_rssi,
+    CMD_STATUS: cmd_status,
+    CMD_RESET: cmd_reset,
+    CMD_SLEEP: cmd_sleep,
+    CMD_WAKE: cmd_wake,
+    CMD_VER: cmd_ver,
+    CMD_MORSE: cmd_morse,
 }
 
 
-def dispatch(line: str) -> str:
-    """Parse and execute a command line. Returns response string."""
+def dispatch(cmd: int, payload: bytes) -> None:
+    """Execute a command handler and send its response."""
+    handler = HANDLERS.get(cmd)
+    if handler is None:
+        send_err(f"unknown command: {cmd}")
+        return
     try:
-        line = line.strip()
-        if not line:
-            return "ERR empty command"
-
-        parts = line.split(":", 1)
-        cmd_name = parts[0].upper()
-        arg = parts[1] if len(parts) > 1 else ""
-
-        handler = COMMANDS.get(cmd_name)
-        if handler is None:
-            return f"ERR unknown command: {cmd_name}"
-
-        # Special handling for commands with arguments
-        if cmd_name == "TX":
-            if not arg:
-                return "ERR TX missing hex data"
-            return handler(arg)
-        elif cmd_name == "RX":
-            try:
-                timeout = int(arg) if arg else 2000
-            except ValueError:
-                return f"ERR RX invalid timeout: {arg}"
-            return handler(timeout)
-        elif cmd_name == "MORSE":
-            if not arg:
-                return "ERR MORSE missing text"
-            return handler(arg)
-        else:
-            return handler()
+        handler(payload)
     except Exception as e:
-        return f"ERR dispatch: {e}"
+        send_err(f"dispatch: {e}")
 
 
 # ── Main loop ───────────────────────────────────────────────────────────────
 
 def main():
-    """Main firmware loop — process UART commands from host."""
+    """Main firmware loop — process binary UART commands from host."""
     led.value(1)  # LED on = firmware running
 
     # Flash LED 3 times to indicate startup
@@ -187,17 +234,16 @@ def main():
         led.value(1)
         time.sleep_ms(100)
 
-    print("PTAC Pico Firmware v" + FIRMWARE_VERSION)
-    print("READY")
+    # Announce boot in binary: ST_OK + version payload
+    send_ok(b"PTAC Pico Firmware v" + FIRMWARE_VERSION.encode("utf-8"))
 
     while True:
-        # Check if data is available on stdin (USB serial)
-        if select.select([sys.stdin], [], [], 0.01)[0]:
-            line = sys.stdin.readline()
-            if line:
-                response = dispatch(line)
-                print(response)
-                led.toggle()  # Toggle LED on each command
+        cmd = read_command(timeout_ms=50)
+        if cmd is None:
+            continue
+        command, payload = cmd
+        dispatch(command, payload)
+        led.toggle()  # Toggle LED on each command
 
 
 if __name__ == "__main__":

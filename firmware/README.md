@@ -47,13 +47,33 @@ Las conexiones SPI entre el Pi Pico y el módulo CC1101 son:
 3.  **Verificar el funcionamiento**:
     El Pico hará parpadear su LED integrado 3 veces al iniciar y luego quedará encendido, indicando que el firmware está listo.
 
-## Protocolo UART (115200 8N1)
+## Protocolo UART (binario, 921600 8N1)
 
-El firmware se comunica con el host (Pi Zero 2W) enviando y recibiendo comandos de texto simples a través de la conexión serial USB (o UART por defecto `GP0`/`GP1`):
+El firmware se comunica con el host (Pi Zero 2W) mediante un protocolo binario
+con framing de longitud, sin hex ASCII (el protocolo de texto/hex ≤0.2.0
+duplicaba los bytes y limitaba el throughput a ~20 kbps — card 62).
 
-- `INIT`: Inicializa y configura la radio. Responde `OK INIT partnum=...`.
-- `TX:<hex>`: Transmite el payload en formato hexadecimal.
-- `RX:<timeout_ms>`: Recibe un paquete y lo devuelve en hexadecimal (`OK RX <hex>`).
-- `RSSI`: Devuelve el nivel de señal en dBm.
+Formato (todos los enteros little-endian):
 
-El archivo `main.py` de la Pi Zero 2W (host) implementa la clase `PicoCC1101Radio` que abstrae toda esta comunicación y envía estas tramas automáticamente.
+    Host -> Pico:  [CMD:1][LEN:2][PAYLOAD:LEN]
+    Pico -> Host:  [STATUS:1][LEN:2][PAYLOAD:LEN]
+       STATUS: 0x00 OK, 0x01 ERR, 0x02 TIMEOUT (pérdida de trama RX, BUG-37)
+
+Comandos:
+
+| CMD | Nombre  | Payload (host -> Pico)                 | Respuesta (Pico -> host)        |
+|-----|---------|----------------------------------------|---------------------------------|
+| 0x01| INIT    | —                                      | `INIT partnum=.. version=.. marcstate=..` |
+| 0x02| TX      | bytes crudos del paquete (≤255)        | `TX N bytes`                    |
+| 0x03| RX      | 2 bytes LE: timeout_ms                 | paquete crudo recibido          |
+| 0x04| RSSI    | —                                      | `RSSI raw=.. dbm=..`            |
+| 0x05| STATUS  | —                                      | `STATUS marcstate=..`           |
+| 0x06| RESET   | —                                      | `RESET`                         |
+| 0x07| SLEEP   | —                                      | `SLEEP`                         |
+| 0x08| WAKE    | —                                      | `WAKE`                          |
+| 0x09| VER     | —                                      | versión (p.ej. `0.3.0`)         |
+| 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
+
+El host `PicoCC1101Radio` (ptac/radio/cc1101.py) implementa este protocolo
+automáticamente. El baudrate se configura en `ptac_config.yaml`
+(`hardware.uart_baudrate`, default 921600).

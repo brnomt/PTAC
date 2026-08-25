@@ -24,7 +24,7 @@ radio:
 # ── Hardware (Pico UART) ────────────────────────────────────────────────────
 hardware:
   uart_port: "/dev/serial0"     # Pi Zero 2W UART to Pico
-  uart_baudrate: 115200         # 115200 bps
+  uart_baudrate: 921600         # binary protocol — no hex overhead (card 62)
   uart_timeout: 0.5             # seconds
   use_loopback: false           # true = use LoopbackRadio (testing mode)
 

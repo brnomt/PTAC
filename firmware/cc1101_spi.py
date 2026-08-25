@@ -11,19 +11,21 @@ Hardware:
   - SPI0: SCK=GP2, MOSI=GP3, MISO=GP4, CSN=GP5
   - GDO0=GP6 (interrupción de paquete recibido), GDO2=GP7 (opcional)
 
-Protocolo UART (115200 8N1):
-  - Host -> Pico:  comando + newline
-  - Pico -> Host: respuesta + newline
+Protocolo UART (binario, 921600 8N1 — ver main.py para el framing):
+  - Host -> Pico:  [CMD:1][LEN:2 LE][PAYLOAD:LEN]
+  - Pico -> Host:  [STATUS:1][LEN:2 LE][PAYLOAD:LEN]
 
-Comandos:
-  INIT              — inicializar y configurar el CC1101
-  TX:<hex_bytes>    — transmitir paquete (bytes en hex)
-  RX:<timeout_ms>   — recibir paquete con timeout
-  RSSI              — leer nivel de señal actual
-  STATUS            — leer estado del CC1101 (MARCSTATE)
-  RESET             — reiniciar el CC1101
-  SLEEP             — poner CC1101 en modo sleep
-  WAKE              — despertar CC1101
+Comandos (payloads binarios, sin hex):
+  0x01 INIT              — inicializar y configurar el CC1101
+  0x02 TX:<raw bytes>    — transmitir paquete (payload = bytes crudos)
+  0x03 RX:<timeout_ms>   — recibir paquete con timeout (payload = 2B LE)
+  0x04 RSSI              — leer nivel de señal actual
+  0x05 STATUS            — leer estado del CC1101 (MARCSTATE)
+  0x06 RESET             — reiniciar el CC1101
+  0x07 SLEEP             — poner CC1101 en modo sleep
+  0x08 WAKE              — despertar CC1101
+  0x09 VER               — versión del firmware
+  0x0A MORSE             — enviar texto como CW (Morse)
 """
 
 class TimeoutError(Exception):

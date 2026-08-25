@@ -1219,45 +1219,48 @@ class TestBug27UniqueOutputPath(unittest.TestCase):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class _StubTransport:
-    def __init__(self, response: str):
-        self.response = response
+    """Minimal transport stub returning a fixed (status, payload) frame."""
 
-    async def send_command(self, cmd: str, timeout: float = 5.0) -> str:
-        return self.response
+    def __init__(self, status: int, payload: bytes = b""):
+        self.status = status
+        self.payload = payload
+
+    async def send_command(self, cmd, payload=b"", timeout: float = 5.0):
+        return (self.status, self.payload)
 
 
 class TestBug28Bug29RadioRobustness(unittest.TestCase):
 
-    def _radio(self, response: str):
+    def _radio(self, status: int, payload: bytes = b""):
         from ptac.radio.cc1101 import PicoCC1101Radio
-        r = PicoCC1101Radio(port="/dev/null", baudrate=115200)
-        r._transport = _StubTransport(response)
+        r = PicoCC1101Radio(port="/dev/null", baudrate=921600)
+        r._transport = _StubTransport(status, payload)
         r._initialized = True
         return r
 
-    def test_receive_ok_rx_without_payload_raises_radio_error(self):
+    def test_receive_err_status_raises_radio_error(self):
         from ptac.exceptions import RadioError
-        radio = self._radio("OK RX")
+        radio = self._radio(0x01, b"RX something went wrong")
         with self.assertRaises(RadioError):
             asyncio.run(radio.receive(timeout_ms=100))
 
-    def test_receive_malformed_hex_raises_radio_error(self):
-        from ptac.exceptions import RadioError
-        radio = self._radio("OK RX zz-not-hex")
-        with self.assertRaises(RadioError):
+    def test_receive_timeout_status_raises_timeout(self):
+        from ptac.exceptions import RadioTimeoutError
+        radio = self._radio(0x02, b"RX timeout")
+        with self.assertRaises(RadioTimeoutError):
             asyncio.run(radio.receive(timeout_ms=100))
 
     def test_receive_valid_payload(self):
-        radio = self._radio("OK RX deadbeef")
+        radio = self._radio(0x00, b"\xde\xad\xbe\xef")
         data = asyncio.run(radio.receive(timeout_ms=100))
-        self.assertEqual(data, bytes.fromhex("deadbeef"))
+        self.assertEqual(data, b"\xde\xad\xbe\xef")
 
     def test_get_rssi_parse_failure_returns_none(self):
-        radio = self._radio("OK RSSI raw=512 dbm=garbage")
+        radio = self._radio(0x00, b"RSSI raw=512 dbm=garbage")
         self.assertIsNone(asyncio.run(radio.get_rssi()))
 
     def test_get_rssi_valid(self):
-        radio = self._radio("OK RSSI raw=512 dbm=-55.5")
+        radio = self._radio(0x00, b"RSSI raw=512 dbm=-55.5")
         self.assertAlmostEqual(asyncio.run(radio.get_rssi()), -55.5)
 
 
@@ -1265,11 +1268,17 @@ class TestBug28Bug29RadioRobustness(unittest.TestCase):
 #  BUG-24 / BUG-30 — UART resync and Pico connect retries
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class _FakeSerial:
-    """Minimal pyserial stand-in driven by a script of readline() results."""
+def _frame(status: int, payload: bytes = b"") -> bytes:
+    """Encode a binary response frame: [STATUS:1][LEN:2 LE][PAYLOAD]."""
+    import struct
+    return struct.pack("<BH", status, len(payload)) + payload
 
-    def __init__(self, lines: list):
-        self._lines = list(lines)
+
+class _FakeSerial:
+    """Minimal pyserial stand-in driven by a script of binary frame bytes."""
+
+    def __init__(self, frames: list):
+        self._frames = list(frames)
         self.writes: list = []
         self.reset_count = 0
         self.port = None
@@ -1297,33 +1306,50 @@ class _FakeSerial:
     def reset_input_buffer(self):
         self.reset_count += 1
 
-    def readline(self):
-        if self._lines:
-            return self._lines.pop(0)
+    def read(self, n: int):
+        """Serve the next response frame's bytes, one read() call at a time."""
+        if self._frames:
+            frame = self._frames[0]
+            chunk = frame[:n]
+            self._frames[0] = frame[n:]
+            if not self._frames[0]:
+                self._frames.pop(0)
+            return chunk
         return b""
 
 
 class TestBug24Bug30UartRobustness(unittest.TestCase):
 
-    def test_send_command_discards_async_lines(self):
-        """READY/DEBUG noise before the real response must be discarded."""
+    def test_send_command_returns_binary_frame(self):
+        """A valid ST_OK frame is returned as (status, payload) bytes."""
         from ptac.radio.cc1101 import PicoSerialTransport
-        fake = _FakeSerial([b"READY\n", b"DEBUG noise\n", b"OK VER 1.0\n"])
-        transport = PicoSerialTransport(port="/dev/null", baudrate=115200)
+        fake = _FakeSerial([_frame(0x00, b"0.3.0")])
+        transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
         transport._serial = fake
-        resp = transport._blocking_send_command("VER", timeout=5.0)
-        self.assertEqual(resp, "OK VER 1.0")
+        resp = transport._blocking_send_command(0x09, b"", timeout=5.0)
+        self.assertEqual(resp, (0x00, b"0.3.0"))
         self.assertEqual(fake.reset_count, 1, "input buffer must be reset before TX")
+        self.assertEqual(fake.writes[0], b"\x09\x00\x00", "VER cmd frame expected")
 
-    def test_send_command_flood_gives_up(self):
-        """Endless async lines must raise, not loop forever."""
+    def test_send_command_reads_frame_payload_in_pieces(self):
+        """Payload split across read() calls must still be assembled."""
         from ptac.radio.cc1101 import PicoSerialTransport
-        from ptac.exceptions import RadioPicoError
-        fake = _FakeSerial([b"DEBUG spam\n"] * 100)
-        transport = PicoSerialTransport(port="/dev/null", baudrate=115200)
+        frame = _frame(0x00, b"0123456789")
+        # Serve header + payload byte-by-byte
+        fake = _FakeSerial([frame[0:1], frame[1:2], frame[2:3], frame[3:]])
+        transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
         transport._serial = fake
-        with self.assertRaises(RadioPicoError):
-            transport._blocking_send_command("VER", timeout=60.0)
+        resp = transport._blocking_send_command(0x02, b"\xaa", timeout=5.0)
+        self.assertEqual(resp, (0x00, b"0123456789"))
+
+    def test_send_command_timeout_returns_none(self):
+        """No response at all must map to None (caller -> TimeoutError)."""
+        from ptac.radio.cc1101 import PicoSerialTransport
+        fake = _FakeSerial([])
+        transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
+        transport._serial = fake
+        resp = transport._blocking_send_command(0x09, b"", timeout=0.05)
+        self.assertIsNone(resp)
 
     def test_blocking_connect_retries_ver_probe(self):
         """Empty responses must not abort the probe; VER is re-sent."""
@@ -1331,15 +1357,15 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         from unittest import mock
         from ptac.radio.cc1101 import PicoSerialTransport
 
-        # Two empty reads, then a valid banner
-        fake = _FakeSerial([b"", b"", b"OK VER 1.0\n"])
+        # Two empty reads, then a valid ST_OK frame
+        fake = _FakeSerial([b"", b"", _frame(0x00, b"PTAC Pico Firmware v0.3.0")])
         fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
 
-        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=115200)
+        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             ser, line = transport._blocking_connect()
-        self.assertIn("OK VER", line)
-        ver_probes = [w for w in fake.writes if w == b"VER\n"]
+        self.assertIn("PTAC Pico Firmware", line)
+        ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
         self.assertGreaterEqual(len(ver_probes), 2,
                                 "VER probe must be re-sent on each attempt")
 
@@ -1349,13 +1375,13 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         from ptac.radio.cc1101 import PicoSerialTransport
         from ptac.exceptions import RadioInitError
 
-        fake = _FakeSerial([])  # readline() always b""
+        fake = _FakeSerial([])  # read() always b""
         fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
-        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=115200)
+        transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             with self.assertRaises(RadioInitError):
                 transport._blocking_connect()
-        ver_probes = [w for w in fake.writes if w == b"VER\n"]
+        ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
         self.assertEqual(len(ver_probes), 3, "exactly 3 VER probes before giving up")
 
 

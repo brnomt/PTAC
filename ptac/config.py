@@ -29,7 +29,9 @@ RF_SYNC_WORD = 0xD391               # Sync word
 
 # Pico UART connection (hardware-only)
 PICO_UART_PORT = "/dev/serial0"     # Pi Zero 2W UART
-PICO_UART_BAUDRATE = 115200
+# 921600 bps — binary framing (no hex) makes the UART fast enough to not
+# be the bottleneck; 115200 + hex ASCII was ~2x overhead (card 62).
+PICO_UART_BAUDRATE = 921600
 PICO_UART_TIMEOUT = 0.5             # seconds
 USE_LOOPBACK = False                # Use LoopbackRadio for testing
 
