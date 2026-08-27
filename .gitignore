@@ -31,3 +31,6 @@ tmp*.bin
 
 # Generated reports
 premortem/
+.cursor/
+*.pyc
+*__pycache__*

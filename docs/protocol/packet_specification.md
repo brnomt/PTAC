@@ -1,0 +1,71 @@
+# 📦 Packet Binary Specification & Wire Formats
+
+This document specifies the exact byte-by-byte wire formats across all protocol layers.
+
+---
+
+## 1. CC1101 Over-the-Air (OTA) Frame
+
+Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`):
+
+```
+┌──────────────┬──────────────┬──────────────┬────────────────────────┬──────────────┐
+│ Preamble     │ Sync Word    │ Length Byte  │ Link Layer Payload     │ Hardware CRC │
+│ (4 Bytes)    │ (2 Bytes)    │ (1 Byte)     │ (Variable <= 245 B)    │ (2 Bytes)    │
+│ 0xAA 0xAA... │ 0xD3 0x91    │ N Bytes      │ Encrypted / FEC Data   │ CC1101 HW    │
+└──────────────┴──────────────┴──────────────┴────────────────────────┴──────────────┘
+```
+
+---
+
+## 2. Link Layer Frame Envelope (Wire Format)
+
+The payload delivered from the Raspberry Pi Zero 2W to the radio subsystem:
+
+```
+┌──────────┬──────────────┬──────────────┬───────────────────────────────────────────┐
+│ SOH      │ Frame Length │ Orig Length  │ Interleaved RS(240,178) Codeword          │
+│ (1 Byte) │ (2 B Big-End)│ (2 B Big-End)│ (Variable <= 240 Bytes)                   │
+│ 0x01     │ uint16       │ uint16       │ [Data 176 B | CRC 2 B | Parity 62 B]      │
+└──────────┴──────────────┴──────────────┴───────────────────────────────────────────┘
+```
+
+### Maximum Byte Budget for Full DATA Frame
+- SOH Header: `1 Byte` (`0x01`)
+- Wire Frame Length: `2 Bytes` (`>H`)
+- Original Length Header: `2 Bytes` (`>H`)
+- RS Codeword: `240 Bytes` (176 B Payload + 2 B CRC-16 + 62 B RS Parity)
+- **Total Wire Frame Size:** **245 Bytes** ($\le 255$ Byte hardware limit $\checkmark$)
+
+---
+
+## 3. Transport Layer ARQ Packet Format
+
+The unencoded payload before Link Layer processing:
+
+```
+┌──────────────┬──────────────┬────────────────────────────────┬─────────────────────┐
+│ Frame Type   │ Sequence Num │ Session UUID                   │ Fragment Data       │
+│ (1 Byte)     │ (2 B Big-End)│ (32 Bytes ASCII Hex)           │ (Variable <= 138 B) │
+│ e.g. 0x01    │ uint16       │ 128-bit Random UUID string     │ Raw / LZ4 Chunks    │
+└──────────────┴──────────────┴────────────────────────────────┴─────────────────────┘
+```
+
+---
+
+## 4. Host ↔ MCU UART Bridge Protocol
+
+The RP2040 firmware exposes a robust text-command interface over serial (115200 bps):
+
+| Command | Arguments | MCU Response | Description |
+|---|---|---|---|
+| `INIT` | None | `OK` / `ERR` | Resets and configures CC1101 registers for 2-GFSK 250 kbps. |
+| `TX` | `<len> <hex_data>` | `OK` / `ERR` | Streams `<len>` bytes to CC1101 TX FIFO and modulates carrier. |
+| `RX` | `<timeout_ms>` | `RX <len> <hex_data>` / `TIMEOUT` | Enters receive mode and drains RX FIFO upon packet arrival. |
+| `RSSI` | None | `RSSI <dBm>` | Returns latest Received Signal Strength Indicator in dBm. |
+| `STATUS` | None | `STATE <IDLE/TX/RX>` | Returns current radio state machine state. |
+| `MORSE` | `<callsign> <wpm>` | `OK` | Transmits CW station identification in Morse code. |
+| `VER` | None | `PTAC-FW v0.2.0` | Queries firmware version string. |
+| `RESET`| None | `OK` | Performs hardware reset of CC1101. |
+| `SLEEP`| None | `OK` | Puts radio into low-power sleep state. |
+| `WAKE` | None | `OK` | Wakes radio from sleep state. |

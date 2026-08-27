@@ -879,18 +879,18 @@ Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, v0.2.
 
 Pruebas unitarias, de integración y end-to-end usando Pytest.
 
-### `DOCS/` — Documentación académica
+### `docs/` — Documentación técnica de ingeniería
 
-Contiene los entregables formales del portafolio de Ingeniería de Software II:
+Estructura modular y estandarizada de especificaciones técnicas:
 
-| Documento | Formato | Contenido |
-|---|---|---|
-| **PTAC v1.0** | DOCX | Especificación técnica completa (17 secciones, 19 páginas). Cubre todas las capas, marco normativo, análisis de rendimiento, plan de pruebas, limitaciones y trabajo futuro. |
-| **CAPI_Planteamiento_del_Problema_PTAC** | DOCX | Capítulo I: Planteamiento del problema, restricciones, contribución, supuestos, Diagrama de Ishikawa, alcance, objetivos y métricas. |
-| **CAPII_Identificacion_Poblema_PTAC** | DOCX | Capítulo II: Identificación del problema/oportunidad, marco teórico, estado del arte, restricciones, contribución, objetivos generales y específicos. |
-| **Control2_Vistas4Plus1_PTAC** | DOCX | Control 2: Diseño de Vistas 4+1 del software (Escenarios, Procesos, Lógica, Componentes, Física). Incluye herramientas de desarrollo. |
-| **Control3_ATAM_PTAC** | DOCX | Control 3: Aplicación del método ATAM completo (9 pasos). Árbol de utilidad con 8 escenarios, puntos de sensibilidad, tradeoffs, riesgos y mitigaciones. |
-| **Capitulo_III_Marco_Metodologico** | PDF + DOCX + MD | Capítulo III: Marco metodológico. Cubre metodología híbrida Scrum + Modelo V, PMBOK, materiales, ingeniería de requerimientos, arquitectura, casos de uso, modelo de datos y cronograma. |
+| Directorio / Documento | Contenido |
+|---|---|
+| [`docs/README.md`](docs/README.md) | Centro de documentación e índice maestro. |
+| [`docs/architecture/`](docs/architecture/) | Arquitectura de 4 capas, Vistas 4+1 de Kruchten, evaluación ATAM y diagramas vectoriales. |
+| [`docs/protocol/`](docs/protocol/) | Especificaciones detalladas de Capa Física, Enlace (RS/CRC/Interleaving), Transporte (ARQ) y Aplicación (LZ4/SHA-256). |
+| [`docs/hardware/`](docs/hardware/) | Lista de materiales (BOM < $50 USD), esquemáticos de conexión SPI/UART y guía de firmware RP2040. |
+| [`docs/engineering/`](docs/engineering/) | Marco normativo chileno (Ley 18.168), estrategia de pruebas (4 niveles) y benchmarks de rendimiento. |
+| [`docs/assets/`](docs/assets/) | Presentaciones técnicas (PPTX/PDF) y recursos visuales. |
 
 ---
 

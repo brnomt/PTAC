@@ -1,0 +1,67 @@
+# 🔗 Data Link Layer & FEC Specification (Layer 2)
+
+Layer 2 provides Forward Error Correction (FEC), software CRC detection, and byte permutation to recover corrupted symbols over noisy RF channels without triggering immediate retransmissions.
+
+---
+
+## 🧮 Reed-Solomon Code `RS(240, 178)`
+
+PTAC implements a shortened Reed-Solomon code derived from standard NASA/CCSDS $GF(2^8)$ algebra:
+
+| Parameter | Symbol | Value | Description |
+|---|---|---|---|
+| **Codeword Length** | $n$ | 240 bytes | Total block length transmitted on the wire. |
+| **Data Payload** | $k$ | 178 bytes | 176 bytes payload + 2 bytes in-FEC CRC-16. |
+| **Parity Symbols** | $2t$ | 62 bytes | Redundancy appended to data block. |
+| **Correction Capacity**| $t$ | 31 bytes | Maximum corrupt bytes completely repairable per block. |
+| **Code Overhead** | — | **34.8%** | $(240 - 178) / 178$. |
+| **Coding Gain** | — | **~6 dB** | Allows reception with $4\times$ less transmission power. |
+
+### Shortened Code & Virtual Padding
+The natural Galois field length is $N=255$. To fit within CC1101 packet boundaries ($\le 255$ B), the codec uses $15$ virtual zero bytes during encoding and decoding:
+$$\text{Virtual Codeword: } [\underbrace{0, 0, \dots, 0}_{15\text{ zeroes (not sent)}}, D_0, \dots, D_{177}, P_0, \dots, P_{61}]$$
+
+---
+
+## 🛡️ "CRC-Inside-FEC" Architecture
+
+Unlike traditional networking stacks that place the CRC outside the FEC block, PTAC embeds the CRC-16-CCITT **inside** the data payload before computing Reed-Solomon parity:
+
+```
+[Transmission Pipeline]
+Payload (<= 176 B) -> [Append CRC-16] -> RS(240,178) Encode (+62 B Parity) -> Interleave -> Envelope -> Radio
+
+[Reception Pipeline]
+Radio -> De-envelope -> De-interleave -> RS Decode (repairs <= 31 B) -> Validate CRC-16 -> Payload
+```
+
+> **Why CRC-Inside-FEC?**
+> If the CRC were placed outside, a single corrupted bit would cause the CRC check to fail and discard the packet *before* Reed-Solomon has the opportunity to repair it. Placing CRC inside ensures FEC always attempts recovery first.
+
+---
+
+## 🔀 Block Interleaving (Depth = 16)
+
+PTAC applies a matrix block interleaver to scatter consecutive burst errors:
+- **TX:** Row-write, Column-read.
+- **RX:** Column-write, Row-read.
+- **Original Length Header:** 2-byte big-endian header prepended to allow clean unpadding.
+
+> **Engineering Note (BUG-39):**
+> Current implementation operates *intra-codeword* (1 codeword per frame). Because RS corrects symbol errors regardless of their index within the block, intra-codeword interleaving does not enhance burst tolerance for single-codeword packets. Multi-codeword interleaving is scheduled for protocol v2.0.
+
+---
+
+## 🔍 RS Decoding Pipeline
+
+```mermaid
+graph TD
+    A[Received 240 B Codeword] --> B[1. Calculate 62 Syndromes]
+    B -->|All S_i = 0| C[Clean Block - No Errors]
+    B -->|Any S_i != 0| D[2. Berlekamp-Massey Algorithm]
+    D --> E[Error Locator Polynomial Lambda_x]
+    E --> F[3. Chien Search: Find Error Positions]
+    F --> G[4. Forney Algorithm: Calculate Error Magnitudes]
+    G --> H[Apply XOR Corrections <= 31 Bytes]
+    H --> I[Validate Internal CRC-16-CCITT]
+```

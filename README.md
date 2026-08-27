@@ -17,6 +17,7 @@
 4. [CLI Usage Guide](#-cli-usage-guide)
 5. [How It Works (The 4-Layer Stack)](#-how-it-works)
 6. [Development & Testing](#-development--testing)
+7. [Technical Documentation (`docs/`)](docs/README.md)
 
 ---
 
