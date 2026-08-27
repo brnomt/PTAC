@@ -30,6 +30,10 @@ Este documento recopila de manera formal y exhaustiva todas las fuentes teórica
 
 ---
 
+* **Wicker, S. B., & Bhargava, V. K. (Eds.).** (1999). *Reed-Solomon Codes and Their Applications* (Capítulo: *Reed-Solomon Codes in NASA Deep Space Communications* por R. J. McEliece). IEEE Press & John Wiley & Sons. https://doi.org/10.1109/9780470546345
+
+---
+
 ## 3. Protocolos de Red, Control de Flujo y Transporte (ARQ)
 
 * **Bruninga, B.** (2000). *Automatic Position Reporting System (APRS) Protocol Reference* (Version 1.0.1). Tucson Amateur Packet Radio (TAPR). http://www.aprs.org/doc/APRS101.PDF
