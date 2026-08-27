@@ -1,6 +1,6 @@
 # 📚 Referencias Bibliográficas y Fuentes Académicas (Norma APA 7ª Edición)
 
-Este documento recopila de manera formal y exhaustiva todas las fuentes teóricas, matemáticas, normativas, metodológicas y técnicas que sustentan el diseño y la implementación del **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
+Este documento recopila de manera formal y exhaustiva todas las fuentes teóricas, matemáticas, normativas, metodológicas, estándares industriales y librerías de software que sustentan el diseño y la implementación del **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
 ---
 
@@ -18,6 +18,7 @@ Este documento recopila de manera formal y exhaustiva todas las fuentes teórica
 
 * **Berlekamp, E. R.** (1968). *Algebraic Coding Theory*. McGraw-Hill Book Company.
 * **Chien, R. T.** (1964). Cyclic decoding procedures for Bose-Chaudhuri-Hocquenghem codes. *IEEE Transactions on Information Theory*, 10(4), 357–363. https://doi.org/10.1109/TIT.1964.1053699
+* **Consultative Committee for Space Data Systems (CCSDS).** (2021). *TM Synchronization and Channel Coding* (CCSDS Recommendation for Space Data System Standards, Blue Book 131.0-B-3). NASA / ESA / CCSDS. https://public.ccsds.org/Pubs/131x0b3e1.pdf
 * **Forney, G. D.** (1965). On decoding BCH codes. *IEEE Transactions on Information Theory*, 11(4), 549–557. https://doi.org/10.1109/TIT.1965.1053825
 * **International Telecommunication Union (ITU-T).** (1988). *Recommendation V.41: Code-independent error-control system* (Cyclic Redundancy Code CRC-16-CCITT). International Telecommunication Union. https://www.itu.int/rec/T-REC-V.41
 * **Lin, S., & Costello, D. J.** (2004). *Error Control Coding: Fundamentals and Applications* (2nd ed.). Pearson Prentice Hall.
@@ -31,7 +32,9 @@ Este documento recopila de manera formal y exhaustiva todas las fuentes teórica
 
 ## 3. Protocolos de Red, Control de Flujo y Transporte (ARQ)
 
+* **Bruninga, B.** (2000). *Automatic Position Reporting System (APRS) Protocol Reference* (Version 1.0.1). Tucson Amateur Packet Radio (TAPR). http://www.aprs.org/doc/APRS101.PDF
 * **Comer, D. E.** (2018). *Internetworking with TCP/IP: Principles, Protocols, and Architectures* (6th ed.). Pearson Education.
+* **Fox, T.** (1998). *AX.25 Link Access Protocol for Amateur Packet Radio* (Version 2.2). American Radio Relay League (ARRL) & TAPR. https://www.tapr.org/pdf/AX25_2.2.pdf
 * **Karn, P., & Partridge, C.** (1987). Improving round-trip time estimates in reliable transport protocols. *ACM SIGCOMM Computer Communication Review*, 17(5), 2–7. https://doi.org/10.1145/55483.55484
 * **Paxson, V., Allman, M., Chu, J., & Sargent, M.** (2011). *Computing TCP's Retransmission Timer* (RFC 6298). Internet Engineering Task Force (IETF). https://doi.org/10.17487/RFC6298
 * **Tanenbaum, A. S., & Wetherall, D. J.** (2011). *Computer Networks* (5th ed.). Prentice Hall / Pearson.
@@ -42,6 +45,7 @@ Este documento recopila de manera formal y exhaustiva todas las fuentes teórica
 ## 4. Compresión de Datos, Integridad y Criptografía
 
 * **Collet, Y.** (2011). *LZ4: Extremely fast compression algorithm* (Version 1.9.4) [Computer software]. GitHub. https://github.com/lz4/lz4
+* **Collet, Y.** (2014). *xxHash: Extremely fast non-cryptographic hash algorithm* (Version 0.8.2) [Computer software]. GitHub. https://github.com/Cyan4973/xxHash
 * **Krawczyk, H., Bellare, M., & Canetti, R.** (1997). *HMAC: Keyed-Hashing for Message Authentication* (RFC 2104). Internet Engineering Task Force (IETF). https://doi.org/10.17487/RFC2104
 * **National Institute of Standards and Technology (NIST).** (2015). *Secure Hash Standard (SHS)* (Federal Information Processing Standards Publication FIPS PUB 180-4). U.S. Department of Commerce. https://doi.org/10.6028/NIST.FIPS.180-4
 * **Ziv, J., & Lempel, A.** (1977). A universal algorithm for sequential data compression. *IEEE Transactions on Information Theory*, 23(3), 337–343. https://doi.org/10.1109/TIT.1977.1055714
@@ -58,7 +62,18 @@ Este documento recopila de manera formal y exhaustiva todas las fuentes teórica
 
 ---
 
-## 6. Arquitectura de Software y Metodología de Ingeniería
+## 6. Persistencia Embebida y Bibliotecas de Software
+
+* **Chvatal, J.** (2020). *RadioLib: Universal wireless communication library for Arduino and embedded platforms* (Version 6.4.0) [Computer software]. GitHub. https://github.com/jgromes/RadioLib
+* **Hipp, D. R., Kennedy, D., & Wyrick, C.** (2000). *SQLite: An embedded relational database management system with Write-Ahead Logging (WAL)* (Version 3.42) [Computer software]. SQLite.org. https://www.sqlite.org/
+* **Krekel, H., Oliveira, B., Pfannschmidt, F., Bruynooghe, F., Laugher, B., & Molenaar, R.** (2004). *pytest: Simple powerful testing with Python* (Version 8.0) [Computer software]. pytest.org. https://github.com/pytest-dev/pytest
+* **Liechti, C.** (2001). *pySerial: Python serial port extension* (Version 3.5) [Computer software]. GitHub. https://github.com/pyserial/pyserial
+* **McGugan, W.** (2020). *Rich: Rich text and beautiful formatting in the terminal* (Version 13.7) [Computer software]. GitHub. https://github.com/Textualize/rich
+* **Tushingham, T.** (2015). *reedsolo: Pure-Python Reed-Solomon encoder/decoder with C acceleration* (Version 1.7.0) [Computer software]. PyPI. https://github.com/tomerfiliba/reedsolomon
+
+---
+
+## 7. Arquitectura de Software y Metodología de Ingeniería
 
 * **Free Software Foundation (FSF).** (2007). *GNU General Public License* (Version 3). Free Software Foundation. https://www.gnu.org/licenses/gpl-3.0.en.html
 * **ISO/IEC.** (2011). *Systems and software engineering — Systems and software Quality Requirements and Evaluation (SQuaRE) — System and software quality models* (ISO/IEC Standard N° 25010:2011). International Organization for Standardization. https://www.iso.org/standard/35733.html
