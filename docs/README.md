@@ -8,7 +8,36 @@ PTAC is an open-source, decentralized, and resilient radio-frequency communicati
 
 ## 🧭 Documentation Map
 
-
+```
+docs/
+├── README.md                       # Documentation Index / Navigation Hub
+├── references.md                   # APA 7th Edition Academic Bibliography & Legal Sources
+│
+├── architecture/                   # System design and high-level structure
+│   ├── overview.md                 # 4-layer stack, design philosophy, interfaces & patterns
+│   ├── views_4plus1.md             # Kruchten 4+1 Architectural Views & UML diagrams
+│   ├── tradeoffs_and_atam.md       # ATAM evaluation, sensitivity points, trade-off analysis
+│   └── diagrams/                   # Vector architecture diagrams (SVG)
+│
+├── protocol/                       # Detailed protocol layer specifications
+│   ├── physical_layer.md           # CC1101 RF, 2-GFSK, 433.95 MHz, timings & RF realities
+│   ├── link_layer_fec.md           # Reed-Solomon RS(240,178), CRC-inside-FEC, Interleaving
+│   ├── transport_layer_arq.md      # Selective-Repeat ARQ, EWMA timeout, Session FSM
+│   ├── application_layer.md        # LZ4 compression, SHA-256 integrity, HMAC-SHA256/64
+│   └── packet_specification.md     # Byte-by-byte wire formats, envelopes & UART protocol
+│
+├── hardware/                       # Physical implementation and microcontroller firmware
+│   ├── bom_and_wiring.md           # Bill of Materials (<$50), Pinout Pico ↔ CC1101, Power
+│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.2.0), SPI & FIFO streaming
+│
+├── engineering/                    # Standards, verification and performance evaluation
+│   ├── compliance_and_legal.md     # Chilean RF regulatory framework & "Authenticity without Obfuscation"
+│   ├── testing_and_qa.md           # 4-level test strategy, LoopbackRadio simulator, Pytest suite
+│   └── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
+│
+└── assets/
+    └── slides/                     # Technical presentation decks (PPTX/PDF) and generation scripts
+```
 
 ---
 
@@ -16,14 +45,15 @@ PTAC is an open-source, decentralized, and resilient radio-frequency communicati
 
 | Topic | Specification | Reference Document |
 |---|---|---|
-| **RF Band & Modulation** | 433.95 MHz ISM · 2-GFSK · 250 kbps raw bitrate · TDD | [](protocol/physical_layer.md) |
-| **Error Correction (FEC)** | Reed-Solomon RS(240,178) · Corrects $\le 31$ bytes · 34.8% overhead | [](protocol/link_layer_fec.md) |
-| **Flow Control** | Selective-Repeat ARQ · Window size 8 · Adaptive EWMA timeout | [](protocol/transport_layer_arq.md) |
-| **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [](protocol/application_layer.md) |
-| **Hardware BOM** | Raspberry Pi Zero 2W + Raspberry Pi Pico (RP2040) + CC1101 (< 0 USD) | [](hardware/bom_and_wiring.md) |
-| **Effective Net Throughput** | ~20–25 kbps net (UART ASCII-hex command bridge bottleneck) | [](engineering/benchmarks_and_metrics.md) |
-| **Legal Compliance** | Chilean Ley 18.168 (Art. 36) · Subtel D.S. 523/2006 & Res. Ex. 1985/2017 | [](engineering/compliance_and_legal.md) |
+| **RF Band & Modulation** | 433.95 MHz ISM · 2-GFSK · 250 kbps raw bitrate · TDD | [`protocol/physical_layer.md`](protocol/physical_layer.md) |
+| **Error Correction (FEC)** | Reed-Solomon RS(240,178) · Corrects $\le 31$ bytes · 34.8% overhead | [`protocol/link_layer_fec.md`](protocol/link_layer_fec.md) |
+| **Flow Control** | Selective-Repeat ARQ · Window size 8 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
+| **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [`protocol/application_layer.md`](protocol/application_layer.md) |
+| **Hardware BOM** | Raspberry Pi Zero 2W + Raspberry Pi Pico (RP2040) + CC1101 (< $50 USD) | [`hardware/bom_and_wiring.md`](hardware/bom_and_wiring.md) |
+| **Effective Net Throughput** | ~20–25 kbps net (UART ASCII-hex command bridge bottleneck) | [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
+| **Legal Compliance** | Chilean Ley 18.168 (Art. 36) · Subtel D.S. 523/2006 & Res. Ex. 1985/2017 | [`engineering/compliance_and_legal.md`](engineering/compliance_and_legal.md) |
+| **Academic Bibliography** | Complete APA 7th Edition citations (Legal, FEC, ARQ, Crypto, Systems) | [`references.md`](references.md) |
 
 ---
 
-*Developed by Bruno Moraga Torres · 2026.*
+*Authored by Bruno Moraga Torres · 2026.*

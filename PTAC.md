@@ -890,6 +890,7 @@ Estructura modular y estandarizada de especificaciones técnicas:
 | [`docs/protocol/`](docs/protocol/) | Especificaciones detalladas de Capa Física, Enlace (RS/CRC/Interleaving), Transporte (ARQ) y Aplicación (LZ4/SHA-256). |
 | [`docs/hardware/`](docs/hardware/) | Lista de materiales (BOM < $50 USD), esquemáticos de conexión SPI/UART y guía de firmware RP2040. |
 | [`docs/engineering/`](docs/engineering/) | Marco normativo chileno (Ley 18.168), estrategia de pruebas (4 niveles) y benchmarks de rendimiento. |
+| [`docs/references.md`](docs/references.md) | Bibliografía académica completa y fuentes normativas en formato APA 7ª Edición. |
 | [`docs/assets/`](docs/assets/) | Presentaciones técnicas (PPTX/PDF) y recursos visuales. |
 
 ---
