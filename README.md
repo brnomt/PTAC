@@ -1,8 +1,10 @@
 # 🎯 PTAC - Protocolo de Transmisión de Archivos Críticos
 
-> **A resilient, decentralized, and transparent radio-frequency file transfer system for emergency responders.**
+> **Software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática.
 > 
-> *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed.
+> Disaster coordination is the **motivation / future work**, not the product delivered this term (November / early December 2026).
+> 
+> *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed. SHA-256: match or discard.
 
 ![PTAC](https://img.shields.io/badge/PTAC-Protocol-blue.svg) ![Hardware](https://img.shields.io/badge/Hardware-Pi_Zero_2W_+_Pico-green.svg) ![RF](https://img.shields.io/badge/RF-433.95_MHz-orange.svg)
 
@@ -23,11 +25,11 @@
 
 ## 🌋 Overview
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an embedded RF system designed to guarantee the **integral, decentralized, and transparent** transmission of critical binary files (like tactical maps, structural plans, medical reports) during natural disasters when conventional telecommunications have collapsed.
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) is a **software + lab** proposal: a 4-layer RF file-transfer stack with laboratory validation **up to 100 m at 0 dBm**. It is **not** a fielded SENAPRED radio. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
 
-Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, PTAC uses an advanced 4-layer protocol stack to prioritize data integrity over speed, ensuring that a file received is **identical bit-by-bit** to the file sent, using cryptographic hashes (SHA-256) and Forward Error Correction (Reed-Solomon).
+Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded** (no ≥90% integrity KPI). Reed-Solomon FEC and Selective-Repeat ARQ protect the link. LoRa at SF12 is ~300 bps; **SF7 is ~5.5 kbps and can send files**, just slowly — PTAC does not claim LoRa cannot carry files.
 
-> ⚡ **Effective throughput is ~20-25 kbps**, not the raw 250 kbps. The bottleneck is the UART command channel between the Pi Zero 2W and the RP2040 (115200 baud + hex encoding), not the radio — which has a theoretical air ceiling of ~140 kbps. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento" for the full breakdown.
+> ⚡ Firmware **v0.3.0** (commit `78a5a24`) uses a **binary UART protocol at 921600 baud** (no hex ASCII). Older write-ups quoted ~20-25 kbps assuming hex@115200; those kbps are **stale estimates until measured**. The bottleneck may now be airtime / TDD, not the UART. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
 ---
 
@@ -38,7 +40,7 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 | Component | Role | Specifications |
 |---|---|---|
 | **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
-| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (v0.2.0) to manage real-time SPI communication with the radio. |
+| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (**v0.3.0**) to manage real-time SPI communication with the radio. |
 | **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm (lab mode). |
 
 ### Wiring Diagram (Pico ↔ CC1101)
@@ -53,7 +55,7 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 | `3V3(OUT)` (Pin 36)| `VCC` | Power (3.3V, **DO NOT USE 5V!**) |
 | `GND` (Pin 38)    | `GND`  | Common Ground |
 
-*The Pi Zero 2W connects to the Pi Pico via USB (Serial/UART at 115200 bps).*
+*The Pi Zero 2W connects to the Pi Pico via USB (binary Serial/UART at **921600** bps, firmware v0.3.0).*
 
 ---
 
@@ -76,7 +78,7 @@ Each PTAC node costs under **$50 USD** and consists of three main components:
 
 ### Firmware Setup (Raspberry Pi Pico)
 
-The Pico runs a custom MicroPython firmware (**v0.2.0**) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
+The Pico runs a custom MicroPython firmware (**v0.3.0**, binary UART @ 921600) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
 
 1. **Install MicroPython on the Pico**:
    - Hold the `BOOTSEL` button on the Pico while plugging it into your computer via USB.
@@ -154,7 +156,7 @@ PTAC implements a custom 4-layer OSI-inspired stack tailored for critical RF env
 
 ### 1. Application Layer
 - **Compression**: Files are compressed using LZ4 to reduce airtime.
-- **Integrity**: A complete SHA-256 hash of the *original* file is calculated before transmission.
+- **Integrity**: A complete SHA-256 hash of the *original* file is calculated before transmission. Lab success = exact match; otherwise the file is discarded. `FILE_ACK` is sent only after the hash succeeds (BUG-38).
 - **Metadata**: JSON metadata (name, size, hash) is sent in a dedicated `FILE_META` frame.
 
 ### 2. Transport Layer (ARQ)

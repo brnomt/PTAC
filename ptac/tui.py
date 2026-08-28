@@ -177,7 +177,7 @@ if TEXTUAL_AVAILABLE:
 
                     with Horizontal(classes="row"):
                         yield Label("Baudrate:", classes="label-title")
-                        yield Input(value="115200", id="input_baudrate")
+                        yield Input(value="921600", id="input_baudrate")
 
                     with Horizontal(classes="row"):
                         yield Label("Frequency:", classes="label-title")
@@ -304,7 +304,7 @@ if TEXTUAL_AVAILABLE:
                 baud = int(self.query_one("#input_baudrate", Input).value)
                 timeout_val = float(self.query_one("#input_timeout", Input).value)
             except ValueError:
-                baud = 115200
+                baud = 921600
                 timeout_val = 300.0
 
             comp_id = self.query_one("#comp_select", RadioSet).pressed_button.id

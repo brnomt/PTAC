@@ -21,7 +21,7 @@ Before transmission, files are compressed using **LZ4** in block-linked mode:
 1. **Pre-computation:** Emitting node computes full 256-bit SHA-256 hash over the **original uncompressed file**.
 2. **Metadata Envelope:** Hash is transmitted in the `FILE_META` frame as a 64-character hexadecimal string.
 3. **Post-reconstruction:** Receiving node decompresses data and recalculates SHA-256.
-4. **Validation:** Bit-exact string comparison. Any mismatch immediately generates **Error 0x05** and flags the session as `failed`.
+4. **Validation:** Bit-exact string comparison. **Lab success = 100% SHA-256 match; otherwise the file is discarded** (no ≥90% integrity). Mismatch → **Error 0x05**, session `failed`, and `FILE_ACK` is withheld so TX does not log success (BUG-38).
 
 ---
 

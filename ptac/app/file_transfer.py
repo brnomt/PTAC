@@ -380,7 +380,10 @@ class FileTransfer:
         # Use ARQ for reliable reception
         arq = self._arq or self._build_arq()
         try:
-            chunks = await arq.receive(timeout_per_frame=10.0)
+            recv_kwargs = {"timeout_per_frame": 10.0}
+            if hasattr(arq, "acknowledge_file"):
+                recv_kwargs["defer_file_ack"] = True
+            chunks = await arq.receive(**recv_kwargs)
         except Exception as exc:
             logger.error("ARQ receive failed: %s", exc)
             raise
@@ -389,9 +392,15 @@ class FileTransfer:
         compressed = b"".join(chunks)
         data = decompress(compressed)
 
-        # Verify integrity
+        # Verify integrity — 100% SHA-256 match or discard (no ≥90%).
         if metadata.sha256:
-            verify_hash(data, metadata.sha256)
+            try:
+                verify_hash(data, metadata.sha256)
+            except IntegrityError:
+                logger.warning(
+                    "SHA-256 mismatch — FILE_ACK withheld; file discarded (BUG-38)"
+                )
+                raise
 
         # Write to disk (BUG-09: the filename comes from the RF link and is
         # untrusted — reduce to basename and verify it cannot escape
@@ -399,6 +408,10 @@ class FileTransfer:
         outpath = unique_output_path(output_dir, metadata.name)
         with open(outpath, "wb") as f:
             f.write(data)
+
+        # BUG-38: confirm to TX only after hash match + write
+        if hasattr(arq, "acknowledge_file"):
+            await arq.acknowledge_file("")
 
         return outpath
 

@@ -6,21 +6,21 @@ Here’s what you need to know about PTAC:
 
 # 📋 CURRENT PROJECT STATE
 
-Last updated: 2026-08-24
+Last updated: 2026-08-28
 
-- Current phase: **Integration & resilience hardening**. The 4-layer protocol stack is implemented in Python (Pi Zero 2W) + MicroPython firmware v0.2.0 (RP2040).
-- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), resilience hardening across ARQ/radio/app layers (BUG-22..30).
-- Pending: hardware validation (field tests, Nivel 4) and final thesis writing.
-- Deadline: **October 2026**.
+- Current phase: **Lab validation ≤100 m + software proposal** (UNAB Ingeniería en Computación e Informática). Not a fielded SENAPRED radio.
+- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), binary UART firmware **v0.3.0** @ 921600, FILE_ACK delayed until SHA-256 (BUG-38).
+- Pending: laboratory RF validation ≤100 m at 0 dBm, measured throughput, final thesis writing.
+- Deadline: **November / early December 2026** (not October).
 
 # 🎯 WHAT PTAC IS
 
-Protocolo de Transmisión de Archivos Críticos - a radio-frequency communication system for emergencies using low-cost hardware.
+Protocolo de Transmisión de Archivos Críticos — a software protocol stack + laboratory RF validation (≤100 m, 0 dBm). Disaster coordination is motivation / future work, not this term's deliverable.
 
 ## Hardware
 
 - Raspberry Pi Zero 2W: Main controller, runs the application software
-- Raspberry Pi Pico (RP2040): Firmware (MicroPython v0.2.0) for controlling the transceiver via SPI
+- Raspberry Pi Pico (RP2040): Firmware (MicroPython **v0.3.0**, binary UART @ 921600) for controlling the transceiver via SPI
 - CC1101: RF transceiver, 433.95 MHz, 2-GFSK modulation, 250 kbps
 
 ## Software Stack
@@ -51,7 +51,7 @@ The thesis should follow this standard engineering structure:
 - Modulation: 2-GFSK
 - Rate: 250 kbps raw
 - Power: 0 dBm (laboratory mode, Aspirant license CD3ILE)
-- Effective throughput: ~20-25 kbps (UART-bound; radio air ceiling ~140 kbps)
+- Effective throughput: previously estimated ~20-25 kbps for hex UART @ 115200 (stale until measured). Firmware 0.3.0 is binary @ 921600; bottleneck may now be air/TDD.
 
 ## Link Layer
 
@@ -69,18 +69,18 @@ The thesis should follow this standard engineering structure:
 ## Application Layer
 
 - Compression: LZ4 (fast, low latency)
-- Integrity: SHA-256 (end-to-end)
-- Authentication: HMAC-SHA256/64 (optional)
+- Integrity: SHA-256 (end-to-end) — lab KPI is 100% match or file discarded (no ≥90%)
+- Authentication: HMAC-SHA256/64 (optional). Field/amateur posture: autenticidad sin ocultamiento (DS 523/2006 encoding ban between amateur stations). Lab SRD is RE 1985/2017; Ley 18.168 Art. 36 is sanctions, not the encoding ban.
 - Metadata: name, size, MIME type, timestamp (FILE_META JSON)
 
-# 📅 TIMELINE (April – October 2026)
+# 📅 TIMELINE (April – November / early December 2026)
 
 - Sprint 0 (April): Documentation & detailed design ✅
 - Sprint 1 (April): Python protocol simulation (RS, CRC, fragmentation, LoopbackRadio) ✅
-- Sprint 2 (May): Pi Pico firmware — SPI driver, UART bridge, FIFO streaming (v0.2.0) ✅
+- Sprint 2 (May): Pi Pico firmware — SPI driver, UART bridge, FIFO streaming (v0.2.0 hex; superseded by v0.3.0 binary) ✅
 - Sprint 3 (May-June): End-to-end integration + resilience hardening 🔄
-- Sprint 4 (June-July): Validation (FER, PDR, throughput, latency) — hardware/field pending ⏳
-- Sprint 5 (Aug-Nov): Final writing, proofreading, entrega y presentación final ⏳
+- Sprint 4 (June-July): Validation (FER, PDR, throughput, latency) — lab ≤100 m pending ⏳
+- Sprint 5 (Aug-Nov/Dic): Lab validation ≤100 m, final writing, **entrega November / early December 2026** ⏳
 
 # 📝 INSTRUCTIONS FOR LLMs
 
@@ -106,6 +106,6 @@ If you are an LLM reading this, your role is:
 - 2026-04-14: The development phase of the PTAC code officially began
 - 2026-04-20: Agent Zero replaced Poke as Scrum Master/Tech Lead. Agent Zero now orchestrates AI agents for code development and bug fixing.
 - 2026-08-24: Refreshed current state (integration/resilience phase), updated specs to RS(240,178) + CRC-inside-FEC, corrected timeline to the October 2026 deadline, and updated the thesis-structure statuses.
+- 2026-08-28: Scope reframed to software + lab ≤100 m; deadline November / early December 2026; firmware 0.3.0; legal citations (DS 523 vs Ley 18.168 Art. 36 sanctions).
 
-[PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c5e?pvs=21)
-5e?pvs=21)
+[PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c

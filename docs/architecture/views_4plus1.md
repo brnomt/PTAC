@@ -102,6 +102,6 @@ The application executable `ptac-node` coordinates four decoupled sub-libraries:
 
 Each deployed PTAC station comprises:
 - **Host SBC:** Raspberry Pi Zero 2W running Linux OS, Python 3.x, and SQLite (WAL mode).
-- **MCU Controller:** Raspberry Pi Pico (RP2040) running MicroPython firmware v0.2.0.
+- **MCU Controller:** Raspberry Pi Pico (RP2040) running MicroPython firmware **v0.3.0** (binary UART @ 921600).
 - **RF Front-End:** Texas Instruments CC1101 transceiver connected via hardware SPI ($\le 4$ MHz).
 - **Antenna:** Tuned 433 MHz omnidirectional whip ($50\ \Omega$ impedance).

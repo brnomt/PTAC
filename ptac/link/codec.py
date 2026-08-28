@@ -87,12 +87,14 @@ def crc16_check(data_with_crc: bytes) -> bool:
 # =====================================================================
 
 class ReedSolomonCodec:
-    """Reed-Solomon (255, 193) encoder/decoder.
+    """Reed-Solomon (240, 178) encoder/decoder — shortened RS(255,193).
+
+    Wire ``nsize`` is 240 (not 255).
 
     Parameters
     ----------
     nsym : int
-        Number of parity symbols (default 62 for RS(255,193)).
+        Number of parity symbols (default 62 for RS(240,178)).
     """
 
     def __init__(self, nsym: int = RS_PARITY) -> None:
@@ -167,11 +169,11 @@ class ReedSolomonCodec:
 # =====================================================================
 
 class Interleaver:
-    """Block interleaver / de-interleaver for burst-error protection.
+    """Block interleaver / de-interleaver (intra-codeword only, BUG-39).
 
     Data is written row-by-row into a matrix of *depth* rows and read
-    column-by-column.  This spreads burst errors across multiple RS
-    codewords.
+    column-by-column.  PTAC applies this to a **single** RS codeword, so
+    it does **not** spread bursts across multiple codewords.
 
     Parameters
     ----------

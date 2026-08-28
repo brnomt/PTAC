@@ -8,15 +8,15 @@ PTAC is engineered to operate strictly within the legal and regulatory framework
 
 | Legal Instrument | Entity | Relevance to PTAC |
 |---|---|---|
-| **Ley N° 18.168** | Congreso Nacional / SUBTEL | General Telecommunications Law. **Article 36** strictly forbids encrypted or obfuscated communications on public/amateur bands. |
-| **Decreto Supremo N° 523/2006** | SUBTEL | Radio Amateur Regulations. Governs operation in the 430–440 MHz band under license callsign (e.g., Aspirant CD3ILE). |
-| **Resolución Exenta N° 1985/2017** | SUBTEL | Short Range Devices (Dispositivos de Alcance Reducido). Regulates lab emissions $\le 0$ dBm. |
+| **Ley N° 18.168** | Congreso Nacional / SUBTEL | General Telecommunications Law. **Article 36 is the sanctions regime** (amonestación / multa / caducidad of concesión, permiso or licencia) — **not** the encoding ban. |
+| **Decreto Supremo N° 523/2006** | SUBTEL | Amateur Radio Regulations. Transmissions **between amateur stations** may not be coded to hide meaning. Governs licensed amateur operation (field posture), not automatic to SRD lab mode. |
+| **Resolución Exenta N° 1985/2017** | SUBTEL | Short Range Devices. **Lab regime:** 0 dBm / 1 mW, 430–440 and/or 433.05–434.79 MHz, ≤10 mW, no licence. |
 
 ---
 
 ## 🔓 Paradigm: "Authenticity without Obfuscation"
 
-To reconcile cryptographic security requirements with statutory prohibitions against encryption:
+Lab mode is RE 1985/2017 SRD; the amateur encoding ban (DS 523/2006) applies when operating **as amateur**, not automatically in SRD lab mode. Field/amateur posture remains plaintext authenticity:
 
 ```
 ┌────────────────────────────────────────────────────────────┐

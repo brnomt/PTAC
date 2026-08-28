@@ -6,17 +6,19 @@
 > Carrera: Ingeniería en Computación e Informática — UNAB  
 > Asignaturas: Ingeniería de Software II · Portafolio de Proyecto  
 > Fecha: Mayo 2026  
-> Entrega final: Octubre 2026
+> Entrega final: noviembre / principios de diciembre 2026
 
 ---
 
 ## 📌 RESUMEN EJECUTIVO
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) es un sistema embebido de radiofrecuencia diseñado para permitir la transmisión **íntegra, descentralizada y transparente** de archivos binarios críticos entre equipos de primera respuesta durante catástrofes naturales, cuando las infraestructuras de telecomunicaciones convencionales han colapsado (zonas de "silencio digital").
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **propuesta de stack de software + validación RF de laboratorio (≤100 m a 0 dBm)** para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-El sistema opera en la banda ISM de **433.95 MHz** usando modulación **2-GFSK a 250 kbps**, con un stack de **4 capas** propietarias que priorizan integridad y robustez sobre velocidad. Cada nodo cuesta menos de **USD 50** en componentes y emplea hardware de código abierto ampliamente disponible.
+La coordinación en catástrofes (mapas tácticos, planos, reportes médicos cuando colapsan las redes) es la **motivación y el trabajo futuro**, no el producto de esta entrega. No es un radio SENAPRED desplegado en campo.
 
-**Frase que resume el proyecto:** *"Autenticidad sin Ocultamiento"* — la información viaja en texto plano (cumpliendo la Ley 18.168 chilena), pero es verificable bit a bit mediante hash criptográfico SHA-256.
+El prototipo de laboratorio opera en **433.95 MHz** con **2-GFSK a 250 kbps**, stack de **4 capas**, hardware < **USD 50**/nodo. Un archivo se **acepta solo si el SHA-256 coincide al 100%** con el original; si no, se **descarta**.
+
+**Frase que resume el proyecto:** *"Autenticidad sin Ocultamiento"* — postura de campo / radioaficionado (DS 523/2006): el payload viaja en claro y se verifica bit a bit con SHA-256. En laboratorio el régimen es SRD (RE 1985/2017), no la licencia de aficionado.
 
 ---
 
@@ -32,9 +34,9 @@ En Chile —uno de los países más sísmicos del mundo— terremotos, tsunamis,
 | WiFi | ❌ Colapsa | ✅ | Medio |
 | Starlink | ✅ | ✅ | Muy alto |
 | Radio de voz | ✅ | ❌ (solo audio) | Bajo |
-| LoRaWAN (~300 bps) | ✅ | ❌ (muy lento) | Bajo |
+| LoRa (SF12 ~300 bps / SF7 ~5.5 kbps; sí puede enviar archivos) | ✅ | ❌ (muy lento) | Bajo |
 | Meshtastic | ✅ | ❌ (solo texto corto) | Bajo |
-| **PTAC** | ✅ | ✅ (~20-25 kbps efectivos, ver §Métricas) | **< USD 50/nodo** |
+| **PTAC (lab ≤100 m)** | ✅ | ✅ (SHA-256 match o descarte; throughput a medir, ver §Métricas) | **< USD 50/nodo** |
 
 ### Consecuencias sin PTAC
 - Aislamiento operativo entre Bomberos, Carabineros, SAR y SENAPRED
@@ -82,7 +84,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 | **Integridad** | CRC-16 (hardware) → RS(240,178) corrige → CRC-16 (in-FEC) valida → SHA-256 |
 | **Autenticidad sin ocultamiento** | Payload en texto plano + HMAC-SHA256/64 opcional |
 | **Robustez** | FEC + Interleaving + ARQ selectivo + timeout adaptativo EWMA |
-| **Transparencia** | Cumplimiento estricto de Ley 18.168 chilena |
+| **Transparencia** | Lab: RE 1985/2017 SRD. Campo/aficionado: DS 523/2006 (autenticidad sin ocultamiento). Ley 18.168 Art. 36 = sanciones |
 | **Bajo costo** | < USD 50/nodo, hardware open-source, Python y MicroPython |
 | **Modularidad** | 4 capas independientes con interfaces bien definidas |
 
@@ -105,7 +107,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 ┌─────────────────────────────────────────────┐
 │              NODO PTAC                       │
 │                                              │
-│  ┌──────────────────┐     UART 115200 bps    │
+│  ┌──────────────────┐     UART 921600 binario    │
 │  │ Raspberry Pi      │◄─────────────────────►│
 │  │ Zero 2W           │                       │
 │  │ (Python 3.x)      │     ┌──────────────┐  │
@@ -129,10 +131,10 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 
 | Conexión | Protocolo | Velocidad | Dirección |
 |---|---|---|---|
-| Pi Zero 2W ↔ RP2040 | UART | 115200 bps | Bidireccional |
+| Pi Zero 2W ↔ RP2040 | UART binario | **921600** bps (firmware v0.3.0) | Bidireccional |
 | RP2040 ↔ CC1101 | SPI | ≤4 MHz | Bidireccional |
 | CC1101 ↔ Aire | RF 2-GFSK | 250 kbps | Semi-dúplex TDD |
-| PC Diagnóstico ↔ Nodo | UART via USB | 115200 bps | Bidireccional |
+| PC Diagnóstico ↔ Nodo | UART via USB | 921600 bps (binario) | Bidireccional |
 
 ### Topología de despliegue
 
@@ -225,14 +227,14 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 | **Sync Word** | 0xD391 | 16 bits, robusta contra falsos positivos |
 | **CRC hardware** | CRC-16 | Verificación automática en el CC1101 |
 | **Modo paquete** | Variable packet length (máx 255 B) | PKTLEN=0xFF, PKTCTRL0=0x05; el firmware antepone el byte de longitud |
-| **Alcance estimado** | Varios km (línea de vista — LOS) | Depende de terreno y antena |
+| **Alcance estimado** | Laboratorio ≤100 m a 0 dBm (varios km LOS es futuro — LOS) | Depende de terreno y antena |
 
 ### Justificación de CC1101 vs alternativas
 
 | Transceptor | Ventaja | ¿Por qué no? |
 |---|---|---|
 | CC1101 | Económico, bien documentado, 2-GFSK nativo | — (seleccionado) |
-| SX1276 (LoRa) | Largo alcance | Solo ~300 bps en modo LoRa; modos FSK limitados |
+| SX1276 (LoRa) | Largo alcance | SF12 ~300 bps; **SF7 ~5.5 kbps y sí puede enviar archivos**, solo más lento |
 | Si4463 | Alta potencia (+20 dBm) | Más caro, documentación más escasa |
 
 ### Canalización
@@ -248,11 +250,11 @@ Canales de 200 kHz dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo o
 └──────────┴──────────┴──────────┴──────────┴──────────┘
 ```
 
-Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 245 B. El firmware (v0.2.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
+Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 245 B. El firmware (v0.3.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
 
 ### MCU RP2040
 
-El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, v0.2.0). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART a 115200 bps mediante un protocolo de comandos texto (INIT, TX, RX, RSSI, STATUS, RESET, SLEEP, WAKE, VER, MORSE).
+El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, **v0.3.0**). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART **binario a 921600 bps** (comandos 0x01–0x0A; el protocolo texto/hex ≤0.2.0 quedó obsoleto).
 
 ### Realidades de la Capa Física
 
@@ -421,7 +423,7 @@ El **block interleaver** (depth=16) permuta los bytes *dentro de cada codeword R
 
 ### Dónde corre el decodificador RS
 
-Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Python, librería `reedsolo`) — el RP2040 solo transporta bytes entre la UART y el CC1101 (no implementa FEC). El tiempo de decodificación por bloque es despreciable frente al tiempo en aire del paquete (~8 ms a 250 kbps) y frente al cuello de botella real del sistema: el canal de comandos UART a 115200 bps con payload en hexadecimal (~43 ms por frame de 245 B en cada sentido, ver §Métricas y Rendimiento).
+Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Python, librería `reedsolo`) — el RP2040 solo transporta bytes entre la UART y el CC1101 (no implementa FEC). El tiempo de decodificación por bloque es despreciable frente al tiempo en aire del paquete (~8 ms a 250 kbps) y frente al cuello de botella real del sistema: el presupuesto de aire/TDD. El UART es ahora **binario @ 921600** (firmware v0.3.0); las cifras hex@115200 (~43 ms/frame) son **estimaciones obsoletas hasta medir** (ver §Métricas y Rendimiento).
 
 ---
 
@@ -517,7 +519,7 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 
 - **Clave pre-compartida** (PSK) entre emisor y receptor
 - Autentica al emisor **sin cifrar** el contenido
-- Cumple la Ley 18.168: el payload sigue siendo legible
+- Postura campo/aficionado (DS 523/2006): el payload sigue siendo legible; lab es SRD (RE 1985)
 - Longitud: 64 bits (8 bytes) de tag HMAC
 
 ### Metadatos de archivo (FileMetadata JSON)
@@ -572,8 +574,8 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
 10. Espera ACK/NACK (timeout adaptativo)
 11. Si NACK o timeout: retransmitir    ──→ máx 5 reintentos
 12. FILE_END al completar todos los fragmentos ──→ retransmisión hasta FILE_ACK (máx 5, BUG-22)
-13. FILE_ACK confirma la recepción a nivel transporte — la verificación
-    SHA-256 del receptor es posterior (ver BUG-38 en Limitaciones)
+13. FILE_ACK se envía **después** de que el SHA-256 coincida (BUG-38) — la verificación
+    si el hash falla el archivo se descarta y el TX no registra éxito
 14. Registro en SQLite (sessions, transfer_logs, metrics)
 ```
 
@@ -594,12 +596,12 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
                                      ──→ si falla: trama perdida (ARQ retransmite)
 6. Envío ACK (re-ACK si la trama es duplicada)
 7. Almacenamiento en buffer de recepción (ordenado por nº secuencia)
-8. FILE_END (o buffer contiguo completo, BUG-22) → FILE_ACK a nivel transporte
+8. FILE_END (o buffer contiguo completo, BUG-22) → FILE_ACK diferido hasta SHA-256
 9. Reensamblaje de fragmentos
 10. Descompresión LZ4
 11. Cálculo y verificación SHA-256 (igualdad exacta de 256 bits)
                                      ──→ si mismatch: Error 0x05 (la sesión RX queda
-                                         failed; el TX ya recibió FILE_ACK — BUG-38)
+                                         failed; FILE_ACK se retiene — BUG-38)
 12. Registro en SQLite
 ```
 
@@ -660,13 +662,13 @@ PTAC opera bajo la legislación chilena de telecomunicaciones:
 
 | Norma | Relevancia para PTAC |
 |---|---|
-| **Ley 18.168** — Ley General de Telecomunicaciones | Marco legal general. El Artículo 36 prohíbe codificación/encriptación en bandas libres. |
-| **Decreto Supremo 523/2006** — Reglamento de Radioaficionados | Define requisitos de licencia para operar en 433.95 MHz. |
-| **Resolución Exenta 1985/2017** — Equipos de Alcance Reducido | Establece límites de potencia para dispositivos de corto alcance. |
+| **Ley 18.168** — Ley General de Telecomunicaciones | Marco general. El **Art. 36° es sancionatorio** (amonestación / multa / caducidad), **no** la prohibición de cifrado. |
+| **Decreto Supremo 523/2006** — Reglamento de Radioaficionados | Prohíbe transitar **codificado para ocultar el significado** entre estaciones de aficionados. Aplica en modo amateur/campo, no automáticamente al laboratorio SRD. |
+| **Resolución Exenta 1985/2017** — Equipos de Alcance Reducido | Régimen de **laboratorio**: 0 dBm / 1 mW, 430–440 y/o 433,05–434,79 MHz, ≤10 mW, sin licencia. |
 
 ### Paradigma de "Autenticidad sin Ocultamiento"
 
-Para cumplir con la prohibición de cifrado:
+Postura de **campo / radioaficionado** (DS 523/2006). En **laboratorio** PTAC opera como SRD (RE 1985/2017); el ban amateur **no se activa automáticamente**. Igual se mantiene el diseño en claro:
 
 - ✅ Payload en **texto plano** (legible por cualquier receptor en la frecuencia)
 - ✅ **SHA-256** para verificar integridad (no oculta el contenido, solo lo verifica)
@@ -684,15 +686,15 @@ Para cumplir con la prohibición de cifrado:
 |---|---|
 | Raw bitrate (aire) | 250 kbps |
 | Eficiencia de enlace (138 B payload / 245 B por cable) | 56.3% |
-| **Cuello de botella real** | UART 115200 bps con payload en hex (~2× tamaño): ~43 ms por frame de 245 B en cada sentido |
-| Throughput efectivo estimado (canal limpio) | **~20-25 kbps** |
+| UART actual | **Binario @ 921600** (firmware v0.3.0); ya no hay overhead hex ASCII |
+| Throughput hex@115200 (histórico) | **~20-25 kbps** — estimación **obsoleta hasta medir** el path binario |
 | Throughput efectivo estimado (canal degradado) | **~10-20 kbps** |
 
-> Estas cifras son **estimaciones teóricas**: la validación en hardware está pendiente (BUG-37 se corrigió en firmware v0.2.0; las pruebas de campo son Nivel 4). El límite teórico del aire sería ~140 kbps (56.3% de 250 kbps), pero el canal de comandos UART entre el Pi Zero y el RP2040 domina el presupuesto de tiempo por frame.
+> Estas cifras son **estimaciones teóricas**: la validación en hardware está pendiente (firmware vigente es **0.3.0 binario @ 921600**). El límite teórico del aire sería ~140 kbps (56.3% de 250 kbps). Las cifras ~20-25 kbps **preciaban hex @ 115200** y son obsoletas hasta una medición de laboratorio; el cuello puede ser ahora **aire / TDD**.
 
 ### Tiempo estimado de transmisión
 
-| Tamaño de archivo | LZ4 (30%) | Tiempo estimado @ ~20 kbps |
+| Tamaño de archivo | LZ4 (30%) | Tiempo *histórico* @ ~20 kbps (hex@115200; no medido en binario) |
 |---|---|---|
 | 500 KB | 350 KB | ~2.5 minutos |
 | 1 MB | 700 KB | ~5 minutos |
@@ -704,15 +706,15 @@ Para cumplir con la prohibición de cifrado:
 
 | Tecnología | Throughput efectivo | PTAC es... |
 |---|---|---|
-| LoRa (SF12) | ~300 bps | **~70× más rápido** |
-| LoRa (SF7) | ~5.5 kbps | **~4× más rápido** |
+| LoRa (SF12) | ~300 bps (sí puede enviar archivos, muy lento) | ~70× si se confirmara ~20 kbps (aún no medido en binario) |
+| LoRa (SF7) | **~5.5 kbps** (LoRa **sí** envía archivos a SF7) | ~4× bajo la misma salvedad |
 | Meshtastic | ~1-3 kbps | **~8-20× más rápido** |
 
 ### Métricas de calidad objetivo
 
 | Métrica | Laboratorio | Campo |
 |---|---|---|
-| Integridad (SHA-256 match) | ≥ 98% | ≥ 90% |
+| Integridad (SHA-256) | **100% match o archivo descartado** | N/A esta entrega (campo = futuro) |
 | Packet Delivery Ratio (PDR) | ≥ 98% | ≥ 95% |
 | Frame Error Rate (FER) | ≤ 2% | ≤ 5% |
 | Corrección RS exitosa | 100% (≤31 errores) | ≥ 95% |
@@ -746,7 +748,7 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 | **Sprint 2** | Mayo (Sem 6-8) | 3 sem | Firmware Pi Pico para CC1101, driver SPI, frames físicos |
 | **Sprint 3** | Mayo-Jun (Sem 9-11) | 3 sem | Integración end-to-end Pi Zero 2W ↔ Pi Pico, primeras transferencias |
 | **Sprint 4** | Junio (Sem 12-14) | 3 sem | Validación formal (FER, PDR, throughput, latencia) |
-| **Sprint 5** | Jun-Jul (Sem 15-18) | 4 sem | Escritura final de tesis, revisión y entrega |
+| **Sprint 5** | Ago–Nov/Dic 2026 | — | Validación lab ≤100 m, escritura final, **entrega Nov/Dic 2026** |
 
 **Buffer:** 2 semanas distribuidas para absorber imprevistos de hardware.
 
@@ -841,9 +843,9 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 | Requiere licencia de radioaficionado | Barrera de entrada legal en Chile |
 | Canal único fijo | Sin frequency hopping ni selección dinámica de canal |
 | Interleaving intra-codeword (BUG-39) | Sin protección real contra ráfagas largas hoy; requiere interleaving multi-codeword (v2.0) |
-| FILE_ACK es de nivel transporte (BUG-38) | El TX registra éxito aunque la verificación SHA-256 del RX falle después |
-| Throughput limitado por el UART en hex (~20-25 kbps) | El enlace aéreo de 250 kbps queda infrautilizado; un canal binario (o SPI directo) mejoraría ~5× |
-| Validación en hardware pendiente | BUG-37 (firmware v0.2.0) corrigió el path TX/RX del CC1101; las pruebas de campo (Nivel 4) siguen pendientes |
+| FILE_ACK vs SHA-256 (BUG-38) | **Corregido en el path de aplicación:** FILE_ACK se envía solo si el hash coincide; si no, el archivo se descarta y el TX no registra éxito. El ARQ unitario (`defer_file_ack=False`) sigue ACKeando a nivel transporte. |
+| Throughput: cifras hex@115200 ~20-25 kbps | **Obsoletas hasta medir.** Firmware 0.3.0 es binario @ 921600; el cuello puede ser aire/TDD. |
+| Alcance de esta entrega | **Lab ≤100 m a 0 dBm.** Varios km LOS y radio SENAPRED de campo son trabajo futuro. |
 
 ### Trabajo futuro
 
@@ -856,7 +858,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 - **v2.0:** Migración a banda 868 MHz (sin requisito de licencia en Chile)
 - **v2.0:** FEC convolucional por hardware del CC1101 como capa adicional
 - **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39)
-- **v2.0:** Canal UART binario (sin hex) o SPI directo para superar el cuello de botella de ~20 kbps
+- **Hecho (firmware 0.3.0):** UART binario @ 921600 (sin hex). Queda **medir** throughput en lab ≤100 m
 - **Futuro:** Soporte para broadcast (1 TX → múltiples RX simultáneos)
 - **Futuro:** Compresión con pérdida controlada para imágenes
 - **Futuro:** Modo "batería baja" con reducción de potencia y velocidad
@@ -873,7 +875,7 @@ El protocolo de 4 capas implementado como librerías independientes. Contiene lo
 
 ### `firmware/` — Firmware RP2040 en MicroPython
 
-Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, v0.2.0). Controla el CC1101 vía SPI —incluido el streaming de las FIFOs de 64 B para paquetes de hasta 255 B (BUG-37)— y expone comandos por UART (115200 bps) para que el Pi Zero 2W envíe y reciba paquetes. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos.
+Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, **v0.3.0**). Controla el CC1101 vía SPI —incluido el streaming de las FIFOs de 64 B para paquetes de hasta 255 B (BUG-37)— y expone un protocolo UART **binario a 921600 bps**. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos.
 
 ### `tests/` — Pruebas automatizadas
 
@@ -889,7 +891,7 @@ Estructura modular y estandarizada de especificaciones técnicas:
 | [`docs/architecture/`](docs/architecture/) | Arquitectura de 4 capas, Vistas 4+1 de Kruchten, evaluación ATAM y diagramas vectoriales. |
 | [`docs/protocol/`](docs/protocol/) | Especificaciones detalladas de Capa Física, Enlace (RS/CRC/Interleaving), Transporte (ARQ) y Aplicación (LZ4/SHA-256). |
 | [`docs/hardware/`](docs/hardware/) | Lista de materiales (BOM < $50 USD), esquemáticos de conexión SPI/UART y guía de firmware RP2040. |
-| [`docs/engineering/`](docs/engineering/) | Marco normativo chileno (Ley 18.168), estrategia de pruebas (4 niveles) y benchmarks de rendimiento. |
+| [`docs/engineering/`](docs/engineering/) | Marco normativo chileno (Ley 18.168 Art. 36 = sanciones; DS 523 = ban amateur; RE 1985 = lab SRD), pruebas y benchmarks. |
 | [`docs/references.md`](docs/references.md) | Bibliografía académica completa y fuentes normativas en formato APA 7ª Edición. |
 | [`docs/assets/`](docs/assets/) | Presentaciones técnicas (PPTX/PDF) y recursos visuales. |
 

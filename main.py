@@ -456,6 +456,10 @@ class PTACNode:
 
         try:
             await arq.send(chunks, session_id=session_id)
+            logger.info(
+                "FILE_ACK received — RX confirmed SHA-256 (ACK delayed "
+                "until hash match; BUG-38)"
+            )
             arq_metrics = arq.get_metrics()
             frames_sent += arq_metrics["frames_sent"]
             frames_acked += arq_metrics["frames_acked"]
@@ -663,6 +667,7 @@ class PTACNode:
             timeout_per_frame=10.0,
             session_id=session_id,
             expected_total=expected_chunks,
+            defer_file_ack=True,
         )
         logger.info("Received %d data chunks", len(chunks))
 
@@ -676,10 +681,16 @@ class PTACNode:
         )
 
         # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
+        # Lab KPI: 100% SHA-256 match or the file is discarded (no ≥90%).
+        # FILE_ACK is deferred until this succeeds (BUG-38).
         if sha256:
             actual_hash = hashlib.sha256(data).hexdigest()
             if not hmac_module.compare_digest(actual_hash, sha256):
                 self.session_mgr.close_session(session_id, status="failed")
+                logger.warning(
+                    "SHA-256 mismatch — FILE_ACK withheld; TX will not "
+                    "record success (BUG-38). File discarded."
+                )
                 raise IntegrityError(
                     f"SHA-256 mismatch: expected {sha256[:16]}… "
                     f"got {actual_hash[:16]}… (Error 0x05)"
@@ -697,6 +708,9 @@ class PTACNode:
                     logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
                 else:
                     self.session_mgr.close_session(session_id, status="failed")
+                    logger.warning(
+                        "HMAC mismatch — FILE_ACK withheld; file discarded (BUG-38)"
+                    )
                     raise IntegrityError(
                         "HMAC-SHA256/64 verification FAILED — "
                         "sender authenticity cannot be confirmed (Error 0x06)"
@@ -710,6 +724,9 @@ class PTACNode:
         with open(outpath, "wb") as f:
             f.write(data)
         logger.info("File saved: %s", outpath)
+
+        # ── 8b. FILE_ACK only after SHA-256 (+ HMAC) and disk write (BUG-38)
+        await arq.acknowledge_file(session_id)
 
         # ── 9. Metrics ──
         end_time = time.time()

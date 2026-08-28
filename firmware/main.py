@@ -114,10 +114,13 @@ def send_err(msg: str) -> None:
 
 # ── Command handlers ────────────────────────────────────────────────────────
 
-def cmd_init():
+def cmd_init(_payload=b""):
     """Initialize the CC1101 with PTAC configuration."""
     info = radio.initialize()
-    return f"INIT partnum=0x{info['partnum']:02X} version=0x{info['version']:02X} marcstate={info['marcstate']}"
+    send_ok(
+        f"INIT partnum=0x{info['partnum']:02X} version=0x{info['version']:02X} "
+        f"marcstate={info['marcstate']}".encode("utf-8")
+    )
 
 
 def cmd_tx(payload: bytes):
@@ -150,37 +153,37 @@ def cmd_rx(payload: bytes):
         send_err(f"RX {e}")
 
 
-def cmd_rssi():
+def cmd_rssi(_payload=b""):
     """Read RSSI."""
     raw, dbm = radio.get_rssi()
     send_ok(f"RSSI raw={raw} dbm={dbm:.1f}".encode("utf-8"))
 
 
-def cmd_status():
+def cmd_status(_payload=b""):
     """Read MARCSTATE."""
     state, name = radio.get_marcstate()
     send_ok(f"STATUS marcstate={name} ({state})".encode("utf-8"))
 
 
-def cmd_reset():
+def cmd_reset(_payload=b""):
     """Reset the CC1101."""
     radio.reset()
     send_ok(b"RESET")
 
 
-def cmd_sleep():
+def cmd_sleep(_payload=b""):
     """Put CC1101 to sleep."""
     radio.sleep()
     send_ok(b"SLEEP")
 
 
-def cmd_wake():
+def cmd_wake(_payload=b""):
     """Wake CC1101."""
     radio.wake()
     send_ok(b"WAKE")
 
 
-def cmd_ver():
+def cmd_ver(_payload=b""):
     """Firmware version."""
     send_ok(FIRMWARE_VERSION.encode("utf-8"))
 
@@ -210,7 +213,11 @@ HANDLERS = {
 
 
 def dispatch(cmd: int, payload: bytes) -> None:
-    """Execute a command handler and send its response."""
+    """Execute a command handler and send its response.
+
+    Always passes *payload*; no-arg handlers accept ``_payload=b""`` and
+    ignore it so INIT/RSSI/STATUS/RESET/SLEEP/WAKE/VER do not TypeError.
+    """
     handler = HANDLERS.get(cmd)
     if handler is None:
         send_err(f"unknown command: {cmd}")

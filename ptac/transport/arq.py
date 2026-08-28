@@ -213,6 +213,8 @@ class SelectiveRepeatARQ:
 
         # Session state machine
         self._session_state = SessionState.IDLE
+        self._file_end_seq = 0  # seq of FILE_END / FILE_ACK (BUG-38)
+        self._rx_session_id = ""  # last accepted RX session_id (BUG-38)
 
     # ── Sender ────────────────────────────────────────────────────────
 
@@ -230,8 +232,9 @@ class SelectiveRepeatARQ:
         if the whole session exceeds *session_timeout* seconds.
 
         Once every chunk is ACKed, FILE_END is transmitted and confirmed
-        with FILE_ACK (bounded retries, BUG-22); :class:`TransportError`
-        is raised if the receiver never confirms end-of-transfer.
+        with FILE_ACK (bounded retries, BUG-22).  On the application path
+        the receiver delays FILE_ACK until SHA-256 matches (BUG-38).
+        :class:`TransportError` is raised if the receiver never confirms.
         Frames carrying a foreign ``session_id`` are ignored throughout
         (BUG-23).
         """
@@ -548,6 +551,7 @@ class SelectiveRepeatARQ:
         max_consecutive_timeouts: int = 50,
         session_id: str = "",
         expected_total: int = -1,
+        defer_file_ack: bool = False,
     ) -> list[bytes]:
         """Receive frames using selective-repeat ARQ.
 
@@ -565,6 +569,10 @@ class SelectiveRepeatARQ:
             completes the transfer even if FILE_END was lost (BUG-22);
             FILE_END then acts as a hint rather than a single point of
             failure.  -1 disables the check (legacy behaviour).
+        defer_file_ack : bool
+            If True, do not send FILE_ACK (or linger) here.  The caller
+            must invoke :meth:`acknowledge_file` after SHA-256 succeeds
+            (BUG-38).  Default False keeps ARQ unit tests unchanged.
 
         Returns in-order payloads as a list.
         """
@@ -589,6 +597,7 @@ class SelectiveRepeatARQ:
                     "All %d expected chunks received contiguously — "
                     "completing without waiting for FILE_END", expected_total,
                 )
+                self._file_end_seq = expected_total
                 break
             if time.monotonic() - last_progress > progress_budget:
                 raise TransportError(
@@ -619,6 +628,7 @@ class SelectiveRepeatARQ:
                 )
                 continue
             last_progress = time.monotonic()
+            self._rx_session_id = frame.session_id
 
             if frame.frame_type == FrameType.FILE_META:
                 # BUG-31: the sender retransmits FILE_META until it sees a
@@ -646,15 +656,18 @@ class SelectiveRepeatARQ:
                         self._recv_expected, expected_total,
                     )
                     continue
-                # Signal end of transfer
-                await self._send_frame_bytes(
-                    ARQFrame(
-                        frame_type=FrameType.FILE_ACK,
-                        seq=frame.seq,
-                        payload=b"END",
-                        session_id=frame.session_id,
-                    ).to_bytes()
-                )
+                self._file_end_seq = frame.seq
+                self._file_end_session_id = frame.session_id
+                # BUG-38: application path defers FILE_ACK until SHA-256.
+                if not defer_file_ack:
+                    await self._send_frame_bytes(
+                        ARQFrame(
+                            frame_type=FrameType.FILE_ACK,
+                            seq=frame.seq,
+                            payload=b"END",
+                            session_id=frame.session_id,
+                        ).to_bytes()
+                    )
                 break
             elif frame.frame_type in (FrameType.DATA, FrameType.FILE_DATA):
                 # BUG-07: a frame behind the window is a *duplicate* of one
@@ -702,7 +715,8 @@ class SelectiveRepeatARQ:
         # Without this, a single lost FILE_ACK would make the sender
         # exhaust its retries and fail a transfer the receiver has
         # already completed — the exact node-state desync BUG-22 reports.
-        await self._answer_file_end_retries(session_id)
+        if not defer_file_ack:
+            await self._answer_file_end_retries(session_id)
 
         # Assemble in-order payloads
         seq = 0
@@ -711,6 +725,24 @@ class SelectiveRepeatARQ:
             seq += 1
 
         return result
+
+    async def acknowledge_file(self, session_id: str = "") -> None:
+        """Send FILE_ACK after application SHA-256 succeeds (BUG-38).
+
+        Emits one FILE_ACK immediately so the sender does not wait for a
+        FILE_END retry, then lingers to answer retransmitted FILE_ENDs.
+        """
+        sid = session_id or getattr(self, "_file_end_session_id", "") or getattr(self, "_rx_session_id", "")
+        await self._send_frame_bytes(
+            ARQFrame(
+                frame_type=FrameType.FILE_ACK,
+                seq=self._file_end_seq,
+                payload=b"END",
+                session_id=sid,
+            ).to_bytes()
+        )
+        logger.info("FILE_ACK sent after SHA-256 verification (BUG-38)")
+        await self._answer_file_end_retries(sid)
 
     async def _answer_file_end_retries(self, session_id: str) -> None:
         """Linger after completion to (re)answer FILE_END with FILE_ACK.

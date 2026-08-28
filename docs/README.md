@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an open-source, decentralized, and resilient radio-frequency communication system designed for emergency first responders operating in digital silence zones following natural disasters.
+PTAC is a **software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática. Disaster coordination is motivation / future work, not this term's delivered product.
 
 ---
 
@@ -28,7 +28,7 @@ docs/
 │
 ├── hardware/                       # Physical implementation and microcontroller firmware
 │   ├── bom_and_wiring.md           # Bill of Materials (<$50), Pinout Pico ↔ CC1101, Power
-│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.2.0), SPI & FIFO streaming
+│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.3.0 binary UART @ 921600)
 │
 ├── engineering/                    # Standards, verification and performance evaluation
 │   ├── compliance_and_legal.md     # Chilean RF regulatory framework & "Authenticity without Obfuscation"
@@ -50,8 +50,8 @@ docs/
 | **Flow Control** | Selective-Repeat ARQ · Window size 8 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
 | **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [`protocol/application_layer.md`](protocol/application_layer.md) |
 | **Hardware BOM** | Raspberry Pi Zero 2W + Raspberry Pi Pico (RP2040) + CC1101 (< $50 USD) | [`hardware/bom_and_wiring.md`](hardware/bom_and_wiring.md) |
-| **Effective Net Throughput** | ~20–25 kbps net (UART ASCII-hex command bridge bottleneck) | [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
-| **Legal Compliance** | Chilean Ley 18.168 (Art. 36) · Subtel D.S. 523/2006 & Res. Ex. 1985/2017 | [`engineering/compliance_and_legal.md`](engineering/compliance_and_legal.md) |
+| **Effective Net Throughput** | hex@115200 ~20-25 kbps is **stale**; binary UART @ 921600 unmeasured | [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
+| **Legal Compliance** | Lab: RE 1985/2017 SRD. Amateur encoding ban: DS 523/2006. Ley 18.168 Art. 36 = **sanctions** | [`engineering/compliance_and_legal.md`](engineering/compliance_and_legal.md) |
 | **Academic Bibliography** | Complete APA 7th Edition citations (Legal, FEC, ARQ, Crypto, Systems) | [`references.md`](references.md) |
 
 ---

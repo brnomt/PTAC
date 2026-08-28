@@ -11,7 +11,7 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 ### Prioritized Quality Attributes
 1. **Integrity (Priority: Critical):** Guarantee 100% bit-exact correctness of transmitted files.
 2. **Robustness / Fault Tolerance (Priority: High):** Tolerate burst noise, fading, and packet loss in degraded sub-GHz channels.
-3. **Performance (Priority: Medium):** Maintain acceptable transfer times ($\sim 20-25$ kbps net throughput) within hardware constraints.
+3. **Performance (Priority: Medium):** Lab transfers within hardware constraints. ~20-25 kbps was the **hex@115200** estimate; firmware 0.3.0 is binary @ 921600 (unmeasured).
 
 ---
 
@@ -22,15 +22,15 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 - **Trade-Off (T1: Integrity vs. Performance):**
   The code introduces a **34.8% airtime overhead**. While a lighter code such as RS(255,223) (overhead 14.3%) would increase raw data throughput, it halves error tolerance from 31 to 16 bytes. Given disaster conditions, PTAC intentionally trades throughput for maximum forward error recovery.
 
-### Sensitivity Point SP2: UART ASCII Hex Bridge
-- **Configuration:** Pi Zero 2W $\leftrightarrow$ RP2040 UART link at 115200 bps with hexadecimal string payload encoding.
+### Sensitivity Point SP2: UART Bridge (hex historical → binary current)
+- **Configuration:** Pi Zero 2W $\leftrightarrow$ RP2040 **binary** UART at **921600** bps (firmware v0.3.0). The ASCII-hex @ 115200 path is obsolete.
 - **Trade-Off (T2: Robustness vs. Wire Throughput):**
-  ASCII hex encoding doubles the byte count transmitted across UART ($\sim 43$ ms per 245-byte frame in each direction), becoming the primary bottleneck of the system ($\sim 20-25$ kbps effective net throughput vs $\sim 140$ kbps theoretical RF ceiling). This trade-off ensures zero frame synchronization corruption over asynchronous serial during rapid prototyping.
+  ASCII hex encoding doubles the byte count transmitted across UART ($\sim 43$ ms per 245-byte frame in each direction), was the primary bottleneck ($\sim 20-25$ kbps vs $\sim 140$ kbps RF ceiling). With binary @ 921600 that UART tax is gone; the bottleneck **may now be airtime / TDD**. Re-measure before quoting kbps.
 
 ### Sensitivity Point SP3: Plaintext Payload with Cryptographic Signatures
 - **Configuration:** Plaintext payload + SHA-256 hash + optional HMAC-SHA256/64 tag.
 - **Trade-Off (T3: Legal Compliance vs. Confidentiality):**
-  Chilean telecommunications law (Ley 18.168) strictly prohibits encrypted communications over open radio bands. PTAC adopts the paradigm of **"Authenticity without Obfuscation"**, foregoing secrecy to achieve 100% legal deployment while preventing tampering.
+  The amateur encoding ban (must not code to hide meaning between amateur stations) is **DS 523/2006**, not Ley 18.168 Art. 36 (Art. 36 is **sanctions**: amonestación / multa / caducidad). Lab operation is **RE 1985/2017 SRD**; the amateur ban does not automatically apply to SRD lab mode. Field/amateur posture remains **"Authenticity without Obfuscation"**.
 
 ---
 
@@ -43,4 +43,4 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 | **INT-03** | Up to 31 byte errors per block | High RF interference | RS decoder corrects all 31 bytes via Berlekamp-Massey. | 100% block recovery ($t \le 31$). |
 | **ROB-01** | 5% random packet loss | Degraded RF channel | Selective-Repeat ARQ retransmits only lost frames. | 100% file reassembly; $\le 5$ retries/pkt. |
 | **ROB-02** | Intermittent channel latency | Mobile tactical link | EWMA timeout dynamically adjusts RTO ($SRTT + 4\cdot RTTVAR$). | Spurious timeouts $< 1\%$. |
-| **PERF-01** | 1 MB compressed file TX | Lab loopback / RF link | File transferred and verified in $\sim 5$ minutes ($\sim 20-25$ kbps net). | Throughput within $20-25$ kbps range. |
+| **PERF-01** | 1 MB compressed file TX | Lab loopback / RF link | File transferred and verified in $\sim 5$ minutes ($\sim 20-25$ kbps net). | Hash match 100%; kbps recorded, not assumed (hex 20-25 is stale). |
