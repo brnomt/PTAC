@@ -1,3 +1,4 @@
+# ── Python ──────────────────────────────────────────────────────────
 __pycache__/
 *.pyc
 *.pyo
@@ -8,29 +9,34 @@ venv/
 .venv/
 env.bak/
 venv.bak/
+.pytest_cache/
 
-# Project specifics
+# ── Databases & runtime state ───────────────────────────────────────
 *.db
 *.db-shm
 *.db-wal
+
+# ── Generated output / artefacts ────────────────────────────────────
 metrics/
 received/
 test_received/
+*.bin
+premortem/
+
+# NOTE: *.json is intentionally ignored because current JSON files are
+# generated metrics/output. If you ever add a JSON that must be versioned
+# (e.g. a config schema), force-add it with:  git add -f path/to/file.json
 *.json
-.pytest_cache/
+
+# ── Tooling / editor / local caches ─────────────────────────────────
 .codegraph/
 .commandcode/
+.cursor/
 /DOCS/node_modules
-__pycache__/
-*.bin
 
-# Temporary test files (root only — tests/test_*.py are real suite files)
+# ── Temporary test scratch files (root only) ────────────────────────
+# NOTE: this ignores test_*.py at the repo ROOT only. The real suite in
+# tests/ (tests/test_*.py) is NOT affected by the leading slash.
 /test_*.py
 test.txt
 tmp*.bin
-
-# Generated reports
-premortem/
-.cursor/
-*.pyc
-*__pycache__*
