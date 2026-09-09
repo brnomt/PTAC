@@ -35,20 +35,8 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from ptac import __version__
+from ptac import config as cfg
 from ptac.config import (
-    ARQ_ACK_TIMEOUT_MS,
-    ARQ_FILE_END_MAX_RETRIES,
-    COMPRESSION_ALGO,
-    DEFAULT_DB_PATH,
-    HMAC_ENABLED,
-    HMAC_KEY,
-    MAX_FILE_SIZE,
-    METRICS_DIR,
-    PAYLOAD_MAX_SIZE,
-    PICO_UART_BAUDRATE,
-    PICO_UART_PORT,
-    RECEIVE_DIR,
-    USE_LOOPBACK,
     ErrorCode,
     FrameType,
     SessionInfo,
@@ -137,7 +125,7 @@ def decompress_data(data: bytes, algo: str = "lz4") -> bytes:
 def create_radio(
     use_loopback: bool = False,
     port: str = "auto",
-    baudrate: int = PICO_UART_BAUDRATE,
+    baudrate: Optional[int] = None,
     loopback_role: str = "pair",
     loopback_port: int = 17012,
 ):
@@ -183,7 +171,10 @@ def create_radio(
         if port == "auto":
             port = detect_pico_port()
             logger.info("Auto-detected Pico port: %s", port)
-        radio = PicoCC1101Radio(port=port, baudrate=baudrate)
+        radio = PicoCC1101Radio(
+            port=port,
+            baudrate=baudrate if baudrate is not None else cfg.PICO_UART_BAUDRATE,
+        )
         return radio, None
 
 
@@ -218,10 +209,10 @@ class PTACNode:
     def __init__(
         self,
         radio,
-        db_path: str = DEFAULT_DB_PATH,
+        db_path: Optional[str] = None,
         compression: str = "lz4",
         hmac_key: bytes = b"",
-        receive_dir: str = RECEIVE_DIR,
+        receive_dir: Optional[str] = None,
         skip_syn: bool = False,
         enforce_size_limit: bool = True,
         meta_max_retries: Optional[int] = None,
@@ -230,7 +221,7 @@ class PTACNode:
         self.radio = radio
         self.compression = compression
         self.hmac_key = hmac_key
-        self.receive_dir = receive_dir
+        self.receive_dir = receive_dir if receive_dir is not None else cfg.RECEIVE_DIR
         # Simplex mode (card #19): TX omits SESSION_OPEN, RX listens
         # directly for FILE_META.  Multi-sender collision risk is on
         # the operator — there is no channel arbitration.
@@ -239,8 +230,8 @@ class PTACNode:
         # BUG-31: FILE_META handshake budget.  Same failure class as the
         # FILE_END handshake (one lost frame must not kill a transfer),
         # so it reuses that retry count by default.
-        self._meta_max_retries = meta_max_retries or ARQ_FILE_END_MAX_RETRIES
-        self._meta_ack_timeout = meta_ack_timeout or (ARQ_ACK_TIMEOUT_MS / 1000.0)
+        self._meta_max_retries = meta_max_retries or cfg.ARQ_FILE_END_MAX_RETRIES
+        self._meta_ack_timeout = meta_ack_timeout or (cfg.ARQ_ACK_TIMEOUT_MS / 1000.0)
 
         # Lazy imports to avoid circular deps
         from ptac.link.codec import LinkFrame, ReedSolomonCodec, Interleaver
@@ -253,7 +244,9 @@ class PTACNode:
         self._SelectiveRepeatARQ = SelectiveRepeatARQ
         self._generate_session_id = generate_session_id
 
-        self.session_mgr = SessionManager(db_path=db_path)
+        self.session_mgr = SessionManager(
+            db_path=db_path if db_path is not None else cfg.DEFAULT_DB_PATH
+        )
         self.flow_ctrl = FlowController()
 
     def close(self) -> None:
@@ -265,14 +258,14 @@ class PTACNode:
 
     def _check_size_limit(self, file_size: int) -> None:
         """Enforce MAX_FILE_SIZE unless the lab toggle disabled it (card #20)."""
-        if file_size <= MAX_FILE_SIZE:
+        if file_size <= cfg.MAX_FILE_SIZE:
             return
         if self.enforce_size_limit:
             raise ValueError(
-                f"File too large: {file_size} bytes > {MAX_FILE_SIZE} "
-                f"(~{MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
+                f"File too large: {file_size} bytes > {cfg.MAX_FILE_SIZE} "
+                f"(~{cfg.MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
             )
-        chunks_est = file_size // PAYLOAD_MAX_SIZE + 1
+        chunks_est = file_size // cfg.PAYLOAD_MAX_SIZE + 1
         logger.warning(
             "⚠ SIZE LIMIT DISABLED (--no-size-limit): %d bytes (~%d chunks). "
             "May exhaust RAM on Pi Zero (512 MB) and exceed the 16-bit seq "
@@ -370,10 +363,10 @@ class PTACNode:
         # Fit the metadata JSON into a single ARQ payload budget by
         # truncating the *filename* (never the hash).
         base_len = len(json.dumps(metadata, separators=(",", ":")).encode("utf-8"))
-        max_name_len = PAYLOAD_MAX_SIZE - base_len
+        max_name_len = cfg.PAYLOAD_MAX_SIZE - base_len
         if max_name_len < 8:
             raise ValueError(
-                f"Metadata does not fit one ARQ payload ({PAYLOAD_MAX_SIZE} B): "
+                f"Metadata does not fit one ARQ payload ({cfg.PAYLOAD_MAX_SIZE} B): "
                 f"only {max_name_len} B left for filename"
             )
         metadata["f"] = file_name[:max_name_len]
@@ -439,9 +432,9 @@ class PTACNode:
         logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
 
         # ── 8. Fragment and send ──
-        chunks = self.flow_ctrl.fragment(compressed, max_payload=PAYLOAD_MAX_SIZE)
+        chunks = self.flow_ctrl.fragment(compressed, max_payload=cfg.PAYLOAD_MAX_SIZE)
         total_chunks = len(chunks)
-        logger.info("Fragmented into %d chunks (≤%d bytes each)", total_chunks, PAYLOAD_MAX_SIZE)
+        logger.info("Fragmented into %d chunks (≤%d bytes each)", total_chunks, cfg.PAYLOAD_MAX_SIZE)
 
         frames_sent = 0
         frames_acked = 0
@@ -662,7 +655,7 @@ class PTACNode:
         # BUG-22 (RX defence): derive the expected chunk count from the
         # compressed size in FILE_META — a lost FILE_END can no longer sink
         # a complete transfer.  BUG-23: only accept our session's frames.
-        expected_chunks = (metadata["c"] + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE
+        expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
         chunks = await arq.receive(
             timeout_per_frame=10.0,
             session_id=session_id,
@@ -932,7 +925,7 @@ async def cmd_send(args) -> int:
             compressed_size = len(compress_data(raw_data, "lz4"))
         else:
             compressed_size = file_size
-        est_frames = max(1, (compressed_size + PAYLOAD_MAX_SIZE - 1) // PAYLOAD_MAX_SIZE)
+        est_frames = max(1, (compressed_size + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE)
         compression_ratio = compressed_size / file_size if file_size > 0 else 0
 
         DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
@@ -1374,12 +1367,12 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
     send_p.add_argument("--loopback-port", type=int, default=17012, help="TCP port for inter-process loopback")
     send_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
-    send_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
-    send_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+    send_p.add_argument("--baudrate", type=int, default=cfg.PICO_UART_BAUDRATE, help="UART baudrate")
+    send_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
     send_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
-    send_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
-    send_p.add_argument("--metrics-dir", type=str, default=METRICS_DIR, help="Metrics output dir")
+    send_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
+    send_p.add_argument("--metrics-dir", type=str, default=cfg.METRICS_DIR, help="Metrics output dir")
     send_p.add_argument("--skip-syn", action="store_true",
                         help="Simplex mode: transmit without SYN/SYN-ACK handshake "
                              "(receiver must also use --skip-syn)")
@@ -1392,27 +1385,27 @@ def build_parser() -> argparse.ArgumentParser:
     id_p.add_argument("callsign", type=str, help="Callsign to transmit in Morse")
     id_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
     id_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
-    id_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
+    id_p.add_argument("--baudrate", type=int, default=cfg.PICO_UART_BAUDRATE, help="UART baudrate")
 
     # ── receive ──
     recv_p = subparsers.add_parser("receive", help="Receive files via PTAC")
-    recv_p.add_argument("--output-dir", type=str, default=RECEIVE_DIR, help="Output directory")
+    recv_p.add_argument("--output-dir", type=str, default=cfg.RECEIVE_DIR, help="Output directory")
     recv_p.add_argument("--timeout", type=float, default=300.0, help="Receive timeout (seconds)")
     recv_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
     recv_p.add_argument("--loopback-port", type=int, default=17012, help="TCP port for inter-process loopback")
     recv_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
-    recv_p.add_argument("--baudrate", type=int, default=PICO_UART_BAUDRATE, help="UART baudrate")
-    recv_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+    recv_p.add_argument("--baudrate", type=int, default=cfg.PICO_UART_BAUDRATE, help="UART baudrate")
+    recv_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
     recv_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
-    recv_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+    recv_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
     recv_p.add_argument("--skip-syn", action="store_true",
                         help="Simplex mode: listen directly for FILE_META, no SYN handshake")
 
     # ── status ──
     stat_p = subparsers.add_parser("status", help="Show transfer sessions")
     stat_p.add_argument("--session-id", type=str, default="", help="Session ID to query")
-    stat_p.add_argument("--db", type=str, default=DEFAULT_DB_PATH, help="SQLite DB path")
+    stat_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
 
     # ── config ──
     cfg_p = subparsers.add_parser("config", help="Configuration management")
@@ -1433,7 +1426,7 @@ def build_parser() -> argparse.ArgumentParser:
     test_p.add_argument("--half-duplex", action="store_true",
                         help="Share one simulated frequency: real airtime + collision loss "
                              "(BUG-25). Default is full-duplex (no collisions)")
-    test_p.add_argument("--compression", type=str, default=COMPRESSION_ALGO,
+    test_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
 
     # ── info ──
@@ -1448,17 +1441,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     """CLI entry point."""
-    parser = build_parser()
-    args = parser.parse_args()
-
-    # Load config file if specified
-    if args.config:
+    # BUG-32: load the YAML config BEFORE building the parser, so argparse
+    # defaults that read cfg.X (baudrate, db path, dirs…) reflect the file.
+    # A tiny pre-parser reads only --config without touching the real parser.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", "-c", type=str, default="")
+    pre_args, _ = pre.parse_known_args()
+    if pre_args.config:
         try:
-            load_config(args.config)
-            print(f"Loaded config: {args.config}")
+            load_config(pre_args.config)
         except Exception as e:
             print(f"Error loading config: {e}", file=sys.stderr)
             return 1
+
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if args.config:
+        print(f"Loaded config: {args.config}")
 
     # Setup logging
     setup_logging(level=args.log_level, log_file=args.log_file)
