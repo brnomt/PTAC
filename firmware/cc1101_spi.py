@@ -119,8 +119,19 @@ CC1101_SWORRST = 0x3C
 CC1101_SNOP    = 0x3D
 
 # Burst access
+CC1101_PATABLE  = 0x3E         # PA power table (burst write, 8 bytes)
 CC1101_FIFO_RD  = 0x80 | 0x3F  # Burst read FIFO
 CC1101_FIFO_WR  = 0x40 | 0x3F  # Burst write FIFO
+
+# PA table entries for 433 MHz (CC1101 datasheet, Table 39).
+# FREND0 = 0x10 → PA_POWER = 0 → the radio uses PA index 0.
+CC1101_PA_LEVELS_433 = {
+    10:  0xC2,   # +10 dBm  (default 0xC6 ≈ +10 dBm also)
+     7:  0xCB,   # +7 dBm
+     5:  0x85,   # +5 dBm
+     0:  0x51,   # 0 dBm
+    -10: 0x34,   # -10 dBm (lowest listed for 433 MHz)
+}
 
 # MARCSTATE values
 MARCSTATE_SLEEP       = 0x00
@@ -322,6 +333,19 @@ class CC1101:
 
         self._initialized = True
 
+    def set_tx_power_dbm(self, dbm: int):
+        """Write the PATABLE so TX output ≈ dbm at 433 MHz (index 0 active).
+
+        FREND0 = 0x10 keeps PA_POWER = 0, so the first table entry is what
+        the PA actually uses. -10 dBm ≈ 100 m range drop of 20 dB vs +10 dBm.
+        """
+        entry = CC1101_PA_LEVELS_433.get(dbm)
+        if entry is None:
+            raise ValueError(f"unsupported TX power {dbm} dBm; "
+                             f"valid: {sorted(CC1101_PA_LEVELS_433, reverse=True)}")
+        # PATABLE is 8 bytes; fill all with the same setting (single-index PA).
+        self._spi_write_burst(CC1101_PATABLE, bytes([entry]) * 8)
+
     def verify_chip(self):
         """Verify CC1101 is present by reading PARTNUM and VERSION."""
         partnum = self._spi_read_status(CC1101_PARTNUM)
@@ -353,6 +377,11 @@ class CC1101:
         self.configure()
         self._command_strobe(CC1101_SIDLE)
         time.sleep_ms(1)
+
+        # PATABLE default ≈ +10 dBm at 433 MHz; set the intended TX power.
+        # The host pushes its configured power at runtime via CMD; if absent,
+        # default to 0 dBm (lab mode per ptac/config.py RF_TX_POWER_DBM).
+        self.set_tx_power_dbm(0)
 
         state, name = self.get_marcstate()
         return {
