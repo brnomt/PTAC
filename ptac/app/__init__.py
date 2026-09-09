@@ -1,8 +1,7 @@
-"""Application layer — LZ4 compression, SHA-256 integrity, file transfer."""
+"""Application layer — LZ4 compression, SHA-256 integrity, metadata."""
 
 from ptac.app.file_transfer import (
     FileMetadata,
-    FileTransfer,
     compress,
     compute_file_hash,
     compute_hash,
@@ -13,5 +12,5 @@ from ptac.app.file_transfer import (
 __all__ = [
     "compress", "decompress",
     "compute_hash", "verify_hash", "compute_file_hash",
-    "FileMetadata", "FileTransfer",
+    "FileMetadata",
 ]

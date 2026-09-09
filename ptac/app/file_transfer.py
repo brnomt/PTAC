@@ -1,17 +1,19 @@
 """
-PTAC Application Layer — LZ4 Compression, SHA-256 Integrity & File Transfer
+PTAC Application Layer — LZ4 Compression, SHA-256 Integrity & Metadata
 =============================================================================
 
 Handles:
   - LZ4 compression / decompression for payload efficiency
   - SHA-256 hashing for end-to-end file integrity
   - File metadata serialisation (JSON over the wire)
-  - High-level FileTransfer pipeline (send / receive / abort)
+  - Path sanitisation for received files (traversal defence)
+
+The high-level send/receive orchestration lives in ``PTACNode`` (main.py),
+which is the single transfer pipeline used by the CLI and tests.
 """
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -20,12 +22,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
 
-from ptac.config import (
-    FrameType,
-    TransferMetrics,
-)
 from ptac.exceptions import CompressionError, IntegrityError, MetadataError
 
 logger = logging.getLogger(__name__)
@@ -110,9 +107,7 @@ def unique_output_path(output_dir: str, name: str) -> str:
 
     If the target already exists, a numeric suffix is appended
     (``name_1.ext``, ``name_2.ext``, …) until a free path is found.
-    Both reception paths (CLI ``cmd_receive`` and the
-    :class:`FileTransfer` API) share this helper so their behaviour is
-    identical.
+    Used by the CLI reception path (``PTACNode.receive_file``).
     """
     outpath = safe_output_path(output_dir, name)
     base, ext = os.path.splitext(outpath)
@@ -232,197 +227,6 @@ class FileMetadata:
 
 
 # =====================================================================
-#  File Transfer Pipeline
-# =====================================================================
-
-
-class FileTransfer:
-    """High-level file transfer orchestrator.
-
-    Coordinates the entire send / receive pipeline:
-      Send:    read → compress → fragment → transport
-      Receive: transport → reassemble → decompress → verify hash
-
-    Parameters
-    ----------
-    session_manager : SessionManager, optional
-        For persisting session and metrics data.
-    transport_send : callable, optional
-        ``async def transport_send(frame_type, seq, payload) -> None``
-        Stub if not provided.
-    transport_recv : callable, optional
-        ``async def transport_recv(timeout_ms) -> (FrameType, seq, payload)``
-        Stub if not provided.
-    """
-
-    def __init__(
-        self,
-        session_manager=None,
-        transport_send: Optional[Callable] = None,
-        transport_recv: Optional[Callable] = None,
-        arq: Optional[object] = None,
-    ) -> None:
-        self.session_manager = session_manager
-        self._send = transport_send or self._default_send
-        self._recv = transport_recv or self._default_recv
-        self._arq = arq
-
-    def _build_arq(self, session_id: str = ""):
-        """Build a SelectiveRepeatARQ wired to the transport callbacks."""
-        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
-
-        async def arq_send(data: bytes) -> None:
-            frame = ARQFrame.from_bytes(data)
-            await self._send(frame.frame_type, frame.seq, frame.payload)
-
-        async def arq_recv(timeout_ms: int) -> bytes:
-            frame_type, seq, payload = await self._recv(timeout_ms)
-            return ARQFrame(
-                frame_type=frame_type, seq=seq, payload=payload, session_id=session_id
-            ).to_bytes()
-
-        return SelectiveRepeatARQ(send_callback=arq_send, recv_callback=arq_recv)
-
-    # ── default stubs ──────────────────────────────────────────────
-
-    @staticmethod
-    async def _default_send(frame_type, seq, payload):
-        """Placeholder — replace with real transport."""
-        pass
-
-    @staticmethod
-    async def _default_recv(timeout_ms=5000):
-        """Placeholder — replace with real transport."""
-        await asyncio.sleep(0)
-        return None, 0, b""
-
-    # ── Send Pipeline ─────────────────────────────────────────────
-
-    async def send_file(self, filepath: str, peer: str = "") -> TransferMetrics:
-        """Send a file through the PTAC pipeline.
-
-        Steps:
-          1. Build :class:`FileMetadata` (name, size, hash)
-          2. Send FILE_META frame
-          3. Read → compress → fragment → send via ARQ transport
-          4. Send FILE_END frame
-          5. Collect and return metrics
-        """
-        start = time.time()
-        meta = FileMetadata.from_file(filepath)
-
-        # 1) Send metadata
-        meta_bytes = meta.to_bytes()
-        await self._send(FrameType.FILE_META, 0, meta_bytes)
-
-        # 2) Read and compress
-        with open(filepath, "rb") as f:
-            raw = f.read()
-        compressed = compress(raw)
-        total_bytes = len(raw)
-        payload_bytes = len(compressed)
-
-        # 3) Fragment using FlowController
-        from ptac.transport.arq import ARQFrame, FlowController, SelectiveRepeatARQ
-
-        fc = FlowController()
-        chunks = fc.fragment(compressed)
-
-        # 4) Send chunks via ARQ (handles retransmission + ACKs)
-        arq = self._arq or self._build_arq()
-        try:
-            await arq.send(chunks, session_id="")
-        except Exception as exc:
-            logger.error("ARQ send failed: %s", exc)
-            raise
-
-        # 5) ARQ handles the FILE_END marker internally
-
-        # 6) Metrics from ARQ
-        arq_metrics = arq.get_metrics()
-        end_time = time.time()
-        duration = end_time - start or 1e-6
-        frames_sent_total = arq_metrics["frames_sent"]
-        frames_acked_total = arq_metrics["frames_acked"]
-        frames_retransmitted = arq_metrics["frames_retransmitted"]
-        metrics = TransferMetrics(
-            session_id="",
-            frames_sent=frames_sent_total + 1,  # +meta (FILE_END counted by ARQ, BUG-22)
-            frames_acked=frames_acked_total + 1,
-            frames_retransmitted=frames_retransmitted,
-            bytes_sent=payload_bytes + len(meta_bytes),
-            bytes_payload=total_bytes,
-            start_time=start,
-            end_time=end_time,
-            fer=frames_retransmitted / max(frames_sent_total, 1),
-            pdr=frames_acked_total / max(frames_sent_total, 1),
-            throughput_bps=(total_bytes * 8) / duration,
-            latency_ms=duration * 1000 / max(len(chunks), 1),
-        )
-
-        if self.session_manager:
-            self.session_manager.save_metrics(metrics)
-
-        return metrics
-
-    # ── Receive Pipeline ──────────────────────────────────────────
-
-    async def receive_file(self, metadata: FileMetadata, output_dir: str = ".") -> str:
-        """Receive a file through the PTAC pipeline.
-
-        Steps:
-          1. Receive fragments via ARQ
-          2. Reassemble and decompress
-          3. Verify SHA-256 hash
-          4. Write to disk
-          5. Return output filepath
-        """
-        # Use ARQ for reliable reception
-        arq = self._arq or self._build_arq()
-        try:
-            recv_kwargs = {"timeout_per_frame": 10.0}
-            if hasattr(arq, "acknowledge_file"):
-                recv_kwargs["defer_file_ack"] = True
-            chunks = await arq.receive(**recv_kwargs)
-        except Exception as exc:
-            logger.error("ARQ receive failed: %s", exc)
-            raise
-
-        # Reassemble
-        compressed = b"".join(chunks)
-        data = decompress(compressed)
-
-        # Verify integrity — 100% SHA-256 match or discard (no ≥90%).
-        if metadata.sha256:
-            try:
-                verify_hash(data, metadata.sha256)
-            except IntegrityError:
-                logger.warning(
-                    "SHA-256 mismatch — FILE_ACK withheld; file discarded (BUG-38)"
-                )
-                raise
-
-        # Write to disk (BUG-09: the filename comes from the RF link and is
-        # untrusted — reduce to basename and verify it cannot escape
-        # output_dir.  BUG-27: never silently overwrite an existing file.)
-        outpath = unique_output_path(output_dir, metadata.name)
-        with open(outpath, "wb") as f:
-            f.write(data)
-
-        # BUG-38: confirm to TX only after hash match + write
-        if hasattr(arq, "acknowledge_file"):
-            await arq.acknowledge_file("")
-
-        return outpath
-
-    # ── Abort ────────────────────────────────────────────────────
-
-    async def abort_transfer(self, session_id: str) -> None:
-        """Cancel an in-progress transfer."""
-        await self._send(FrameType.ABORT, 0, session_id.encode())
-
-
-# =====================================================================
 #  Self-test
 # =====================================================================
 
@@ -478,66 +282,6 @@ if __name__ == "__main__":
         print("[Meta]  ✓ File hash verification OK")
     finally:
         os.unlink(tmp_path)
-
-    # --- File Transfer (local loopback) ---
-    async def loopback_test():
-        # Create a temp file
-        with tempfile.NamedTemporaryFile(mode="wb", suffix=".txt", delete=False) as tmp:
-            content = b"PTAC loopback transfer test! " * 500
-            tmp.write(content)
-            src_path = tmp.name
-
-        received_chunks: list[bytes] = []
-        sent_frames: list[tuple] = []
-
-        async def mock_send(ftype, seq, payload):
-            sent_frames.append((ftype, seq, payload))
-            if ftype == FrameType.FILE_DATA:
-                received_chunks.append(payload)
-
-        async def mock_recv(timeout_ms=5000):
-            return None, 0, b""
-
-        class _LoopbackARQ:
-            """Stub: emits chunks straight to the mock transport.
-
-            The real ARQ is exercised by its own self-test
-            (``python3 -m ptac.transport.arq``) over a proper loopback.
-            """
-
-            def __init__(self, send):
-                self._send = send
-                self._n = 0
-
-            async def send(self, chunks, session_id=""):
-                self._n = len(chunks)
-                for i, chunk in enumerate(chunks):
-                    await self._send(FrameType.FILE_DATA, i, chunk)
-
-            def get_metrics(self):
-                return {
-                    "frames_sent": self._n,
-                    "frames_acked": self._n,
-                    "frames_retransmitted": 0,
-                }
-
-        try:
-            ft = FileTransfer(
-                transport_send=mock_send,
-                transport_recv=mock_recv,
-                arq=_LoopbackARQ(mock_send),
-            )
-            metrics = await ft.send_file(src_path)
-            print(
-                f"\n[Transfer]  Sent {metrics.bytes_payload} bytes in {len(sent_frames)} frames"
-            )
-            print(f"[Transfer]  Throughput: {metrics.throughput_bps:.0f} bps")
-            print(f"[Transfer]  Metrics: {metrics.to_dict()}")
-            print("[Transfer]  ✓ Local loopback send OK")
-        finally:
-            os.unlink(src_path)
-
-    asyncio.run(loopback_test())
 
     print("\n" + "=" * 60)
     print("All application-layer tests passed! ✓")
