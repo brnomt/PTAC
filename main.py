@@ -361,16 +361,33 @@ class PTACNode:
             logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
 
         # Fit the metadata JSON into a single ARQ payload budget by
-        # truncating the *filename* (never the hash).
-        base_len = len(json.dumps(metadata, separators=(",", ":")).encode("utf-8"))
-        max_name_len = cfg.PAYLOAD_MAX_SIZE - base_len
-        if max_name_len < 8:
+        # truncating the *filename* (never the hash).  BUG-33: the budget is
+        # in bytes but the filename is UTF-8 — a non-ASCII name (ñ, tildes,
+        # emoji) costs >1 byte/char, so truncate by encoded bytes, not chars,
+        # and serialise with ensure_ascii=False so the name travels as compact
+        # UTF-8 instead of 6-byte \uXXXX escapes.  json.loads on the RX decodes
+        # both forms identically.
+        def _dump(meta: dict) -> bytes:
+            return json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+        base_len = len(_dump(metadata))
+        max_name_bytes = cfg.PAYLOAD_MAX_SIZE - base_len
+        if max_name_bytes < 8:
             raise ValueError(
                 f"Metadata does not fit one ARQ payload ({cfg.PAYLOAD_MAX_SIZE} B): "
-                f"only {max_name_len} B left for filename"
+                f"only {max_name_bytes} B left for filename"
             )
-        metadata["f"] = file_name[:max_name_len]
-        meta_bytes = json.dumps(metadata, separators=(",", ":")).encode("utf-8")
+        # Truncate on a UTF-8 byte boundary (errors='ignore' drops a partial
+        # trailing multibyte char instead of corrupting it).
+        metadata["f"] = file_name.encode("utf-8")[:max_name_bytes].decode("utf-8", errors="ignore")
+        meta_bytes = _dump(metadata)
+        # Belt-and-suspenders: the byte-accurate budget above should already
+        # guarantee this, but never emit a frame that would blow up encode_for_tx.
+        if len(meta_bytes) > cfg.PAYLOAD_MAX_SIZE:
+            raise ValueError(
+                f"Metadata JSON is {len(meta_bytes)} B > payload budget "
+                f"{cfg.PAYLOAD_MAX_SIZE} B after truncation"
+            )
 
         # ── 6. Send SESSION_OPEN (SYN) — omitted in simplex mode ──
         if self.skip_syn:

@@ -1576,6 +1576,58 @@ class TestBug31FileMetaHandshake(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-33: non-ASCII filename must not overflow the metadata payload
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug33NonAsciiFilename(unittest.TestCase):
+    """A filename with ñ/tildes/emoji is truncated by BYTES, not chars, and
+    serialised with ensure_ascii=False — so the metadata frame always fits one
+    ARQ payload and the transfer completes instead of crashing encode_for_tx."""
+
+    def _transfer(self, tmpdir, file_name):
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        radio_tx, radio_rx = create_loopback_pair()
+        node_tx = ptac_main.PTACNode(
+            radio=radio_tx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        node_rx = ptac_main.PTACNode(
+            radio=radio_rx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        content = os.urandom(2048)
+        src = os.path.join(tmpdir, file_name)
+        with open(src, "wb") as f:
+            f.write(content)
+
+        async def run():
+            await radio_tx.initialize()
+            await radio_rx.initialize()
+            tx = asyncio.create_task(node_tx.send_file(src))
+            rx = asyncio.create_task(node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0))
+            return await asyncio.gather(tx, rx)
+
+        try:
+            _, outpath = asyncio.run(run())
+        finally:
+            node_tx.close()
+            node_rx.close()
+        with open(outpath, "rb") as f:
+            self.assertEqual(f.read(), content)  # SHA-256-equivalent byte match
+
+    def test_long_enye_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 41 'ñ' used to blow the 138 B budget (342 B) and crash mid-send.
+            self._transfer(tmpdir, "ñ" * 41 + ".bin")
+
+    def test_accented_and_emoji_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._transfer(tmpdir, "informe_médico_víctimas_🚑_terremoto.pdf")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  Run
 # ═══════════════════════════════════════════════════════════════════════════════
 
