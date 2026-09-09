@@ -2,6 +2,8 @@
 
 This document details the throughput benchmarks, bottleneck analyses, and operational performance models of PTAC.
 
+> 🔬 **Experimental status — read first.** PTAC is an **experimental research prototype**. Every figure in this document is a **theoretical model or an experimental hypothesis**, derived from datasheets and loopback simulation — **not** a measured hardware result. The software pipeline is validated (93 unit tests + 9/9 E2E in loopback); the *physical* throughput, range and FER/PDR remain **to be measured on the lab bench** and are expected to differ from these estimates. They are presented to bound the design space and to define what the laboratory validation will measure, not as product guarantees.
+
 ---
 
 ## ⏱️ Throughput Breakdown & Bottleneck Analysis

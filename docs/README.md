@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is a **software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática. Disaster coordination is motivation / future work, not this term's delivered product.
+PTAC is an **experimental research prototype** — a **software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática. The software artefact is functional and tested (93 unit tests + 9/9 E2E); the physical performance figures (throughput, range, FER/PDR) are **experimental hypotheses to be validated on the lab bench**, not product guarantees. Disaster coordination is motivation / future work, not this term's delivered product.
 
 ---
 
@@ -24,7 +24,8 @@ docs/
 │   ├── link_layer_fec.md           # Reed-Solomon RS(240,178), CRC-inside-FEC, Interleaving
 │   ├── transport_layer_arq.md      # Selective-Repeat ARQ, EWMA timeout, Session FSM
 │   ├── application_layer.md        # LZ4 compression, SHA-256 integrity, HMAC-SHA256/64
-│   └── packet_specification.md     # Byte-by-byte wire formats, envelopes & UART protocol
+│   ├── packet_specification.md     # Byte-by-byte wire formats, envelopes & UART protocol
+│   └── future_multicodeword_interleaving.md  # v2.0 feasibility: D=4 interleaver trade-offs (deferred)
 │
 ├── hardware/                       # Physical implementation and microcontroller firmware
 │   ├── bom_and_wiring.md           # Bill of Materials (<$50), Pinout Pico ↔ CC1101, Power

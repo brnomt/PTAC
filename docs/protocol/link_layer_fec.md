@@ -49,6 +49,8 @@ PTAC applies a matrix block interleaver to scatter consecutive burst errors:
 
 > **Engineering Note (BUG-39):**
 > Current implementation operates *intra-codeword* (1 codeword per frame). Because RS corrects symbol errors regardless of their index within the block, intra-codeword interleaving does not enhance burst tolerance for single-codeword packets. Multi-codeword interleaving is scheduled for protocol v2.0.
+>
+> A rigorous feasibility analysis of the proposed **D=4 multi-codeword interleaver** (theoretical burst gain, embedded footprint, latency, failure modes under severe fading, wire-format v2.0) is documented in [`future_multicodeword_interleaving.md`](future_multicodeword_interleaving.md). **Summary:** the change is *cheap in CPU/RAM* but has an *adverse failure mode* (a single lost packet corrupts all 4 codewords of the block), so it is deferred pending channel-error measurement; ARQ already recovers packet loss at optimal granularity.
 
 ---
 

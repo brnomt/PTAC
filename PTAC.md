@@ -12,7 +12,9 @@
 
 ## 📌 RESUMEN EJECUTIVO
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **propuesta de stack de software + validación RF de laboratorio (≤100 m a 0 dBm)** para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) es un **prototipo experimental de investigación**: un **stack de software + validación RF de laboratorio (≤100 m a 0 dBm)** para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
+
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es un **prototipo experimental**, no un producto de campo ni un radio operacional desplegado. Lo que se **entrega y valida** es el *artefacto de software*: funcional y probado (93 unit tests + E2E 9/9 con inyección de errores en loopback). Las cifras de rendimiento *físico* (throughput, alcance, FER/PDR, ganancia de codificación) son **hipótesis experimentales a medir en el banco de laboratorio**, no garantías de producto. Este encuadre es deliberado: acota el alcance del entregable de título y es coherente con el carril legal experimental (ver §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
 
 La coordinación en catástrofes (mapas tácticos, planos, reportes médicos cuando colapsan las redes) es la **motivación y el trabajo futuro**, no el producto de esta entrega. No es un radio SENAPRED desplegado en campo.
 
@@ -857,7 +859,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 - **v2.0:** Frequency hopping para robustez ante interferencia
 - **v2.0:** Migración a banda 868 MHz (sin requisito de licencia en Chile)
 - **v2.0:** FEC convolucional por hardware del CC1101 como capa adicional
-- **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39)
+- **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39) — **análisis de viabilidad D=4 documentado** en [`docs/protocol/future_multicodeword_interleaving.md`](docs/protocol/future_multicodeword_interleaving.md): barato en CPU/RAM, pero con modo de falla adverso ante fading severo (1 paquete perdido corrompe los 4 codewords del bloque); diferido hasta medir el perfil de error del canal
 - **Hecho (firmware 0.3.0):** UART binario @ 921600 (sin hex). Queda **medir** throughput en lab ≤100 m
 - **Futuro:** Soporte para broadcast (1 TX → múltiples RX simultáneos)
 - **Futuro:** Compresión con pérdida controlada para imágenes

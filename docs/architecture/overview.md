@@ -1,6 +1,6 @@
 # 🧱 System Architecture & Protocol Overview
 
-The **Protocolo de Transmisión de Archivos Críticos (PTAC)** implements a dedicated 4-layer OSI-inspired protocol stack designed specifically for resilient point-to-point (P2P) binary file transmission over radio frequency without central infrastructure.
+The **Protocolo de Transmisión de Archivos Críticos (PTAC)** is an **experimental research prototype** implementing a dedicated 4-layer OSI-inspired protocol stack designed for resilient point-to-point (P2P) binary file transmission over radio frequency without central infrastructure. The stack is fully implemented and tested in software; its physical-layer performance is an **experimental hypothesis to be validated in the laboratory**, not a fielded product guarantee.
 
 ---
 

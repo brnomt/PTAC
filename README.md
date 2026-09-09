@@ -1,9 +1,11 @@
 # 🎯 PTAC - Protocolo de Transmisión de Archivos Críticos
 
-> **Software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática.
-> 
-> Disaster coordination is the **motivation / future work**, not the product delivered this term (November / early December 2026).
-> 
+> **Prototipo experimental** (experimental research prototype): a software protocol stack + laboratory RF validation (≤100 m at 0 dBm) for UNAB Ingeniería en Computación e Informática.
+>
+> **Naturaleza del proyecto:** PTAC es un **prototipo experimental de investigación**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (93 unit tests + E2E 9/9); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
+>
+> **Encuadre legal (coherente con lo experimental):** en banco de laboratorio opera como Equipo de Alcance Reducido (RE 1985/2017 SRD, ≤10 mW / 0 dBm, sin licencia); las pruebas de campo se encauzarían vía Permiso de Servicios Limitados **Experimentales** de SUBTEL (ver [`compliance/`](compliance/00-INDICE-Y-RESUMEN.md)).
+>
 > *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed. SHA-256: match or discard.
 
 ![PTAC](https://img.shields.io/badge/PTAC-Protocol-blue.svg) ![Hardware](https://img.shields.io/badge/Hardware-Pi_Zero_2W_+_Pico-green.svg) ![RF](https://img.shields.io/badge/RF-433.95_MHz-orange.svg)
@@ -25,9 +27,11 @@
 
 ## 🌋 Overview
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) is a **software + lab** proposal: a 4-layer RF file-transfer stack with laboratory validation **up to 100 m at 0 dBm**. It is **not** a fielded SENAPRED radio. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an **experimental research prototype**: a 4-layer RF file-transfer software stack with laboratory validation **up to 100 m at 0 dBm**. It is **not** a fielded SENAPRED radio nor a deployed operational product — it is a functional artefact built to **test a hypothesis** about integrity-first file transfer over noisy RF. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded** (no ≥90% integrity KPI). Reed-Solomon FEC and Selective-Repeat ARQ protect the link. LoRa at SF12 is ~300 bps; **SF7 is ~5.5 kbps and can send files**, just slowly — PTAC does not claim LoRa cannot carry files.
+
+> 🔬 **What is validated vs. hypothesised.** The *software* is validated: 93 unit tests + a 9/9 end-to-end suite (including error-injection) pass in loopback. The *physical* figures — throughput, range, FER/PDR, coding gain — are **experimental hypotheses to be measured on the lab bench**, not product guarantees. This experimental framing is deliberate and bounds the scope of the thesis deliverable.
 
 > ⚡ Firmware **v0.3.0** (commit `78a5a24`) uses a **binary UART protocol at 921600 baud** (no hex ASCII). Older write-ups quoted ~20-25 kbps assuming hex@115200; those kbps are **stale estimates until measured**. The bottleneck may now be airtime / TDD, not the UART. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
