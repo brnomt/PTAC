@@ -329,18 +329,6 @@ class TestFlowController(unittest.TestCase):
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0], b"X")
 
-    def test_ewma_timeout(self):
-        from ptac.transport.arq import FlowController
-        fc = FlowController()
-        # Initial timeout
-        t0 = fc.calculate_window_timeout()
-        # After a fast RTT sample
-        t1 = fc.calculate_window_timeout(rtt_sample=0.1)
-        self.assertGreater(t1, 0)
-        # After a much slower RTT sample — should increase timeout
-        t2 = fc.calculate_window_timeout(rtt_sample=5.0)
-        self.assertGreater(t2, t1)
-
 
 class TestSelectiveRepeatARQ(unittest.TestCase):
     """Selective-Repeat ARQ loopback tests."""

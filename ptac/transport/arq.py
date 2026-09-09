@@ -5,7 +5,7 @@ PTAC Transport Layer — Selective-Repeat ARQ & Flow Control
 Implements:
   - ARQFrame: lightweight frame wrapper with sequence numbers
   - SelectiveRepeatARQ: sliding-window ARQ protocol (sender & receiver)
-  - FlowController: fragmentation + adaptive timeout (EWMA)
+  - FlowController: fragmentation into payload-sized chunks
 """
 
 from __future__ import annotations
@@ -838,7 +838,11 @@ class SelectiveRepeatARQ:
 
 
 class FlowController:
-    """Fragments data into payload-sized chunks and manages adaptive timeouts.
+    """Fragments data into payload-sized chunks.
+
+    The adaptive ACK timeout (EWMA) lives in :class:`SelectiveRepeatARQ`
+    (``_update_rtt``), which is the only EWMA used at runtime.  This class
+    is intentionally just the fragmenter (BUG-40).
 
     Parameters
     ----------
@@ -856,12 +860,6 @@ class FlowController:
         self.window_size = window_size
         self.max_frame_size = max_frame_size
 
-        # EWMA (Exponentially Weighted Moving Average) for RTT estimation
-        self._rtt_estimate = ARQ_ACK_TIMEOUT_MS / 1000.0  # initial guess
-        self._rtt_alpha = 0.125  # smoothing factor for SRTT
-        self._rtt_beta = 0.25   # smoothing factor for RTTVAR (RFC 6298)
-        self._rtt_dev = 0.0  # deviation estimate
-
     def fragment(self, data: bytes, max_payload: int = PAYLOAD_MAX_SIZE) -> list[bytes]:
         """Split *data* into chunks of at most *max_payload* bytes each.
 
@@ -878,33 +876,6 @@ class FlowController:
             chunks.append(data[offset : offset + max_payload])
             offset += max_payload
         return chunks
-
-    def calculate_window_timeout(self, rtt_sample: Optional[float] = None) -> float:
-        """Return the adaptive timeout for the next window.
-
-        Uses TCP-style EWMA with a safety margin::
-
-            timeout = rtt_estimate + 4 * rtt_dev
-
-        If *rtt_sample* is given, the internal EWMA is updated first.
-        """
-        if rtt_sample is not None:
-            # RFC 6298: update deviation first using current delta
-            delta = rtt_sample - self._rtt_estimate
-            self._rtt_dev += self._rtt_beta * (abs(delta) - self._rtt_dev)
-            # Then update SRTT
-            self._rtt_estimate += self._rtt_alpha * delta
-        return self._rtt_estimate + 4.0 * self._rtt_dev
-
-    def get_metrics(self) -> dict:
-        """Return current flow-control metrics."""
-        return {
-            "window_size": self.window_size,
-            "max_frame_size": self.max_frame_size,
-            "rtt_estimate_s": round(self._rtt_estimate, 4),
-            "rtt_dev_s": round(self._rtt_dev, 4),
-            "adaptive_timeout_s": round(self.calculate_window_timeout(), 4),
-        }
 
 
 # =====================================================================
@@ -940,10 +911,6 @@ if __name__ == "__main__":
     assert chunks[0] == b"A" * PAYLOAD_MAX_SIZE
     assert chunks[-1] == b"A" * (500 - 3 * PAYLOAD_MAX_SIZE)
     print(f"\n[FlowCtrl]  Fragmented {len(data)} bytes → {len(chunks)} chunks")
-
-    timeout = fc.calculate_window_timeout(rtt_sample=0.15)
-    print(f"[FlowCtrl]  Adaptive timeout (after 150ms RTT): {timeout:.3f}s")
-    print(f"[FlowCtrl]  Metrics: {fc.get_metrics()}")
 
     # --- Selective-Repeat ARQ with loopback queues ---
     print("\n[ARQ]  Running loopback transfer test...")
