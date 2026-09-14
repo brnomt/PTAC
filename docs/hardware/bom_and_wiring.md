@@ -1,6 +1,8 @@
 # 🔩 Hardware Architecture, BOM & Pinout
 
-This document details the hardware components, physical pin connections, and power distribution for assembling a standard PTAC node under $50 USD.
+This document details the hardware components, physical pin connections, and power distribution for assembling a standard PTAC node under $60 USD.
+
+> **Scope note.** This is the **proposed base hardware / minimum functional bench** for laboratory validation of the software protocol stack. It is not a field-hardened RF product: antenna optimization, RF front-end tuning, and real-world deployment are the responsibility of the final operator (future work). The BOM below is a reference build; unit prices are approximate and vary with market conditions.
 
 ---
 
@@ -15,7 +17,7 @@ This document details the hardware components, physical pin connections, and pow
 | **Storage** | 16 GB MicroSD Card Class 10 | OS and session database storage | $5.00 |
 | **Power Supply** | 5V / 2.5A USB Battery / LiPo | System power supply | $10.00 |
 | **Cabling & Passives** | Dupont jumpers & Micro-USB cable | Serial & SPI interconnects | $2.50 |
-| **Total Cost per Node** | — | — | **< $50.00 USD** |
+| **Total Cost per Node** | — | — | **< $60.00 USD** |
 
 ---
 

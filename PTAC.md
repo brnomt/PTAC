@@ -18,7 +18,7 @@
 
 La coordinación en catástrofes (mapas tácticos, planos, reportes médicos cuando colapsan las redes) es la **motivación y el trabajo futuro**, no el producto de esta entrega. No es un radio SENAPRED desplegado en campo.
 
-El prototipo de laboratorio opera en **433.95 MHz** con **2-GFSK a 250 kbps**, stack de **4 capas**, hardware < **USD 50**/nodo. Un archivo se **acepta solo si el SHA-256 coincide al 100%** con el original; si no, se **descarta**.
+El prototipo de laboratorio opera en **433.95 MHz** con **2-GFSK a 250 kbps**, stack de **4 capas**, hardware base propuesto < **USD 60**/nodo. Un archivo se **acepta solo si el SHA-256 coincide al 100%** con el original; si no, se **descarta**.
 
 **Frase que resume el proyecto:** *"Autenticidad sin Ocultamiento"* — postura de campo / radioaficionado (DS 523/2006): el payload viaja en claro y se verifica bit a bit con SHA-256. En laboratorio el régimen es SRD (RE 1985/2017), no la licencia de aficionado.
 
@@ -38,7 +38,7 @@ En Chile —uno de los países más sísmicos del mundo— terremotos, tsunamis,
 | Radio de voz | ✅ | ❌ (solo audio) | Bajo |
 | LoRa (SF12 ~300 bps / SF7 ~5.5 kbps; sí puede enviar archivos) | ✅ | ❌ (muy lento) | Bajo |
 | Meshtastic | ✅ | ❌ (solo texto corto) | Bajo |
-| **PTAC (lab ≤100 m)** | ✅ | ✅ (SHA-256 match o descarte; throughput a medir, ver §Métricas) | **< USD 50/nodo** |
+| **PTAC (lab ≤100 m)** | ✅ | ✅ (SHA-256 match o descarte; throughput a medir, ver §Métricas) | **< USD 60/nodo** |
 
 ### Consecuencias sin PTAC
 - Aislamiento operativo entre Bomberos, Carabineros, SAR y SENAPRED
@@ -87,7 +87,7 @@ PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idént
 | **Autenticidad sin ocultamiento** | Payload en texto plano + HMAC-SHA256/64 opcional |
 | **Robustez** | FEC + Interleaving + ARQ selectivo + timeout adaptativo EWMA |
 | **Transparencia** | Lab: RE 1985/2017 SRD. Campo/aficionado: DS 523/2006 (autenticidad sin ocultamiento). Ley 18.168 Art. 36 = sanciones |
-| **Bajo costo** | < USD 50/nodo, hardware open-source, Python y MicroPython |
+| **Bajo costo** | < USD 60/nodo, hardware open-source, Python y MicroPython |
 | **Modularidad** | 4 capas independientes con interfaces bien definidas |
 
 ---
@@ -892,7 +892,7 @@ Estructura modular y estandarizada de especificaciones técnicas:
 | [`docs/README.md`](docs/README.md) | Centro de documentación e índice maestro. |
 | [`docs/architecture/`](docs/architecture/) | Arquitectura de 4 capas, Vistas 4+1 de Kruchten, evaluación ATAM y diagramas vectoriales. |
 | [`docs/protocol/`](docs/protocol/) | Especificaciones detalladas de Capa Física, Enlace (RS/CRC/Interleaving), Transporte (ARQ) y Aplicación (LZ4/SHA-256). |
-| [`docs/hardware/`](docs/hardware/) | Lista de materiales (BOM < $50 USD), esquemáticos de conexión SPI/UART y guía de firmware RP2040. |
+| [`docs/hardware/`](docs/hardware/) | Lista de materiales (BOM < $60 USD), esquemáticos de conexión SPI/UART y guía de firmware RP2040. |
 | [`docs/engineering/`](docs/engineering/) | Marco normativo chileno (Ley 18.168 Art. 36 = sanciones; DS 523 = ban amateur; RE 1985 = lab SRD), pruebas y benchmarks. |
 | [`docs/references.md`](docs/references.md) | Bibliografía académica completa y fuentes normativas en formato APA 7ª Edición. |
 | [`docs/assets/`](docs/assets/) | Presentaciones técnicas (PPTX/PDF) y recursos visuales. |

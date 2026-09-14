@@ -2,9 +2,13 @@
 
 > **Prototipo experimental** (experimental research prototype): a software protocol stack + laboratory RF validation (≤100 m at 0 dBm) for UNAB Ingeniería en Computación e Informática.
 >
+> **Encuadre disciplinar:** PTAC es un proyecto de **Ingeniería en Computación e Informática (ciencias de la computación / ingeniería de software)**, no de Ingeniería en Telecomunicaciones. El aporte central es el **diseño algorítmico y arquitectónico** del stack de protocolo de 4 capas *como software*: estructuras de datos, algoritmos sobre campos finitos GF(2^8) (Reed-Solomon), máquinas de estado, control de flujo y patrones de diseño. La capa física (2-GFSK, RF, antenas, propagación) se trata como una **abstracción/interfaz (`IPhysicalLayer`) caracterizada empíricamente, no diseñada**.
+>
 > **Naturaleza del proyecto:** PTAC es un **prototipo experimental de investigación**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (93 unit tests + E2E 9/9); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
 >
-> **Encuadre legal (coherente con lo experimental):** en banco de laboratorio opera como Equipo de Alcance Reducido (RE 1985/2017 SRD, ≤10 mW / 0 dBm, sin licencia); las pruebas de campo se encauzarían vía Permiso de Servicios Limitados **Experimentales** de SUBTEL (ver [`compliance/`](compliance/00-INDICE-Y-RESUMEN.md)).
+> **Alcance (software + hardware base propuesto):** el alcance del estudiante es (a) el stack de protocolo (software) y (b) una **propuesta de hardware base barato y portátil (mínimo funcional)** suficiente como banco de pruebas de laboratorio. El estudiante propone y arma ese banco, pero **no caracteriza RF** (antenas, alcance real de campo, patrones de radiación, propagación): el **operador final** se encarga del apartado de antenas y despliegue RF (trabajo futuro).
+>
+> **Encuadre legal (justificación de diseño, no responsabilidad de despliegue):** las decisiones de compliance son **justificación de decisiones de diseño de software** (p. ej. no cifrar y usar HMAC para autenticidad sin ocultamiento, para ser legalmente compatible). La gestión regulatoria operacional del despliegue —licencias, permisos, potencia real de campo— es responsabilidad del **operador final**, fuera del alcance de este proyecto. En banco de laboratorio opera como Equipo de Alcance Reducido (RE 1985/2017 SRD, ≤10 mW / 0 dBm, sin licencia); las pruebas de campo se encauzarían vía Permiso de Servicios Limitados **Experimentales** de SUBTEL (ver [`compliance/`](compliance/00-INDICE-Y-RESUMEN.md)).
 >
 > *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed. SHA-256: match or discard.
 
@@ -27,7 +31,7 @@
 
 ## 🌋 Overview
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an **experimental research prototype**: a 4-layer RF file-transfer software stack with laboratory validation **up to 100 m at 0 dBm**. It is **not** a fielded SENAPRED radio nor a deployed operational product — it is a functional artefact built to **test a hypothesis** about integrity-first file transfer over noisy RF. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an **experimental research prototype**: a 4-layer RF file-transfer software stack with laboratory validation **up to 100 m at 0 dBm**. As a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, its core contribution is the **algorithmic and architectural design of the protocol stack as software** — data structures, finite-field GF(2^8) algorithms, state machines and design patterns — while the physical layer (2-GFSK, RF, antennas) is treated as an **empirically characterized interface (`IPhysicalLayer`), not a designed RF system**. It is **not** a fielded SENAPRED radio nor a deployed operational product — it is a functional artefact built to **test a hypothesis** about integrity-first file transfer over noisy RF. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded** (no ≥90% integrity KPI). Reed-Solomon FEC and Selective-Repeat ARQ protect the link. LoRa at SF12 is ~300 bps; **SF7 is ~5.5 kbps and can send files**, just slowly — PTAC does not claim LoRa cannot carry files.
 
@@ -39,7 +43,7 @@ Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack
 
 ## 🔩 Hardware Architecture
 
-Each PTAC node costs under **$50 USD** and consists of three main components:
+The hardware is a **proposed base / minimal functional test bench** for laboratory validation — cheap and portable — and each PTAC node costs under **$60 USD**. It consists of three main components. Note: this is the minimum functional hardware for lab validation; the **operator final** is responsible for antennas and RF deployment (future work), not this project.
 
 | Component | Role | Specifications |
 |---|---|---|

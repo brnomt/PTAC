@@ -1,6 +1,6 @@
 # 🧱 System Architecture & Protocol Overview
 
-The **Protocolo de Transmisión de Archivos Críticos (PTAC)** is an **experimental research prototype** implementing a dedicated 4-layer OSI-inspired protocol stack designed for resilient point-to-point (P2P) binary file transmission over radio frequency without central infrastructure. The stack is fully implemented and tested in software; its physical-layer performance is an **experimental hypothesis to be validated in the laboratory**, not a fielded product guarantee.
+The **Protocolo de Transmisión de Archivos Críticos (PTAC)** is an **experimental research prototype** implementing a dedicated 4-layer OSI-inspired protocol stack designed for resilient point-to-point (P2P) binary file transmission over radio frequency without central infrastructure. As a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, PTAC's contribution is the **algorithmic and architectural design of this stack as software** — abstract interfaces, data structures, finite-field GF(2^8) algorithms and design patterns — not the design of an RF system. The stack is fully implemented and tested in software; the physical layer is treated as an **abstraction/interface (`IPhysicalLayer`) characterized empirically, not designed**, and its performance is an **experimental hypothesis to be validated in the laboratory**, not a fielded product guarantee.
 
 ---
 
@@ -15,9 +15,9 @@ PTAC prioritizes bit-level integrity and channel robustness over transmission sp
 
 ### Core Architectural Principles
 1. **Full Decentralization (P2P):** No base stations, mesh routers, cellular towers, or internet gateways required. Any two nodes can establish a direct simplex or half-duplex TDD RF link.
-2. **Multi-tier Defense-in-Depth:** Hardware CRC-16 $\rightarrow$ Reed-Solomon RS(240,178) $\rightarrow$ In-FEC Software CRC-16-CCITT $\rightarrow$ End-to-End SHA-256.
-3. **Authenticity without Obfuscation:** Complies with Chilean telecommunications legislation (Ley 18.168, prohibiting encryption in open bands) by keeping payloads in plaintext while guaranteeing cryptographic authenticity via SHA-256 and optional HMAC-SHA256/64.
-4. **Low-Cost Open Hardware:** Less than $50 USD per node using Raspberry Pi Zero 2W, Raspberry Pi Pico (RP2040), and TI CC1101.
+2. **Multi-tier Defense-in-Depth:** Hardware CRC-16 $\rightarrow$ Reed-Solomon RS(240,178) $\rightarrow$ In-FEC Software CRC-16-CCITT $\rightarrow$ End-to-End SHA-256. Reed-Solomon is treated here as an **algorithm over the finite field GF(2^8)** (generator polynomial, syndrome, Berlekamp-Massey, Chien search — discrete math and data structures), a software component of the stack, not as an RF "coding gain".
+3. **Authenticity without Obfuscation:** A **software design decision** justified by Chilean telecommunications legislation (Ley 18.168, prohibiting encryption in open bands): payloads are kept in plaintext while cryptographic authenticity is guaranteed via SHA-256 and optional HMAC-SHA256/64. This frames *why the software is designed this way*; operational regulatory management of any deployment is the operator final's responsibility, out of scope.
+4. **Low-Cost Open Hardware (proposed base):** Less than $60 USD per node using Raspberry Pi Zero 2W, Raspberry Pi Pico (RP2040), and TI CC1101 — a **minimal functional test bench proposed** for lab validation; antennas and RF deployment are the operator final's responsibility (future work).
 
 ---
 
@@ -50,7 +50,7 @@ PTAC prioritizes bit-level integrity and channel robustness over transmission sp
 
 ## 🔌 Inter-Layer Interfaces
 
-PTAC enforces strict decoupling through abstract base classes (ABCs) in Python:
+PTAC enforces strict decoupling through abstract base classes (ABCs) in Python. In particular, **`IPhysicalLayer` is an abstraction/interface**: Layer 1 exposes a contract (`send`/`receive`/`get_rssi`/`configure`) whose RF behavior (2-GFSK, modulation, propagation) is **characterized empirically**, not designed as part of this project. This lets the software stack be developed, tested and reasoned about (e.g. via the `LoopbackRadio` simulator) independently of any physical radio.
 
 | Interface | Provider | Consumers | Core Methods |
 |---|---|---|---|
