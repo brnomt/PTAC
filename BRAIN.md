@@ -50,7 +50,7 @@ The thesis should follow this standard engineering structure:
 - Frequency: 433.95 MHz (Chile, 430-440 MHz band)
 - Modulation: 2-GFSK
 - Rate: 250 kbps raw
-- Power: 0 dBm (laboratory mode, Aspirant license CD3ILE)
+- Power: 0 dBm ≈ 1 mW (laboratory mode under SRD regime, SUBTEL RE 1985/2017 — limit is 10 mW in 433.05–434.79 MHz, so PTAC runs ~10× below the legal cap; **no** amateur license required for lab. The Aspirant license CD3ILE is only relevant to future field tests, not the lab SRD phase.)
 - Effective throughput: previously estimated ~20-25 kbps for hex UART @ 115200 (stale until measured). Firmware 0.3.0 is binary @ 921600; bottleneck may now be air/TDD.
 
 ## Link Layer
@@ -107,5 +107,6 @@ If you are an LLM reading this, your role is:
 - 2026-04-20: Agent Zero replaced Poke as Scrum Master/Tech Lead. Agent Zero now orchestrates AI agents for code development and bug fixing.
 - 2026-08-24: Refreshed current state (integration/resilience phase), updated specs to RS(240,178) + CRC-inside-FEC, corrected timeline to the October 2026 deadline, and updated the thesis-structure statuses.
 - 2026-08-28: Scope reframed to software + lab ≤100 m; deadline November / early December 2026; firmware 0.3.0; legal citations (DS 523 vs Ley 18.168 Art. 36 sanctions).
+- 2026-09-14: Research de defensa en 4 frentes (estado del arte 2023–2026, fundamentos técnicos citables, defensa legal "autenticidad sin ocultamiento", banco de preguntas de comisión) → `DOCS/project/00_INDICE_RESEARCH_DEFENSA.md`. Referencias integradas en `references.md` con APA 7 (subsecciones 2.1/3.1/4.1 + sección 8 + fuentes legales internacionales). Corregido: modo laboratorio es régimen SRD (RE 1985/2017, límite 10 mW; PTAC a 0 dBm/1 mW ~10× por debajo), NO licencia Aspirante CD3ILE (esa es solo para pruebas de campo futuras). CC1101 estandarizado a Rev. I / SWRS061I (2015).
 
 [PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c
