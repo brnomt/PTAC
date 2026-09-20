@@ -101,7 +101,11 @@ def read_command(timeout_ms: int = 200):
 def send_response(status: int, payload: bytes) -> None:
     """Send a binary response frame."""
     sys.stdout.buffer.write(struct.pack("<BH", status, len(payload)) + payload)
-    sys.stdout.buffer.flush()
+    # MicroPython 1.29 FileIO buffer has no flush(); TextIOWrapper does.
+    # Bare buffer.flush() crashed boot → REPL, empty VER replies.
+    flush = getattr(sys.stdout, "flush", None)
+    if flush is not None:
+        flush()
 
 
 def send_ok(payload: bytes = b"") -> None:

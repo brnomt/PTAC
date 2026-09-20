@@ -286,17 +286,18 @@ class CC1101:
         time.sleep_us(1)
         res1 = self._spi.read(1, addr | 0xC0)
         self._deselect()
-        
-        while True:
+
+        # ponytail: cap retries — floating MISO never matches forever and
+        # hung the CMD_RX handler so the host saw "No response for cmd=0x3".
+        for _ in range(20):
             self._select()
             time.sleep_us(1)
             res2 = self._spi.read(1, addr | 0xC0)
             self._deselect()
             if res1 == res2:
-                break
+                return res1[0] if res1 else None
             res1 = res2
-            
-        return res1[0] if res1 else None
+        raise RuntimeError("SPI status read unstable (CC1101 wiring?)")
 
     def _spi_read_burst(self, addr, n):
         """Burst read from FIFO or configuration."""
@@ -373,6 +374,11 @@ class CC1101:
         partnum, version = self.verify_chip()
         if partnum != 0x00:
             raise RuntimeError(f"CC1101 not detected: PARTNUM=0x{partnum:02X}")
+        # Floating MISO reads 0x00/0x00 — PARTNUM check alone is not enough.
+        if version == 0x00:
+            raise RuntimeError(
+                "CC1101 not detected: VERSION=0x00 (check SPI wiring / 3V3)"
+            )
 
         self.configure()
         self._command_strobe(CC1101_SIDLE)

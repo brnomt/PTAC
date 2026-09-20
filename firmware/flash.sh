@@ -27,7 +27,9 @@ echo "[*] Copiando main.py..."
 mpremote cp main.py :
 
 echo ""
-echo "[*] ¡Instalación completada!"
-echo "[*] El Pico se reiniciará automáticamente."
+echo "[*] Soft-reboot (Ctrl-D) so main.py leaves REPL/raw-REPL and runs."
 echo "=================================================="
-mpremote reset
+# mpremote reset alone can leave raw REPL (">") — host VER then fails.
+mpremote soft-reset || mpremote reset
+sleep 1.5
+echo "[*] Done. LED should blink 3x; host VER should see 0.3.0."

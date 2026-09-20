@@ -1340,12 +1340,12 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         self.assertIsNone(resp)
 
     def test_blocking_connect_retries_ver_probe(self):
-        """Empty responses must not abort the probe; VER is re-sent."""
+        """Empty responses must not abort; soft-reboot then accepts boot banner."""
         import types
         from unittest import mock
         from ptac.radio.cc1101 import PicoSerialTransport
 
-        # Two empty reads, then a valid ST_OK frame
+        # Fast-path VER empty twice, then boot banner after soft-reboot wait
         fake = _FakeSerial([b"", b"", _frame(0x00, b"PTAC Pico Firmware v0.3.0")])
         fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
 
@@ -1353,9 +1353,9 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             ser, line = transport._blocking_connect()
         self.assertIn("PTAC Pico Firmware", line)
+        self.assertIn(b"\x04", b"".join(fake.writes), "soft-reboot Ctrl-D expected")
         ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
-        self.assertGreaterEqual(len(ver_probes), 2,
-                                "VER probe must be re-sent on each attempt")
+        self.assertGreaterEqual(len(ver_probes), 1, "at least one VER probe")
 
     def test_blocking_connect_gives_up_after_max_attempts(self):
         import types
@@ -1367,10 +1367,22 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
         transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
-            with self.assertRaises(RadioInitError):
-                transport._blocking_connect()
+            with mock.patch.object(
+                PicoSerialTransport, "_wait_boot_banner", return_value=""
+            ):
+                with self.assertRaises(RadioInitError):
+                    transport._blocking_connect()
         ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
-        self.assertEqual(len(ver_probes), 3, "exactly 3 VER probes before giving up")
+        # 2 fast-path + 3 post-reboot
+        self.assertEqual(len(ver_probes), 5, "2+3 VER probes before giving up")
+
+    def test_read_frame_rejects_repl_ascii_desync(self):
+        """REPL \\r\\n must not be treated as a multi-kilobyte binary frame."""
+        from ptac.radio.cc1101 import PicoSerialTransport
+        # status=0x0D ('\\r'), length from '\\nm' would be huge — reject
+        fake = _FakeSerial([b"\r\nmachine"])
+        transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
+        self.assertIsNone(transport._blocking_read_frame(fake, timeout=2.0))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

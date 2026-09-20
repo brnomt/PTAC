@@ -127,6 +127,104 @@ class PicoSerialTransport:
             self._lock = asyncio.Lock()
         return self._lock
 
+    @staticmethod
+    def _soft_reboot_pico(ser):
+        """Force MicroPython to run ``main.py``; return a fresh Serial handle.
+
+        Live CDC often sits at ``>>>`` after ``mpremote``/Thonny.  VER is
+        ``\\x09\\x00\\x00``; at the REPL ``\\x09`` is Tab-complete, so the host
+        sees ASCII junk, not a binary frame — Last response stays ``''``.
+
+        With ``Board in FS mode`` (MSC+CDC), soft-reboot re-enumerates USB;
+        the old FD goes silent — must close, wait, reopen (Linux + Windows).
+        """
+        import serial
+
+        port = ser.port
+        baud = ser.baudrate
+        try:
+            ser.write(b"\x02")       # Ctrl-B: leave raw REPL
+            ser.flush()
+            time.sleep(0.05)
+            ser.write(b"\x03\x03")  # Ctrl-C: interrupt
+            ser.flush()
+            time.sleep(0.05)
+            ser.reset_input_buffer()
+            ser.write(b"\x04")       # Ctrl-D: soft reboot → runs main.py
+            ser.flush()
+        except Exception:
+            pass
+        try:
+            ser.close()
+        except Exception:
+            pass
+
+        # USB re-enum window (MSC+CDC composite is slow on both OSes)
+        time.sleep(1.5)
+        new_port = port
+        try:
+            resolved = detect_pico_port()
+            if resolved:
+                new_port = resolved
+        except Exception:
+            pass
+
+        last_err = None
+        for _ in range(15):
+            try:
+                ser2 = serial.Serial()
+                ser2.port = new_port
+                ser2.baudrate = baud
+                ser2.timeout = 5.0
+                ser2.write_timeout = 5.0
+                ser2.open()
+                return ser2
+            except Exception as exc:
+                last_err = exc
+                time.sleep(0.3)
+        raise RadioInitError(
+            f"Pico port lost after soft-reboot (was {port}, tried {new_port}): {last_err}"
+        )
+    def _probe_ver(self, ser, attempts: int = 3) -> str:
+        """Send CMD_VER; return version/banner text on ST_OK, else ''."""
+        line = ""
+        for attempt in range(1, attempts + 1):
+            try:
+                ser.reset_input_buffer()
+                ser.write(b"\x09\x00\x00")  # CMD_VER, len=0
+                ser.flush()
+            except Exception:
+                pass
+            resp = self._blocking_read_frame(ser, timeout=2.0)
+            if resp is None:
+                logger.debug("VER probe attempt %d/%d timed out", attempt, attempts)
+                continue
+            status, payload = resp
+            line = payload.decode("utf-8", errors="replace")
+            if status == ST_OK and ("PTAC Pico Firmware" in line or "0." in line):
+                return line
+            logger.debug(
+                "VER probe attempt %d/%d got: status=%d payload=%r",
+                attempt, attempts, status, payload,
+            )
+        return line  # last non-OK text (may be "")
+
+    def _wait_boot_banner(self, ser, timeout: float = 3.0) -> str:
+        """Read until PTAC boot ST_OK frame or *timeout* (seconds)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            resp = self._blocking_read_frame(ser, timeout=min(0.4, remaining))
+            if resp is not None:
+                status, payload = resp
+                if status == ST_OK:
+                    text = payload.decode("utf-8", errors="replace")
+                    if "PTAC Pico Firmware" in text or text.startswith("0."):
+                        return text
+            else:
+                time.sleep(0.05)
+        return ""
+
     def _blocking_connect(self):
         """Open the serial port and verify the Pico is responding.
 
@@ -147,45 +245,40 @@ class PicoSerialTransport:
         ser.write_timeout = 5.0
         ser.open()
 
-        # Binary protocol handshake.  The Pico announces itself once at
-        # boot with an ST_OK frame ("PTAC Pico Firmware v..."); if we
-        # connect later that frame is already gone.  Stale bytes from
-        # previous sessions may sit in both buffers.
-        #
-        # Strategy:
-        #   1. Reset both buffers
-        #   2. Probe with VER (CMD_VER) and wait for an ST_OK/ST_ERR frame
-        #   3. On garbage, log it and retry (BUG-30: resend the probe on
-        #      every attempt; only give up after N consecutive timeouts)
+        # Handshake (USB CDC ignores baudrate; binary framing, no \\n):
+        #   1. Fast path: VER while firmware already in its command loop
+        #   2. Else soft-reboot (REPL/raw-REPL recovery), wait boot banner, VER
         ser.reset_input_buffer()
+        line = self._probe_ver(ser, attempts=2)
+        if line and ("PTAC Pico Firmware" in line or "0." in line):
+            self._port = port
+            return ser, line
 
-        line = ""
-        max_attempts = 3
-        for attempt in range(1, max_attempts + 1):
-            try:
-                ser.write(b"\x09\x00\x00")  # CMD_VER, len=0
-                ser.flush()
-            except Exception:
-                pass
-            resp = self._blocking_read_frame(ser, timeout=2.0)
-            if resp is not None:
-                status, payload = resp
-                line = payload.decode("utf-8", errors="replace")
-                if status == ST_OK and ("PTAC Pico Firmware" in line or "0." in line):
-                    self._port = port  # Save the resolved port
-                    return ser, line
-                # Status ERR or unexpected payload — log and probe again
-                logger.debug("VER probe attempt %d/%d got: status=%d payload=%r",
-                             attempt, max_attempts, status, payload)
-                continue
-            logger.debug("VER probe attempt %d/%d timed out (2 s)",
-                         attempt, max_attempts)
+        logger.info(
+            "Pico not in firmware loop on %s — soft-rebooting MicroPython",
+            port,
+        )
+        ser = self._soft_reboot_pico(ser)
+        port = ser.port
+        banner = self._wait_boot_banner(ser, timeout=3.0)
+        if banner:
+            self._port = port
+            return ser, banner
 
-        ser.close()
+        line = self._probe_ver(ser, attempts=3)
+        if line and ("PTAC Pico Firmware" in line or "0." in line):
+            self._port = port
+            return ser, line
+
+        try:
+            ser.close()
+        except Exception:
+            pass
         raise RadioInitError(
-            f"Pico not responding on {port} after {max_attempts} VER probes. "
+            f"Pico not responding on {port} after soft-reboot + VER probes. "
             f"Last response: '{line}'. "
-            f"Check USB cable and verify firmware is flashed."
+            f"Check USB cable and verify firmware is flashed "
+            f"(main.py must be running, not the MicroPython >>> prompt)."
         )
 
     async def connect(self):
@@ -238,6 +331,10 @@ class PicoSerialTransport:
                 return None
             status = header[0]
             length = struct.unpack("<H", header[1:3])[0]
+            # REPL ASCII (e.g. \\r\\n after Tab on \\x09) looks like a huge
+            # length and burned the full timeout → empty Last response.
+            if status not in (ST_OK, ST_ERR, ST_TIMEOUT) or length > 512:
+                return None
             payload = b""
             if length:
                 payload = _read_n(length)
@@ -375,12 +472,13 @@ class PicoCC1101Radio(CC1101RadioBase):
                     info[k] = v
             logger.info("CC1101 initialized: %s", info)
 
-            # Validate that the CC1101 chip is actually responding via SPI
+            # Floating MISO → version=0x00; continuing lets CMD_RX hang the Pico.
             version = info.get("version", "0x00")
             if version == "0x00":
-                logger.warning(
-                    "CC1101 version=0x00 — SPI communication may have failed. "
-                    "Check wiring: MISO(GP4), MOSI(GP3), SCLK(GP2), CSN(GP5), VCC(3V3)."
+                self._initialized = False
+                raise RadioInitError(
+                    "CC1101 VERSION=0x00 — SPI dead. Check wiring: "
+                    "MISO(GP4), MOSI(GP3), SCLK(GP2), CSN(GP5), VCC(3V3)."
                 )
 
             return info
