@@ -33,6 +33,7 @@ from cc1101_spi import CC1101, TimeoutError
 import time
 import sys
 import struct
+import uselect
 
 # ── Firmware version ────────────────────────────────────────────────────────
 FIRMWARE_VERSION = "0.3.1"
@@ -56,26 +57,39 @@ ST_TIMEOUT = 0x02
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
 
-# ── Initialize CC1101 ───────────────────────────────────────────────────────
-radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
+# Lazy — constructing SPI at import is fine, but keep radio out of module
+# import side-effects that run before USB CDC is opened by the host.
+radio = None
 
 
 # ── Binary framing I/O ──────────────────────────────────────────────────────
+
+_stdin_poll = None
+
+
+def _poll_stdin():
+    global _stdin_poll
+    if _stdin_poll is None:
+        _stdin_poll = uselect.poll()
+        _stdin_poll.register(sys.stdin, uselect.POLLIN)
+    return _stdin_poll
+
 
 def read_exact(n: int, timeout_ms: int) -> bytes:
     """Read exactly *n* bytes from stdin with a deadline, or raise TimeoutError."""
     deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
     buf = b""
+    poll = _poll_stdin()
     while len(buf) < n:
         remaining = time.ticks_diff(deadline, time.ticks_ms())
         if remaining <= 0:
             raise TimeoutError("frame read timeout")
+        # Non-blocking poll — stdin.buffer.read(n) blocks forever on empty CDC.
+        if not poll.poll(min(remaining, 20)):
+            continue
         chunk = sys.stdin.buffer.read(n - len(buf))
         if chunk:
             buf += chunk
-        else:
-            # No data available yet — yield to let USB stack fill the buffer
-            time.sleep_ms(1)
     return buf
 
 
@@ -249,17 +263,20 @@ def main():
     (KeyboardInterrupt) aborts the current radio op and resumes listening.
     Soft-reboot is Ctrl-D from the host, which re-runs this ``main()``.
     """
-    led.value(1)  # LED on = firmware running
+    global radio
+    # USB CDC write before the host opens the port blocks forever and wedges
+    # the whole CDC stack (mpremote: "could not enter raw repl", empty VER).
+    time.sleep_ms(800)
 
-    # Flash LED 3 times to indicate startup
+    radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
+
+    led.value(1)  # LED on = firmware running
     for _ in range(3):
         led.value(0)
         time.sleep_ms(100)
         led.value(1)
         time.sleep_ms(100)
-
-    # Announce boot in binary: ST_OK + version payload
-    send_ok(b"PTAC Pico Firmware v" + FIRMWARE_VERSION.encode("utf-8"))
+    # ponytail: no boot banner write — host uses CMD_VER; banner blocked CDC
 
     while True:
         try:
@@ -271,10 +288,12 @@ def main():
             led.toggle()
         except KeyboardInterrupt:
             # Host recovery Ctrl-C — stay in the app loop (do NOT drop to REPL).
-            radio.abort_to_idle()
+            if radio:
+                radio.abort_to_idle()
             led.value(1)
         except Exception:
-            radio.abort_to_idle()
+            if radio:
+                radio.abort_to_idle()
             led.value(1)
 
 
