@@ -836,7 +836,10 @@ class PTACNode:
     async def _receive_link_frame(self, timeout_ms: int = 2000):
         """Receive and decode a link frame from the radio."""
         from ptac.link.codec import LinkFrame
-        raw = await self.radio.receive(timeout_ms=timeout_ms)
+        try:
+            raw = await self.radio.receive(timeout_ms=timeout_ms)
+        except asyncio.TimeoutError as exc:
+            raise RadioTimeoutError(f"pico UART timeout on RX: {exc}") from exc
         frame, clean_payload = LinkFrame.decode_from_rx(raw)
         arq_frame = self._ARQFrame.from_bytes(clean_payload)
         return arq_frame
@@ -855,17 +858,18 @@ class PTACNode:
         """Direct radio receive callback for ARQ.
 
         Boundary translation (critical): the ARQ layer only understands
-        :class:`ARQTimeoutError`.  Radio timeouts and *all* link-layer
-        decode failures (CRC after RS correction, FEC overflow, corrupted
-        interleave header) are frame *loss* — they are translated here so
-        the ARQ retransmission machinery can do its job instead of dying
-        on an unhandled exception.
+        :class:`ARQTimeoutError`.  Radio timeouts, Pico UART silence
+        (``No response for cmd=0x3``), and *all* link-layer decode failures
+        are frame *loss* — translated here so ARQ can retransmit.
         """
         from ptac.link.codec import LinkFrame
         try:
             raw = await self.radio.receive(timeout_ms=timeout_ms)
         except RadioTimeoutError as exc:
             raise ARQTimeoutError(f"radio timeout: {exc}") from exc
+        except asyncio.TimeoutError as exc:
+            # Host UART deadline with no framed reply — Pico still busy or wedged
+            raise ARQTimeoutError(f"pico UART timeout: {exc}") from exc
         try:
             frame, clean_payload = LinkFrame.decode_from_rx(raw)
         except LinkError as exc:

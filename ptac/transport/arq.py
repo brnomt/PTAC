@@ -364,10 +364,7 @@ class SelectiveRepeatARQ:
                 if remaining <= 0:
                     break
                 try:
-                    raw = await asyncio.wait_for(
-                        self._recv_async(int(remaining * 1000)),
-                        timeout=remaining,
-                    )
+                    raw = await self._recv_async(int(remaining * 1000))
                 except (ARQTimeoutError, asyncio.TimeoutError):
                     break
                 try:
@@ -414,10 +411,10 @@ class SelectiveRepeatARQ:
                 self._send_done.set()
                 return
             try:
-                raw = await asyncio.wait_for(
-                    self._recv_async(int(self.ack_timeout * 1000 * 2)),
-                    timeout=self.ack_timeout * 2,
-                )
+                # UART slack: firmware RX runs for ack_timeout*2; host must not
+                # cancel the serial worker earlier (see receive() comment).
+                fw_s = self.ack_timeout * 2
+                raw = await self._recv_async(int(fw_s * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 # Timeout — retransmit unacknowledged frames whose timer expired
                 await self._retransmit_expired()
@@ -605,10 +602,11 @@ class SelectiveRepeatARQ:
                     f"sender may have died"
                 )
             try:
-                raw = await asyncio.wait_for(
-                    self._recv_async(int(timeout_per_frame * 1000)),
-                    timeout=timeout_per_frame,
-                )
+                # Do NOT wrap with wait_for(timeout=timeout_per_frame): that
+                # cancels the UART worker while the Pico is still in CMD_RX,
+                # releases the serial lock, and the next RX gets
+                # "No response for cmd=0x3" on both TX (ACK listen) and RX.
+                raw = await self._recv_async(int(timeout_per_frame * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 continue
             try:
@@ -758,10 +756,7 @@ class SelectiveRepeatARQ:
             if remaining <= 0:
                 return
             try:
-                raw = await asyncio.wait_for(
-                    self._recv_async(int(remaining * 1000)),
-                    timeout=remaining,
-                )
+                raw = await self._recv_async(int(remaining * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 return
             except Exception as exc:

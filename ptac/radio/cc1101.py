@@ -526,7 +526,7 @@ class PicoCC1101Radio(CC1101RadioBase):
             raise RadioError("Radio not initialized")
         cmd_payload = struct.pack("<H", timeout_ms)
         status, payload = await self._transport.send_command(
-            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000) + 2.0
+            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000.0) + 2.5
         )
         if status == ST_OK:
             self._rx_count += 1
