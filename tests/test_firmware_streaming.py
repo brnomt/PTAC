@@ -157,7 +157,7 @@ class _SimulatedCC1101:
         if self.tx_active and self.tx_fifo:
             del self.tx_fifo[:self.tx_drain_per_poll]
 
-    def read_status(self, addr):
+    def read_status(self, addr, stable=True):
         if addr == self.fw.CC1101_TXBYTES:
             self._drain_tx()
             return len(self.tx_fifo)
