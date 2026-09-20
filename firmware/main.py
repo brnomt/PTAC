@@ -195,7 +195,8 @@ def cmd_ver(_payload=b""):
 def cmd_morse(payload: bytes):
     """Send CW Morse code (payload = ASCII text)."""
     try:
-        text = payload.decode("utf-8", errors="replace")
+        # MicroPython decode() has no errors= kwarg
+        text = payload.decode("utf-8")
         radio.send_morse(text)
         send_ok(b"MORSE")
     except Exception as e:
