@@ -19,6 +19,7 @@ Commands:
     0x08 WAKE    — Wake from sleep
     0x09 VER     — Firmware version
     0x0A MORSE   — Send text as CW (Morse code) over RF
+    0x0B REPL    — Drop to MicroPython >>> (mpremote / flash.sh)
 
 Response format (Pico -> host):
     [STATUS:1][LEN:2][PAYLOAD:LEN]
@@ -35,8 +36,13 @@ import sys
 import struct
 import uselect
 
+
+class GoRepl(Exception):
+    """Leave main() so the host gets MicroPython >>> (flash.sh / mpremote)."""
+
+
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.1"
+FIRMWARE_VERSION = "0.3.2"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -49,6 +55,7 @@ CMD_SLEEP = 0x07
 CMD_WAKE = 0x08
 CMD_VER = 0x09
 CMD_MORSE = 0x0A
+CMD_REPL = 0x0B  # drop to >>> so mpremote/flash.sh can copy files
 
 ST_OK = 0x00
 ST_ERR = 0x01
@@ -104,8 +111,13 @@ def read_command(timeout_ms: int = 200):
         return None
     cmd = header[0]
     length = struct.unpack("<H", header[1:3])[0]
-    if length > 0xFFFF:
-        return (None, b"")  # unreachable, guarded by unpack width
+    # mpremote raw-REPL jab: Ctrl-C=0x03 Ctrl-A=0x01. Those used to be parsed
+    # as CMD_RX/INIT (length≠2) and hang flash.sh ("could not enter raw repl").
+    # Real CMD_RX always carries a 2-byte timeout payload.
+    # NOTE: SystemExit is Exception on MicroPython and was swallowed by the
+    # main loop — use GoRepl so main() can return to >>>.
+    if cmd == CMD_RX and length != 2:
+        raise GoRepl
     payload = b""
     if length:
         payload = read_exact(length, timeout_ms)
@@ -224,6 +236,12 @@ def cmd_morse(payload: bytes):
         send_err(f"MORSE {e}")
 
 
+def cmd_repl(_payload=b""):
+    """Leave the binary loop so host tools can use raw REPL (flash.sh)."""
+    send_ok(b"REPL")
+    raise GoRepl
+
+
 HANDLERS = {
     CMD_INIT: cmd_init,
     CMD_TX: cmd_tx,
@@ -235,6 +253,7 @@ HANDLERS = {
     CMD_WAKE: cmd_wake,
     CMD_VER: cmd_ver,
     CMD_MORSE: cmd_morse,
+    CMD_REPL: cmd_repl,
 }
 
 
@@ -250,6 +269,8 @@ def dispatch(cmd: int, payload: bytes) -> None:
         return
     try:
         handler(payload)
+    except GoRepl:
+        raise
     except Exception as e:
         send_err(f"dispatch: {e}")
 
@@ -286,6 +307,9 @@ def main():
             command, payload = cmd
             dispatch(command, payload)
             led.toggle()
+        except GoRepl:
+            # flash.sh / mpremote — return so >>> is available
+            return
         except KeyboardInterrupt:
             # Host recovery Ctrl-C — stay in the app loop (do NOT drop to REPL).
             if radio:
