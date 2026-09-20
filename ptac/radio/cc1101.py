@@ -160,7 +160,7 @@ class PicoSerialTransport:
             pass
 
         # USB re-enum window (MSC+CDC composite is slow on both OSes)
-        time.sleep(1.5)
+        time.sleep(2.5)
         new_port = port
         try:
             resolved = detect_pico_port()
@@ -170,7 +170,7 @@ class PicoSerialTransport:
             pass
 
         last_err = None
-        for _ in range(15):
+        for _ in range(20):
             try:
                 ser2 = serial.Serial()
                 ser2.port = new_port
@@ -181,9 +181,16 @@ class PicoSerialTransport:
                 return ser2
             except Exception as exc:
                 last_err = exc
-                time.sleep(0.3)
+                time.sleep(0.25)
+                try:
+                    resolved = detect_pico_port()
+                    if resolved:
+                        new_port = resolved
+                except Exception:
+                    pass
         raise RadioInitError(
-            f"Pico port lost after soft-reboot (was {port}, tried {new_port}): {last_err}"
+            f"Pico port lost after soft-reboot (was {port}, tried {new_port}): {last_err}. "
+            f"Unplug/replug USB if this persists (Board in FS mode)."
         )
     def _probe_ver(self, ser, attempts: int = 3) -> str:
         """Send CMD_VER; return version/banner text on ST_OK, else ''."""
@@ -246,9 +253,17 @@ class PicoSerialTransport:
         ser.open()
 
         # Handshake (USB CDC ignores baudrate; binary framing, no \\n):
-        #   1. Fast path: VER while firmware already in its command loop
-        #   2. Else soft-reboot (REPL/raw-REPL recovery), wait boot banner, VER
+        #   1. Settle + VER while firmware already in its command loop
+        #   2. Else soft-reboot (REPL recovery) — avoid if possible: FS-mode
+        #      CDC often needs a physical unplug after a soft-reboot race
         ser.reset_input_buffer()
+        time.sleep(0.25)
+        line = self._probe_ver(ser, attempts=3)
+        if line and ("PTAC Pico Firmware" in line or "0." in line):
+            self._port = port
+            return ser, line
+
+        time.sleep(0.5)
         line = self._probe_ver(ser, attempts=2)
         if line and ("PTAC Pico Firmware" in line or "0." in line):
             self._port = port
@@ -260,7 +275,7 @@ class PicoSerialTransport:
         )
         ser = self._soft_reboot_pico(ser)
         port = ser.port
-        banner = self._wait_boot_banner(ser, timeout=3.0)
+        banner = self._wait_boot_banner(ser, timeout=4.0)
         if banner:
             self._port = port
             return ser, banner
@@ -277,8 +292,8 @@ class PicoSerialTransport:
         raise RadioInitError(
             f"Pico not responding on {port} after soft-reboot + VER probes. "
             f"Last response: '{line}'. "
-            f"Check USB cable and verify firmware is flashed "
-            f"(main.py must be running, not the MicroPython >>> prompt)."
+            f"Unplug/replug the Pico USB cable, then retry "
+            f"(Board in FS mode often needs a physical reset)."
         )
 
     async def connect(self):

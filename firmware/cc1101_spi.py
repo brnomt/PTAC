@@ -275,14 +275,16 @@ class CC1101:
         self._spi.write(bytes([addr | 0x40]) + data)
         self._deselect()
 
-    def _spi_read_status(self, addr):
+    def _spi_read_status(self, addr, stable=True):
         """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0).
 
         Two-byte transaction: header clocks out chip status; dummy clocks the
-        register value (BUG_REPORT: single-byte read only saw status, so
-        VERSION looked like 0x00 while TX/Morse still worked).
+        register value.
 
-        CC1101 errata: repeat until two consecutive values match.
+        *stable*: when True (init/VERSION/MARCSTATE), repeat until two reads
+        match (CC1101 errata).  When False (TXBYTES/RXBYTES in the streaming
+        hot path), return a single read — the errata loop was so slow the TX
+        FIFO underflowed mid-frame and RX starved the host (cmd=0x3 silence).
         """
         def _once():
             self._select()
@@ -294,8 +296,9 @@ class CC1101:
             return rbuf[1]
 
         res1 = _once()
-        # ponytail: cap retries — floating MISO never settles
-        for _ in range(20):
+        if not stable:
+            return res1
+        for _ in range(8):
             res2 = _once()
             if res1 == res2:
                 return res1
@@ -432,8 +435,8 @@ class CC1101:
         self._command_strobe(CC1101_STX)
 
         # Stream the remainder as the FIFO drains.  At 250 kbps one byte
-        # takes ~32 µs on air, so a full FIFO empties in ~2 ms — polling
-        # TXBYTES is plenty fast to keep up.
+        # takes ~32 µs on air, so a full FIFO empties in ~2 ms — TXBYTES
+        # polls must stay fast (stable=False) or we underflow.
         offset = first
         start = time.ticks_ms()
         while offset < len(frame):
@@ -441,7 +444,7 @@ class CC1101:
                 self._command_strobe(CC1101_SFTX)
                 self._command_strobe(CC1101_SIDLE)
                 raise TimeoutError("TX timeout: FIFO stalled while streaming")
-            txbytes = self._spi_read_status(CC1101_TXBYTES)
+            txbytes = self._spi_read_status(CC1101_TXBYTES, stable=False)
             if txbytes is None:
                 continue
             if txbytes & 0x80:  # underflow: radio starved, packet aborted
@@ -454,14 +457,14 @@ class CC1101:
                 self._spi_write_burst(CC1101_FIFO_WR, frame[offset:offset + n])
                 offset += n
             else:
-                time.sleep_us(200)
+                time.sleep_us(50)
 
         # Wait for the packet to leave the chip.  MCSM1=0x30 returns the
         # radio to IDLE when TX completes — more reliable than racing GDO0
         # on short frames, whose sync pulse may end during streaming.
         start = time.ticks_ms()
         while True:
-            state = self._spi_read_status(CC1101_MARCSTATE)
+            state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
             if state == MARCSTATE_IDLE:
                 break
             if state == MARCSTATE_TXFIFO_UNDERFLOW:
@@ -519,7 +522,7 @@ class CC1101:
         eop_since = None  # first tick with end-of-packet and a dry FIFO
         drain_start = time.ticks_ms()
         while True:
-            rxbytes = self._spi_read_status(CC1101_RXBYTES)
+            rxbytes = self._spi_read_status(CC1101_RXBYTES, stable=False)
             if rxbytes is None:
                 continue
             if rxbytes & 0x80:  # overflow: bytes were lost — packet is garbage

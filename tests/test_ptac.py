@@ -1369,12 +1369,14 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             with mock.patch.object(
                 PicoSerialTransport, "_wait_boot_banner", return_value=""
-            ):
+            ), mock.patch.object(
+                PicoSerialTransport, "_soft_reboot_pico", return_value=fake
+            ), mock.patch("ptac.radio.cc1101.time.sleep"):
                 with self.assertRaises(RadioInitError):
                     transport._blocking_connect()
         ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
-        # 2 fast-path + 3 post-reboot
-        self.assertEqual(len(ver_probes), 5, "2+3 VER probes before giving up")
+        # 3+2 pre-reboot + 3 post-reboot
+        self.assertEqual(len(ver_probes), 8, "3+2+3 VER probes before giving up")
 
     def test_read_frame_rejects_repl_ascii_desync(self):
         """REPL \\r\\n must not be treated as a multi-kilobyte binary frame."""
