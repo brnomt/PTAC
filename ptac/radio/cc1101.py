@@ -129,29 +129,31 @@ class PicoSerialTransport:
 
     @staticmethod
     def _soft_reboot_pico(ser):
-        """Force MicroPython to run ``main.py``; return a fresh Serial handle.
+        """Force MicroPython to re-run ``main.py``; return a fresh Serial handle.
 
-        Live CDC often sits at ``>>>`` after ``mpremote``/Thonny.  VER is
-        ``\\x09\\x00\\x00``; at the REPL ``\\x09`` is Tab-complete, so the host
-        sees ASCII junk, not a binary frame — Last response stays ``''``.
+        Sequence (MicroPython CDC):
+          Ctrl-B  — leave raw REPL if stuck there
+          Ctrl-C ×2 — raise KeyboardInterrupt (firmware catches it; no >>>)
+          brief wait — let abort_to_idle finish
+          Ctrl-D — soft reset → boots main.py again
 
-        With ``Board in FS mode`` (MSC+CDC), soft-reboot re-enumerates USB;
-        the old FD goes silent — must close, wait, reopen (Linux + Windows).
+        Board in FS mode re-enumerates USB; old FD goes silent → close/reopen.
         """
         import serial
 
         port = ser.port
         baud = ser.baudrate
         try:
-            ser.write(b"\x02")       # Ctrl-B: leave raw REPL
+            ser.write(b"\x02")
             ser.flush()
             time.sleep(0.05)
-            ser.write(b"\x03\x03")  # Ctrl-C: interrupt
+            ser.write(b"\x03\x03")
             ser.flush()
-            time.sleep(0.05)
+            time.sleep(0.3)  # let firmware KeyboardInterrupt → abort_to_idle
             ser.reset_input_buffer()
-            ser.write(b"\x04")       # Ctrl-D: soft reboot → runs main.py
+            ser.write(b"\x04")
             ser.flush()
+            time.sleep(0.1)
         except Exception:
             pass
         try:
@@ -159,18 +161,17 @@ class PicoSerialTransport:
         except Exception:
             pass
 
-        # USB re-enum window (MSC+CDC composite is slow on both OSes)
-        time.sleep(2.5)
+        # USB re-enum (MSC+CDC): be patient on Linux and Windows
+        time.sleep(3.0)
         new_port = port
-        try:
-            resolved = detect_pico_port()
-            if resolved:
-                new_port = resolved
-        except Exception:
-            pass
-
         last_err = None
-        for _ in range(20):
+        for _ in range(25):
+            try:
+                resolved = detect_pico_port()
+                if resolved:
+                    new_port = resolved
+            except Exception:
+                pass
             try:
                 ser2 = serial.Serial()
                 ser2.port = new_port
@@ -178,20 +179,16 @@ class PicoSerialTransport:
                 ser2.timeout = 5.0
                 ser2.write_timeout = 5.0
                 ser2.open()
+                time.sleep(0.4)  # main.py LED blink + boot banner
                 return ser2
             except Exception as exc:
                 last_err = exc
                 time.sleep(0.25)
-                try:
-                    resolved = detect_pico_port()
-                    if resolved:
-                        new_port = resolved
-                except Exception:
-                    pass
         raise RadioInitError(
             f"Pico port lost after soft-reboot (was {port}, tried {new_port}): {last_err}. "
-            f"Unplug/replug USB if this persists (Board in FS mode)."
+            f"Unplug/replug USB (Board in FS mode)."
         )
+
     def _probe_ver(self, ser, attempts: int = 3) -> str:
         """Send CMD_VER; return version/banner text on ST_OK, else ''."""
         line = ""
@@ -505,8 +502,10 @@ class PicoCC1101Radio(CC1101RadioBase):
         """Transmit raw bytes via CC1101."""
         if not self._initialized:
             raise RadioError("Radio not initialized")
+        # Streaming TX on the Pico can take hundreds of ms for long frames;
+        # 2 s was too tight when SPI refill raced RF and the MCU stalled.
         status, payload = await self._transport.send_command(
-            CMD_TX, bytes(data), timeout=2.0
+            CMD_TX, bytes(data), timeout=5.0
         )
         if status == ST_OK:
             self._tx_count += 1
@@ -514,6 +513,11 @@ class PicoCC1101Radio(CC1101RadioBase):
         else:
             self._tx_errors += 1
             text = payload.decode("utf-8", errors="replace")
+            # Best-effort radio recover so the next frame is not wedged
+            try:
+                await self._transport.send_command(CMD_RESET, timeout=2.0)
+            except Exception:
+                pass
             raise RadioPicoError(text or f"TX failed (status={status})")
 
     async def receive(self, timeout_ms=2000):
@@ -522,7 +526,7 @@ class PicoCC1101Radio(CC1101RadioBase):
             raise RadioError("Radio not initialized")
         cmd_payload = struct.pack("<H", timeout_ms)
         status, payload = await self._transport.send_command(
-            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000) + 1.0
+            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000) + 2.0
         )
         if status == ST_OK:
             self._rx_count += 1
@@ -538,6 +542,10 @@ class PicoCC1101Radio(CC1101RadioBase):
         else:
             self._rx_errors += 1
             text = payload.decode("utf-8", errors="replace")
+            try:
+                await self._transport.send_command(CMD_RESET, timeout=2.0)
+            except Exception:
+                pass
             raise RadioPicoError(text or f"RX failed (status={status})")
 
     async def get_rssi(self):

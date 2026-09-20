@@ -178,7 +178,7 @@ class CC1101:
     PTAC_CONFIG = [
         (CC1101_IOCFG0,   0x06),   # GDO0 asserts on sync word detection
         (CC1101_IOCFG2,   0x07),   # GDO2 asserts on packet CRC OK (optional)
-        (CC1101_FIFOTHR,  0x47),   # RX FIFO threshold = 64 bytes, TX = 56
+        (CC1101_FIFOTHR,  0x07),   # TX FIFO thr≈33 B — refill early while streaming
         (CC1101_SYNC1,    0xD3),   # Sync word high byte
         (CC1101_SYNC0,    0x91),   # Sync word low byte (0xD391)
         (CC1101_PKTLEN,   0xFF),   # Max packet length (variable length mode)
@@ -228,7 +228,7 @@ class CC1101:
         """Initialize SPI and GPIO for CC1101."""
         self._spi = SPI(
             spi_bus,
-            baudrate=4_000_000,  # 4 MHz (CC1101 max is ~10 MHz)
+            baudrate=8_000_000,  # 8 MHz (CC1101 abs max ~10 MHz) — refill FIFO before RF drains it
             polarity=0,
             phase=0,
             bits=8,
@@ -408,16 +408,39 @@ class CC1101:
     # as bytes land (BUG-37).
     FIFO_SIZE = 64
 
+    def abort_to_idle(self):
+        """Flush FIFOs and force IDLE — recover after underflow / Ctrl-C."""
+        try:
+            self._command_strobe(CC1101_SFTX)
+            self._command_strobe(CC1101_SFRX)
+            self._command_strobe(CC1101_SIDLE)
+            time.sleep_ms(1)
+        except Exception:
+            pass
+
+    def _txbytes_fast(self):
+        """Single-shot TXBYTES read (no errata loop, no CS settle delay)."""
+        self._cs.value(0)
+        wbuf = bytes([CC1101_TXBYTES | 0xC0, 0x00])
+        rbuf = bytearray(2)
+        self._spi.write_readinto(wbuf, rbuf)
+        self._cs.value(1)
+        return rbuf[1]
+
+    def _fifo_write_fast(self, data):
+        """Burst-write to TX FIFO without CS settle delay."""
+        self._cs.value(0)
+        self._spi.write(bytes([CC1101_FIFO_WR]) + data)
+        self._cs.value(1)
+
     def send(self, payload: bytes):
         """Transmit a packet via the CC1101 (variable packet length mode).
 
         The length byte the CC1101 requires as the first FIFO byte is
         prepended here — callers pass only the raw payload (BUG-37).
         Payloads larger than the 64-byte FIFO are streamed in as the
-        radio transmits.
-
-        Args:
-            payload: Raw bytes to transmit (1..255 bytes).
+        radio transmits.  SPI is kept tight: no errata retries / sleeps
+        on the refill path (underflow at 250 kbps otherwise).
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
@@ -428,53 +451,44 @@ class CC1101:
 
         frame = bytes([len(payload)]) + payload
 
-        # Flush TX FIFO, prime it (max 64 bytes), then start TX
+        self._command_strobe(CC1101_SIDLE)
         self._command_strobe(CC1101_SFTX)
+
+        # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))
-        self._spi_write_burst(CC1101_FIFO_WR, frame[:first])
+        self._fifo_write_fast(frame[:first])
+        offset = first
         self._command_strobe(CC1101_STX)
 
-        # Stream the remainder as the FIFO drains.  At 250 kbps one byte
-        # takes ~32 µs on air, so a full FIFO empties in ~2 ms — TXBYTES
-        # polls must stay fast (stable=False) or we underflow.
-        offset = first
         start = time.ticks_ms()
         while offset < len(frame):
             if time.ticks_diff(time.ticks_ms(), start) > 500:
-                self._command_strobe(CC1101_SFTX)
-                self._command_strobe(CC1101_SIDLE)
+                self.abort_to_idle()
                 raise TimeoutError("TX timeout: FIFO stalled while streaming")
-            txbytes = self._spi_read_status(CC1101_TXBYTES, stable=False)
-            if txbytes is None:
-                continue
-            if txbytes & 0x80:  # underflow: radio starved, packet aborted
-                self._command_strobe(CC1101_SFTX)
-                self._command_strobe(CC1101_SIDLE)
+            txbytes = self._txbytes_fast()
+            if txbytes & 0x80:
+                self.abort_to_idle()
                 raise RuntimeError("TX FIFO underflow while streaming")
             free = self.FIFO_SIZE - (txbytes & 0x7F)
-            if free:
+            # Keep FIFO ≥ ~half full whenever possible (refill early).
+            if free >= 8 or (free > 0 and offset + free >= len(frame)):
                 n = min(free, len(frame) - offset)
-                self._spi_write_burst(CC1101_FIFO_WR, frame[offset:offset + n])
+                self._fifo_write_fast(frame[offset:offset + n])
                 offset += n
-            else:
-                time.sleep_us(50)
+            # else: FIFO still full enough — spin (no sleep; RF is draining)
 
-        # Wait for the packet to leave the chip.  MCSM1=0x30 returns the
-        # radio to IDLE when TX completes — more reliable than racing GDO0
-        # on short frames, whose sync pulse may end during streaming.
         start = time.ticks_ms()
         while True:
             state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
             if state == MARCSTATE_IDLE:
                 break
             if state == MARCSTATE_TXFIFO_UNDERFLOW:
-                self._command_strobe(CC1101_SFTX)
-                self._command_strobe(CC1101_SIDLE)
+                self.abort_to_idle()
                 raise RuntimeError("TX FIFO underflow")
             if time.ticks_diff(time.ticks_ms(), start) > 500:
-                self._command_strobe(CC1101_SIDLE)
+                self.abort_to_idle()
                 raise TimeoutError("TX timeout: radio stuck in TX state")
-            time.sleep_us(50)
+            time.sleep_us(20)
 
         self._command_strobe(CC1101_SIDLE)
 

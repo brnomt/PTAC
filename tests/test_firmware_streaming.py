@@ -192,6 +192,9 @@ def _make_driver(fw, sim):
     drv._spi_write_burst = sim.write_burst
     drv._spi_read_burst = sim.read_burst
     drv._spi_read_status = sim.read_status
+    drv._fifo_write_fast = lambda data: sim.write_burst(fw.CC1101_FIFO_WR, data)
+    drv._txbytes_fast = lambda: sim.read_status(fw.CC1101_TXBYTES)
+    drv.abort_to_idle = lambda: None
     drv._gdo0 = types.SimpleNamespace(value=sim.gdo0_value)
     return drv
 
@@ -213,7 +216,7 @@ class TestFirmwareTXStreaming(unittest.TestCase):
         self.assertEqual(bytes(sim.tx_written), bytes([len(payload)]) + payload)
         self.assertFalse(sim.tx_overflowed,
                          "TX FIFO overflowed: streaming is not respecting 64 B")
-        self.assertEqual(sim.strobes[0], self.fw.CC1101_SFTX)
+        self.assertIn(self.fw.CC1101_SFTX, sim.strobes)
         self.assertIn(self.fw.CC1101_STX, sim.strobes)
 
     def test_send_short_packet_single_fifo_write(self):

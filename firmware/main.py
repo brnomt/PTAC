@@ -35,7 +35,7 @@ import sys
 import struct
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.0"
+FIRMWARE_VERSION = "0.3.1"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -132,8 +132,12 @@ def cmd_tx(payload: bytes):
     if len(payload) > 255:
         send_err(f"TX payload too long ({len(payload)} > 255)")
         return
-    radio.send(payload)
-    send_ok(f"TX {len(payload)} bytes".encode("utf-8"))
+    try:
+        radio.send(payload)
+        send_ok(f"TX {len(payload)} bytes".encode("utf-8"))
+    except Exception as e:
+        radio.abort_to_idle()
+        send_err(f"TX {e}")
 
 
 def cmd_rx(payload: bytes):
@@ -147,13 +151,16 @@ def cmd_rx(payload: bytes):
         packet = radio.receive(timeout_ms=timeout_ms)
         send_ok(packet)
     except TimeoutError:
+        radio.abort_to_idle()
         send_response(ST_TIMEOUT, b"RX timeout")
     except ValueError as e:
         # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
         # report as TIMEOUT so the host's ARQ treats the frame as lost and
         # retransmits, instead of surfacing a radio fault (BUG-37).
+        radio.abort_to_idle()
         send_response(ST_TIMEOUT, f"RX timeout (packet lost: {e})".encode("utf-8"))
     except Exception as e:
+        radio.abort_to_idle()
         send_err(f"RX {e}")
 
 
@@ -236,7 +243,12 @@ def dispatch(cmd: int, payload: bytes) -> None:
 # ── Main loop ───────────────────────────────────────────────────────────────
 
 def main():
-    """Main firmware loop — process binary UART commands from host."""
+    """Main firmware loop — process binary UART commands from host.
+
+    Never falls through to the MicroPython ``>>>`` prompt: host Ctrl-C
+    (KeyboardInterrupt) aborts the current radio op and resumes listening.
+    Soft-reboot is Ctrl-D from the host, which re-runs this ``main()``.
+    """
     led.value(1)  # LED on = firmware running
 
     # Flash LED 3 times to indicate startup
@@ -250,12 +262,20 @@ def main():
     send_ok(b"PTAC Pico Firmware v" + FIRMWARE_VERSION.encode("utf-8"))
 
     while True:
-        cmd = read_command(timeout_ms=50)
-        if cmd is None:
-            continue
-        command, payload = cmd
-        dispatch(command, payload)
-        led.toggle()  # Toggle LED on each command
+        try:
+            cmd = read_command(timeout_ms=50)
+            if cmd is None:
+                continue
+            command, payload = cmd
+            dispatch(command, payload)
+            led.toggle()
+        except KeyboardInterrupt:
+            # Host recovery Ctrl-C — stay in the app loop (do NOT drop to REPL).
+            radio.abort_to_idle()
+            led.value(1)
+        except Exception:
+            radio.abort_to_idle()
+            led.value(1)
 
 
 if __name__ == "__main__":
