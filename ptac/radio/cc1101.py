@@ -128,66 +128,24 @@ class PicoSerialTransport:
         return self._lock
 
     @staticmethod
-    def _soft_reboot_pico(ser):
-        """Force MicroPython to re-run ``main.py``; return a fresh Serial handle.
+    def _inplace_soft_reset(ser) -> None:
+        """Ctrl-C then Ctrl-D on the *open* port — do not close the FD.
 
-        Sequence (MicroPython CDC):
-          Ctrl-B  — leave raw REPL if stuck there
-          Ctrl-C ×2 — raise KeyboardInterrupt (firmware catches it; no >>>)
-          brief wait — let abort_to_idle finish
-          Ctrl-D — soft reset → boots main.py again
-
-        Board in FS mode re-enumerates USB; old FD goes silent → close/reopen.
+        Closing + reopening after Ctrl-D races Board-in-FS-mode USB re-enum
+        and often leaves no /dev/ttyACM* until a physical unplug.
         """
-        import serial
-
-        port = ser.port
-        baud = ser.baudrate
         try:
             ser.write(b"\x02")
             ser.flush()
             time.sleep(0.05)
             ser.write(b"\x03\x03")
             ser.flush()
-            time.sleep(0.3)  # let firmware KeyboardInterrupt → abort_to_idle
+            time.sleep(0.2)
             ser.reset_input_buffer()
             ser.write(b"\x04")
             ser.flush()
-            time.sleep(0.1)
         except Exception:
             pass
-        try:
-            ser.close()
-        except Exception:
-            pass
-
-        # USB re-enum (MSC+CDC): be patient on Linux and Windows
-        time.sleep(3.0)
-        new_port = port
-        last_err = None
-        for _ in range(25):
-            try:
-                resolved = detect_pico_port()
-                if resolved:
-                    new_port = resolved
-            except Exception:
-                pass
-            try:
-                ser2 = serial.Serial()
-                ser2.port = new_port
-                ser2.baudrate = baud
-                ser2.timeout = 5.0
-                ser2.write_timeout = 5.0
-                ser2.open()
-                time.sleep(0.4)  # main.py LED blink + boot banner
-                return ser2
-            except Exception as exc:
-                last_err = exc
-                time.sleep(0.25)
-        raise RadioInitError(
-            f"Pico port lost after soft-reboot (was {port}, tried {new_port}): {last_err}. "
-            f"Unplug/replug USB (Board in FS mode)."
-        )
 
     def _probe_ver(self, ser, attempts: int = 3) -> str:
         """Send CMD_VER; return version/banner text on ST_OK, else ''."""
@@ -211,7 +169,7 @@ class PicoSerialTransport:
                 "VER probe attempt %d/%d got: status=%d payload=%r",
                 attempt, attempts, status, payload,
             )
-        return line  # last non-OK text (may be "")
+        return line
 
     def _wait_boot_banner(self, ser, timeout: float = 3.0) -> str:
         """Read until PTAC boot ST_OK frame or *timeout* (seconds)."""
@@ -247,36 +205,32 @@ class PicoSerialTransport:
         ser.baudrate = self._baudrate
         ser.timeout = 5.0
         ser.write_timeout = 5.0
-        ser.open()
+        try:
+            ser.open()
+        except Exception as exc:
+            raise RadioInitError(
+                f"Cannot open {port}: {exc}. "
+                f"Unplug/replug the Pico (no /dev/ttyACM* or COMx means CDC is dead)."
+            ) from exc
 
-        # Handshake (USB CDC ignores baudrate; binary framing, no \\n):
-        #   1. Settle + VER while firmware already in its command loop
-        #   2. Else soft-reboot (REPL recovery) — avoid if possible: FS-mode
-        #      CDC often needs a physical unplug after a soft-reboot race
+        # 1) Fast VER — firmware already running
         ser.reset_input_buffer()
-        time.sleep(0.25)
-        line = self._probe_ver(ser, attempts=3)
-        if line and ("PTAC Pico Firmware" in line or "0." in line):
-            self._port = port
-            return ser, line
-
-        time.sleep(0.5)
+        time.sleep(0.2)
         line = self._probe_ver(ser, attempts=2)
         if line and ("PTAC Pico Firmware" in line or "0." in line):
             self._port = port
             return ser, line
 
+        # 2) In-place soft reset (keep FD open — safer for FS-mode CDC)
         logger.info(
-            "Pico not in firmware loop on %s — soft-rebooting MicroPython",
+            "Pico not answering VER on %s — in-place soft reset (Ctrl-D, keep port open)",
             port,
         )
-        ser = self._soft_reboot_pico(ser)
-        port = ser.port
-        banner = self._wait_boot_banner(ser, timeout=4.0)
+        self._inplace_soft_reset(ser)
+        banner = self._wait_boot_banner(ser, timeout=3.5)
         if banner:
             self._port = port
             return ser, banner
-
         line = self._probe_ver(ser, attempts=3)
         if line and ("PTAC Pico Firmware" in line or "0." in line):
             self._port = port
@@ -287,10 +241,10 @@ class PicoSerialTransport:
         except Exception:
             pass
         raise RadioInitError(
-            f"Pico not responding on {port} after soft-reboot + VER probes. "
+            f"Pico not responding on {port} after in-place soft reset. "
             f"Last response: '{line}'. "
-            f"Unplug/replug the Pico USB cable, then retry "
-            f"(Board in FS mode often needs a physical reset)."
+            f"Unplug the USB cable for 5s, plug back in, wait for /dev/ttyACM0 "
+            f"(or COMx), then retry. Avoid mpremote/flash until ACM is back."
         )
 
     async def connect(self):

@@ -1340,22 +1340,22 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         self.assertIsNone(resp)
 
     def test_blocking_connect_retries_ver_probe(self):
-        """Empty responses must not abort; soft-reboot then accepts boot banner."""
+        """Empty VER then in-place reset; boot banner accepted."""
         import types
         from unittest import mock
         from ptac.radio.cc1101 import PicoSerialTransport
 
-        # Fast-path VER empty twice, then boot banner after soft-reboot wait
-        fake = _FakeSerial([b"", b"", _frame(0x00, b"PTAC Pico Firmware v0.3.0")])
+        fake = _FakeSerial(
+            [b"", b"", _frame(0x00, b"PTAC Pico Firmware v0.3.1")]
+        )
         fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
 
         transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
-            ser, line = transport._blocking_connect()
+            with mock.patch("ptac.radio.cc1101.time.sleep"):
+                ser, line = transport._blocking_connect()
         self.assertIn("PTAC Pico Firmware", line)
-        self.assertIn(b"\x04", b"".join(fake.writes), "soft-reboot Ctrl-D expected")
-        ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
-        self.assertGreaterEqual(len(ver_probes), 1, "at least one VER probe")
+        self.assertIn(b"\x04", b"".join(fake.writes), "in-place Ctrl-D expected")
 
     def test_blocking_connect_gives_up_after_max_attempts(self):
         import types
@@ -1369,14 +1369,12 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             with mock.patch.object(
                 PicoSerialTransport, "_wait_boot_banner", return_value=""
-            ), mock.patch.object(
-                PicoSerialTransport, "_soft_reboot_pico", return_value=fake
             ), mock.patch("ptac.radio.cc1101.time.sleep"):
                 with self.assertRaises(RadioInitError):
                     transport._blocking_connect()
         ver_probes = [w for w in fake.writes if w == b"\x09\x00\x00"]
-        # 3+2 pre-reboot + 3 post-reboot
-        self.assertEqual(len(ver_probes), 8, "3+2+3 VER probes before giving up")
+        # 2 pre-reset + 3 post-reset
+        self.assertEqual(len(ver_probes), 5)
 
     def test_read_frame_rejects_repl_ascii_desync(self):
         """REPL \\r\\n must not be treated as a multi-kilobyte binary frame."""
