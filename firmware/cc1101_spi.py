@@ -277,25 +277,28 @@ class CC1101:
 
     def _spi_read_status(self, addr):
         """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0).
-        
-        Implements CC1101 Silicon Errata workaround:
-        Read the register until two consecutive reads match to avoid corrupted
-        bytes caused by SPI/Crystal clock domain crossing.
-        """
-        self._select()
-        time.sleep_us(1)
-        res1 = self._spi.read(1, addr | 0xC0)
-        self._deselect()
 
-        # ponytail: cap retries — floating MISO never matches forever and
-        # hung the CMD_RX handler so the host saw "No response for cmd=0x3".
-        for _ in range(20):
+        Two-byte transaction: header clocks out chip status; dummy clocks the
+        register value (BUG_REPORT: single-byte read only saw status, so
+        VERSION looked like 0x00 while TX/Morse still worked).
+
+        CC1101 errata: repeat until two consecutive values match.
+        """
+        def _once():
             self._select()
             time.sleep_us(1)
-            res2 = self._spi.read(1, addr | 0xC0)
+            wbuf = bytes([addr | 0xC0, 0x00])
+            rbuf = bytearray(2)
+            self._spi.write_readinto(wbuf, rbuf)
             self._deselect()
+            return rbuf[1]
+
+        res1 = _once()
+        # ponytail: cap retries — floating MISO never settles
+        for _ in range(20):
+            res2 = _once()
             if res1 == res2:
-                return res1[0] if res1 else None
+                return res1
             res1 = res2
         raise RuntimeError("SPI status read unstable (CC1101 wiring?)")
 
