@@ -520,13 +520,27 @@ class CC1101:
         # Enter RX mode
         self._command_strobe(CC1101_SRX)
 
-        # Wait for GDO0 to go high (sync word detected)
+        # Wait for the start of a packet over SPI, not over GDO0.  Measured on
+        # the PTAC boards: forcing IOCFG2 high lights GP6 while forcing IOCFG0
+        # high lights nothing, i.e. the pin the driver was told is GDO0 is
+        # really the chip's GDO2, carrying IOCFG2=0x07 ("packet received, CRC
+        # OK").  That line never asserts for a payload past the 64-byte FIFO —
+        # the FIFO overflows before the packet completes — so every frame the
+        # real protocol sends (SYN 149 B, FILE_META 229 B) was undetectable and
+        # reported as "no sync word detected" while RSSI showed -55 dBm.
+        # PKTSTATUS bit 3 (SFD) is the same sync flag over SPI, and bytes
+        # landing in the FIFO are proof on their own, so RX no longer depends on
+        # any GDO pin being wired at all.
         start = time.ticks_ms()
-        while not self._gdo0.value():
+        while True:
+            rxbytes = self._spi_read_status(CC1101_RXBYTES, stable=False)
+            if rxbytes & 0xFF:  # bytes in the FIFO, or the overflow flag
+                break
+            if self._spi_read_status(CC1101_PKTSTATUS, stable=False) & 0x08:
+                break  # SFD: sync word found, the payload is on its way
             if time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
                 self._command_strobe(CC1101_SIDLE)
                 raise TimeoutError("RX timeout: no sync word detected")
-            time.sleep_us(10)
 
         # Drain the FIFO as bytes land.  On-air layout in variable-length
         # mode with appended status (PKTCTRL1=0x04):
@@ -536,9 +550,18 @@ class CC1101:
         eop_since = None  # first tick with end-of-packet and a dry FIFO
         drain_start = time.ticks_ms()
         while True:
+            # Deadline first, for EVERY path through the loop.  It used to live
+            # only in the FIFO-dry branch, so a RXBYTES that kept reporting
+            # bytes spun here forever with no way out and the firmware stopped
+            # answering the host entirely — indistinguishable from BUG-40, but a
+            # different bug.  RXBYTES is read with stable=False (no errata
+            # double-read, it is too slow for this hot path), so a garbage
+            # non-zero count is exactly the case that must not be able to hang.
+            if time.ticks_diff(time.ticks_ms(), drain_start) > 500:
+                self._command_strobe(CC1101_SFRX)
+                self._command_strobe(CC1101_SIDLE)
+                raise TimeoutError("RX timeout: packet stream stalled")
             rxbytes = self._spi_read_status(CC1101_RXBYTES, stable=False)
-            if rxbytes is None:
-                continue
             if rxbytes & 0x80:  # overflow: bytes were lost — packet is garbage
                 self._command_strobe(CC1101_SFRX)
                 self._command_strobe(CC1101_SIDLE)
@@ -553,18 +576,16 @@ class CC1101:
                 eop_since = None
             else:
                 # FIFO dry: either more bytes are in flight, or the packet
-                # ended (GDO0 fell).  Allow a short grace after GDO0 falls
-                # for the appended status bytes to become readable.
-                if self._gdo0.value():
+                # ended.  SFD (PKTSTATUS bit 3) de-asserts at the end of the
+                # packet — read over SPI for the same reason as above, so this
+                # works whether or not a GDO pin is wired.  Allow a short grace
+                # after it falls for the appended status bytes to land.
+                if self._spi_read_status(CC1101_PKTSTATUS, stable=False) & 0x08:
                     eop_since = None
                 elif eop_since is None:
                     eop_since = time.ticks_ms()
                 elif time.ticks_diff(time.ticks_ms(), eop_since) > 5:
                     break
-                if time.ticks_diff(time.ticks_ms(), drain_start) > 500:
-                    self._command_strobe(CC1101_SFRX)
-                    self._command_strobe(CC1101_SIDLE)
-                    raise TimeoutError("RX timeout: packet stream stalled")
                 time.sleep_us(100)
 
         self._command_strobe(CC1101_SIDLE)

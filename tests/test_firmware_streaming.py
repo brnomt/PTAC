@@ -176,12 +176,33 @@ class _SimulatedCC1101:
             if self.tx_active and not done:
                 return self.fw.MARCSTATE_TX
             return self.fw.MARCSTATE_IDLE
+        if addr == self.fw.CC1101_PKTSTATUS:
+            # Bit 3 = SFD: sync word found, de-asserts at end of packet.  This
+            # is what RX keys off now instead of a GDO pin, because on the real
+            # boards GDO0 is not wired to the pin the driver was given.
+            return 0x08 if (self.rx_started and self.rx_unfed) else 0x00
         return 0
 
     def gdo0_value(self):
         if not self.rx_started:
             return 0
         return 1 if self.rx_unfed else 0
+
+
+class _DeadGDOPin:
+    """A GDO pin that is not wired — reading it is a bug, so it fails loudly.
+
+    Measured on the PTAC boards: forcing IOCFG0 high moves neither GP6 nor GP7,
+    while forcing IOCFG2 high moves GP6.  The driver must therefore never key
+    reception off a GDO pin, or nothing longer than the 64-byte FIFO can ever
+    be received (the CRC-OK line GP6 really carries never asserts for those).
+    """
+
+    def value(self):
+        raise AssertionError(
+            "receive() read a GDO pin: on real hardware GDO0 is unconnected, "
+            "so RX must be driven over SPI (RXBYTES / PKTSTATUS SFD)"
+        )
 
 
 def _make_driver(fw, sim):
@@ -195,7 +216,8 @@ def _make_driver(fw, sim):
     drv._fifo_write_fast = lambda data: sim.write_burst(fw.CC1101_FIFO_WR, data)
     drv._txbytes_fast = lambda: sim.read_status(fw.CC1101_TXBYTES)
     drv.abort_to_idle = lambda: None
-    drv._gdo0 = types.SimpleNamespace(value=sim.gdo0_value)
+    drv._gdo0 = _DeadGDOPin()
+    drv._gdo2 = _DeadGDOPin()
     return drv
 
 
