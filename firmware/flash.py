@@ -210,6 +210,10 @@ def main() -> int:
     ap.add_argument("--port", help="serial port (default: auto-detect by VID:PID)")
     ap.add_argument("--bootsel", action="store_true",
                     help="nuke + reinstall MicroPython first (board in BOOTSEL)")
+    ap.add_argument("--repl", action="store_true",
+                    help="only release the REPL and exit, so mpremote can run "
+                         "scripts on the board (the firmware runs kbd_intr(-1), "
+                         "so mpremote cannot interrupt it by itself)")
     args = ap.parse_args()
 
     print("=" * 50)
@@ -238,6 +242,12 @@ def main() -> int:
             "again with --bootsel."
         )
     say(f"port: {port}")
+
+    if args.repl:
+        release_repl(port)
+        say("REPL released — mpremote can drive the board now. "
+            "Re-run this script (no flags) afterwards to get the firmware back.")
+        return 0
 
     if not args.bootsel:
         release_repl(port)
