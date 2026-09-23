@@ -99,7 +99,13 @@ The Pico runs a custom MicroPython firmware (**v0.3.0**, binary UART @ 921600) t
    cd firmware/
    ./flash.sh
    ```
-   *If you are on Windows, you can manually copy `cc1101_spi.py` and `main.py` using Thonny IDE or `mpremote cp cc1101_spi.py : && mpremote cp main.py :`.*
+   *On Windows (or macOS) run the same flasher directly — `flash.sh` is just a
+   wrapper around it, so there is one implementation for every OS:*
+   ```powershell
+   python .\firmware\flash.py
+   python .\firmware\flash.py --bootsel   # recover a board with a broken filesystem
+   ```
+   *It needs `pyserial` and `mpremote` (`python -m pip install pyserial mpremote`).*
 
 3. **Verify**: The Pico's onboard LED will flash 3 times on boot, indicating the firmware is running and waiting for UART commands from the Host.
 
