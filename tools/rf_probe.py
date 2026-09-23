@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -34,6 +35,12 @@ from ptac.radio.cc1101 import (  # noqa: E402
 )
 
 EXPECTED_FW = "0.3.3"
+
+
+def log(msg: str) -> None:
+    """Wall-clock stamped line — the two nodes' logs have to be cross-readable
+    to tell "my TX stopped radiating" from "your RX stopped hearing"."""
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
 def _text(payload: bytes) -> str:
@@ -54,18 +61,18 @@ async def run(args) -> int:
 
     status, payload = await t.send_command(CMD_VER, timeout=3.0)
     version = _text(payload)
-    print(f"[fw ] version={version!r}")
+    log(f"[fw ] version={version!r}")
     if status != ST_OK or EXPECTED_FW not in version:
-        print(
+        log(
             f"[!!!] expected firmware {EXPECTED_FW}. An older build does not know "
             f"CMD_RX=0x13 and will never listen — reflash with firmware/flash.sh."
         )
 
     status, payload = await t.send_command(CMD_INIT, timeout=5.0)
-    print(f"[init] status={status} {_text(payload)}")
+    log(f"[init] status={status} {_text(payload)}")
     if status != ST_OK:
         return 1
-    print(f"[rssi] idle {await _rssi(t)}")
+    log(f"[rssi] idle {await _rssi(t)}")
 
     n = 0
     while args.count == 0 or n < args.count:
@@ -73,7 +80,7 @@ async def run(args) -> int:
         if args.mode == "tx":
             data = b"PROBE %04d" % n
             status, payload = await t.send_command(CMD_TX, data, timeout=5.0)
-            print(f"[tx {n:4d}] status={status} {_text(payload)} data={data!r}")
+            log(f"[tx {n:4d}] status={status} {_text(payload)} data={data!r}")
             await asyncio.sleep(args.interval)
         else:
             window = int(args.interval * 1000) or 1000
@@ -81,11 +88,11 @@ async def run(args) -> int:
                 CMD_RX, window.to_bytes(2, "little"), timeout=window / 1000.0 + 2.5
             )
             if status == ST_OK:
-                print(f"[rx {n:4d}] {len(payload)} bytes {payload!r}  {await _rssi(t)}")
+                log(f"[rx {n:4d}] {len(payload)} bytes {payload!r}  {await _rssi(t)}")
             elif status == ST_TIMEOUT:
-                print(f"[rx {n:4d}] silence — {await _rssi(t)}")
+                log(f"[rx {n:4d}] silence — {await _rssi(t)}")
             else:
-                print(f"[rx {n:4d}] ERR {_text(payload)}")
+                log(f"[rx {n:4d}] ERR {_text(payload)}")
     await t.close()
     return 0
 
