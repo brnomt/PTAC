@@ -298,13 +298,24 @@ class TestFirmwareRXStreaming(unittest.TestCase):
 
         self.assertEqual(drv.receive(timeout_ms=1000), payload)
 
-    def test_receive_crc_failure_is_loss_class(self):
+    def test_receive_crc_failure_keeps_the_payload_for_the_fec(self):
+        """A bad radio CRC must not destroy the bytes.
+
+        The link layer above carries RS(240,178) plus its own CRC-16, so it can
+        repair the frame and decide whether the repair held.  Dropping it here
+        threw away precisely the frames that FEC was paid for — on a marginal
+        link (measured: 8 dB of extra path loss took 229-byte frames from 97%
+        to 0%) that is the difference between transferring and not.
+        """
         payload = os.urandom(60)
         sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload, crc_ok=False))
         drv = _make_driver(self.fw, sim)
 
-        with self.assertRaises(ValueError):
+        with self.assertRaises(self.fw.CRCError) as caught:
             drv.receive(timeout_ms=1000)
+        # Still a ValueError, so existing loss-class handling keeps working.
+        self.assertIsInstance(caught.exception, ValueError)
+        self.assertEqual(caught.exception.payload, payload)
 
     def test_receive_fifo_overflow_is_loss_class(self):
         payload = os.urandom(100)

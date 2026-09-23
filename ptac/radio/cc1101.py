@@ -52,6 +52,10 @@ CMD_REPL = 0x0B  # firmware leaves its loop so the REPL is usable
 ST_OK = 0x00
 ST_ERR = 0x01
 ST_TIMEOUT = 0x02
+# Payload arrived with a bad CC1101 CRC.  Not a loss: the link layer carries
+# RS(240,178) to repair it and its own CRC-16 to verify the repair, so the
+# radio's CRC is advisory and the link layer is authoritative.
+ST_CRCFAIL = 0x03
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -310,7 +314,7 @@ class PicoSerialTransport:
             length = struct.unpack("<H", header[1:3])[0]
             # REPL ASCII (e.g. \\r\\n after Tab on \\x09) looks like a huge
             # length and burned the full timeout → empty Last response.
-            if status not in (ST_OK, ST_ERR, ST_TIMEOUT) or length > 512:
+            if status not in (ST_OK, ST_ERR, ST_TIMEOUT, ST_CRCFAIL) or length > 512:
                 return None
             payload = b""
             if length:
@@ -434,6 +438,7 @@ class PicoCC1101Radio(CC1101RadioBase):
         self._rx_count = 0
         self._tx_errors = 0
         self._rx_errors = 0
+        self._rx_crc_repairs = 0   # frames handed to the FEC despite a bad CRC
 
     async def initialize(self):
         """Initialize Pico connection and CC1101 configuration."""
@@ -497,6 +502,18 @@ class PicoCC1101Radio(CC1101RadioBase):
             self._rx_count += 1
             logger.debug("RX %d bytes OK", len(payload))
             return payload
+        elif status == ST_CRCFAIL:
+            # The radio's CRC failed, but RS(240,178) upstream repairs up to 31
+            # wrong bytes per block and its CRC-16 decides whether the repair
+            # held.  Handing the bytes up is what makes that FEC worth its 26%
+            # overhead on a marginal link; dropping them here discarded exactly
+            # the frames it was bought for.  A frame RS cannot fix is rejected
+            # by the link layer and becomes a normal loss for ARQ.
+            self._rx_count += 1
+            self._rx_crc_repairs += 1
+            logger.debug("RX %d bytes with bad radio CRC — handing to FEC",
+                         len(payload))
+            return payload
         elif status == ST_TIMEOUT:
             # Loss-class: CRC fail, FIFO overflow, truncation, or no sync.
             # Report as timeout so ARQ treats the frame as lost (BUG-37).
@@ -544,6 +561,7 @@ class PicoCC1101Radio(CC1101RadioBase):
             "rx_count": self._rx_count,
             "tx_errors": self._tx_errors,
             "rx_errors": self._rx_errors,
+            "rx_crc_repairs": self._rx_crc_repairs,
             "status": text,
         }
 

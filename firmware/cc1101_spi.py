@@ -32,6 +32,23 @@ class TimeoutError(Exception):
     """Exception raised when an operation times out."""
     pass
 
+
+class CRCError(ValueError):
+    """Packet arrived with a bad CC1101 CRC — the payload is kept anyway.
+
+    The link layer above carries RS(240,178), which can repair up to 31 wrong
+    bytes per block, plus its own CRC-16 to decide whether the repair worked.
+    Dropping the frame here threw away the only frames that FEC exists to
+    rescue, which on a marginal link is the difference between transferring and
+    not transferring.  CRC_AUTOFLUSH is off (PKTCTRL1=0x04), so the bytes are
+    still in the FIFO for us to hand up.  Stays a ValueError so existing
+    loss-class handling keeps working if nobody looks at .payload.
+    """
+
+    def __init__(self, payload):
+        super().__init__("CRC check failed on received packet")
+        self.payload = payload
+
 from machine import Pin, SPI
 import gc
 import time
@@ -657,7 +674,7 @@ class CC1101:
         length = buf[0]
         lqi_byte = buf[1 + length + 1]
         if not (lqi_byte & 0x80):
-            raise ValueError("CRC check failed on received packet")
+            raise CRCError(bytes(buf[1:1 + length]))
         return bytes(buf[1:1 + length])
 
     def sleep(self):

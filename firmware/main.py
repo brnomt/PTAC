@@ -31,7 +31,7 @@ Status:
 """
 
 from machine import Pin
-from cc1101_spi import CC1101, TimeoutError
+from cc1101_spi import CC1101, TimeoutError, CRCError
 import micropython
 import time
 import sys
@@ -44,7 +44,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.7"
+FIRMWARE_VERSION = "0.3.8"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -67,6 +67,9 @@ CMD_REPL = 0x0B  # drop to >>> so mpremote/flash.sh can copy files
 ST_OK = 0x00
 ST_ERR = 0x01
 ST_TIMEOUT = 0x02
+# Payload arrived but the CC1101 CRC failed.  Sent up anyway: the host's link
+# layer carries RS(240,178) to repair it and a CRC-16 to verify the repair.
+ST_CRCFAIL = 0x03
 
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
@@ -234,6 +237,14 @@ def cmd_rx(payload: bytes):
         # so host-side string checks are unaffected.
         radio.abort_to_idle()
         send_response(ST_TIMEOUT, str(e).encode("utf-8") or b"RX timeout")
+    except CRCError as e:
+        # Bad CC1101 CRC, but the bytes are worth something: RS(240,178) in the
+        # host's link layer can repair up to 31 wrong bytes per block and its
+        # own CRC-16 decides whether the repair held.  Dropping these frames
+        # discarded exactly the ones the FEC was bought for.  Must be caught
+        # before ValueError — it is a subclass.
+        radio.abort_to_idle()
+        send_response(ST_CRCFAIL, e.payload)
     except ValueError as e:
         # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
         # report as TIMEOUT so the host's ARQ treats the frame as lost and

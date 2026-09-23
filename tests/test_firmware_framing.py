@@ -190,6 +190,11 @@ def _load_firmware():
     class _TimeoutError(Exception):
         pass
 
+    class _CRCError(ValueError):
+        def __init__(self, payload):
+            super().__init__("CRC check failed on received packet")
+            self.payload = payload
+
     class _CC1101:
         def __init__(self, **kw):
             self.sent = []
@@ -209,6 +214,7 @@ def _load_firmware():
 
     fake_radio.CC1101 = _CC1101
     fake_radio.TimeoutError = _TimeoutError
+    fake_radio.CRCError = _CRCError
 
     stubs = {
         "machine": machine,
