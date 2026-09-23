@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Raw RF probe — CMD_TX / CMD_RX straight at the Pico, no ARQ, no link codec.
+
+Answers the question BUG-40 took days to answer: is the RF link dead, or is
+the protocol stack on top of it?  Run one node in each mode:
+
+    python3 tools/rf_probe.py rx            # node A: listen and print packets
+    python3 tools/rf_probe.py tx            # node B: send a counter every 1 s
+
+It prints the firmware version first, because a node still running 0.3.2
+answers CMD_RX (now 0x13) with "unknown command: 19" and looks exactly like a
+dead antenna.  On every RX timeout it also prints RSSI, so a silent link and a
+noisy one are distinguishable.
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ptac.radio.cc1101 import (  # noqa: E402
+    CMD_INIT,
+    CMD_RSSI,
+    CMD_RX,
+    CMD_TX,
+    CMD_VER,
+    ST_OK,
+    ST_TIMEOUT,
+    PicoSerialTransport,
+)
+
+EXPECTED_FW = "0.3.3"
+
+
+def _text(payload: bytes) -> str:
+    return payload.decode("utf-8", errors="replace")
+
+
+async def _rssi(t) -> str:
+    try:
+        status, payload = await t.send_command(CMD_RSSI, timeout=3.0)
+        return _text(payload) if status == ST_OK else f"RSSI err: {_text(payload)}"
+    except Exception as exc:
+        return f"RSSI unavailable: {exc}"
+
+
+async def run(args) -> int:
+    t = PicoSerialTransport(port=args.port) if args.port else PicoSerialTransport()
+    await t.connect()
+
+    status, payload = await t.send_command(CMD_VER, timeout=3.0)
+    version = _text(payload)
+    print(f"[fw ] version={version!r}")
+    if status != ST_OK or EXPECTED_FW not in version:
+        print(
+            f"[!!!] expected firmware {EXPECTED_FW}. An older build does not know "
+            f"CMD_RX=0x13 and will never listen — reflash with firmware/flash.sh."
+        )
+
+    status, payload = await t.send_command(CMD_INIT, timeout=5.0)
+    print(f"[init] status={status} {_text(payload)}")
+    if status != ST_OK:
+        return 1
+    print(f"[rssi] idle {await _rssi(t)}")
+
+    n = 0
+    while args.count == 0 or n < args.count:
+        n += 1
+        if args.mode == "tx":
+            data = b"PROBE %04d" % n
+            status, payload = await t.send_command(CMD_TX, data, timeout=5.0)
+            print(f"[tx {n:4d}] status={status} {_text(payload)} data={data!r}")
+            await asyncio.sleep(args.interval)
+        else:
+            window = int(args.interval * 1000) or 1000
+            status, payload = await t.send_command(
+                CMD_RX, window.to_bytes(2, "little"), timeout=window / 1000.0 + 2.5
+            )
+            if status == ST_OK:
+                print(f"[rx {n:4d}] {len(payload)} bytes {payload!r}  {await _rssi(t)}")
+            elif status == ST_TIMEOUT:
+                print(f"[rx {n:4d}] silence — {await _rssi(t)}")
+            else:
+                print(f"[rx {n:4d}] ERR {_text(payload)}")
+    await t.close()
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    p.add_argument("mode", choices=("tx", "rx"))
+    p.add_argument("--port", help="serial port (default: auto-detect)")
+    p.add_argument("--interval", type=float, default=1.0,
+                   help="tx: seconds between packets; rx: listen window (s)")
+    p.add_argument("--count", type=int, default=0, help="stop after N iterations (0 = forever)")
+    args = p.parse_args()
+    try:
+        return asyncio.run(run(args))
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        print(f"[!!!] {type(exc).__name__}: {exc}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
