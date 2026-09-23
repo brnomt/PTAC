@@ -75,12 +75,16 @@ async def run(args) -> int:
     log(f"[rssi] idle {await _rssi(t)}")
 
     n = 0
+    sizes = [max(10, min(255, int(s))) for s in args.size.split(",")]
     while args.count == 0 or n < args.count:
         n += 1
         if args.mode == "tx":
-            data = b"PROBE %04d" % n
+            # Ramp the payload size: 10-byte packets fit the 64-byte FIFO in one
+            # shot, anything past it exercises the streaming refill / RX drain
+            # paths — which is where the real protocol (149-229 B) lives.
+            data = (b"PROBE %04d" % n).ljust(sizes[(n - 1) % len(sizes)], b"\xa5")
             status, payload = await t.send_command(CMD_TX, data, timeout=5.0)
-            log(f"[tx {n:4d}] status={status} {_text(payload)} data={data!r}")
+            log(f"[tx {n:4d}] status={status} {_text(payload)} size={len(data)}")
             await asyncio.sleep(args.interval)
         else:
             window = int(args.interval * 1000) or 1000
@@ -88,7 +92,8 @@ async def run(args) -> int:
                 CMD_RX, window.to_bytes(2, "little"), timeout=window / 1000.0 + 2.5
             )
             if status == ST_OK:
-                log(f"[rx {n:4d}] {len(payload)} bytes {payload!r}  {await _rssi(t)}")
+                head = bytes(payload[:10])
+                log(f"[rx {n:4d}] {len(payload)} bytes {head!r}…  {await _rssi(t)}")
             elif status == ST_TIMEOUT:
                 log(f"[rx {n:4d}] silence — {await _rssi(t)}")
             else:
@@ -104,6 +109,9 @@ def main() -> int:
     p.add_argument("--interval", type=float, default=1.0,
                    help="tx: seconds between packets; rx: listen window (s)")
     p.add_argument("--count", type=int, default=0, help="stop after N iterations (0 = forever)")
+    p.add_argument("--size", default="10",
+                   help="tx: payload size(s) in bytes, comma-separated to ramp "
+                        "(e.g. 10,60,120,180,240). 64 B is the FIFO boundary.")
     args = p.parse_args()
     try:
         return asyncio.run(run(args))
