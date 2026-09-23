@@ -270,6 +270,11 @@ class CC1101:
         self._rxbuf = bytearray(1 + 255 + 2)
         self._rxmv = memoryview(self._rxbuf)
         self._rdcmd = bytes([CC1101_FIFO_RD | 0xC0])
+        # Quality of the last packet heard — see receive().
+        self.last_rssi_raw = None
+        self.last_lqi = None
+        self.last_crc_ok = None
+        self.last_freqest = None
 
     # ── SPI low-level helpers ────────────────────────────────────────────
 
@@ -673,9 +678,38 @@ class CC1101:
 
         length = buf[0]
         lqi_byte = buf[1 + length + 1]
+        # Keep the quality metrics: RSSI is power and has looked fine (-55 dBm)
+        # while the link was unusable, so power was never the question.  LQI is
+        # how hard the demodulator had to work (lower is better) and FREQEST is
+        # the estimated carrier offset of what we just heard, 1587 Hz per LSB
+        # signed — the two numbers that separate "weak" from "dirty".
+        self.last_rssi_raw = buf[1 + length]
+        self.last_lqi = lqi_byte & 0x7F
+        self.last_crc_ok = bool(lqi_byte & 0x80)
+        self.last_freqest = self._spi_read_status(CC1101_FREQEST)
         if not (lqi_byte & 0x80):
             raise CRCError(bytes(buf[1:1 + length]))
         return bytes(buf[1:1 + length])
+
+    def set_freq_offset(self, freqoff: int) -> int:
+        """Program FSCTRL0 (FREQOFF): a static carrier correction, 1587 Hz/LSB.
+
+        Same units as FREQEST, signed 8-bit, so a measured offset can be written
+        straight back.  This is calibration the hardware genuinely needs: the two
+        PTAC boards' crystals differ by tens of kHz, which at 250 kbps is a large
+        fraction of the 127 kHz deviation and shifts the demodulator's decision
+        threshold until bits flip wholesale (measured: LQI 127, the worst
+        possible value, at -55 dBm).  Both TX and RX use this synthesiser, so
+        correcting a board pulls both of its directions toward nominal.
+        """
+        if not -128 <= freqoff <= 127:
+            raise ValueError(f"FREQOFF out of range: {freqoff}")
+        self._select()
+        time.sleep_us(1)
+        self._spi.write(bytes([CC1101_FSCTRL0, freqoff & 0xFF]))
+        self._deselect()
+        self.freq_offset = freqoff
+        return freqoff
 
     def sleep(self):
         """Put CC1101 into sleep mode (SPWD)."""

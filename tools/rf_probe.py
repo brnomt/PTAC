@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptac.radio.cc1101 import (  # noqa: E402
     ST_CRCFAIL,
     CMD_INIT,
+    CMD_RXINFO,
     CMD_RSSI,
     CMD_RX,
     CMD_TX,
@@ -35,7 +36,7 @@ from ptac.radio.cc1101 import (  # noqa: E402
     PicoSerialTransport,
 )
 
-EXPECTED_FW = "0.3.8"
+EXPECTED_FW = "0.4.1"
 
 
 def log(msg: str) -> None:
@@ -56,6 +57,15 @@ async def _rssi(t) -> str:
         return f"RSSI unavailable: {exc}"
 
 
+async def _rxinfo(t) -> str:
+    """Quality of the last packet: LQI and carrier offset, not just power."""
+    try:
+        status, payload = await t.send_command(CMD_RXINFO, timeout=3.0)
+        return _text(payload) if status == ST_OK else ""
+    except Exception:
+        return ""
+
+
 async def _rx_loop(t, args, stats) -> None:
     """Listen back-to-back, classifying every outcome."""
     n = 0
@@ -68,11 +78,10 @@ async def _rx_loop(t, args, stats) -> None:
         if status == ST_OK:
             stats["ok"] += 1
             stats["sizes"].add(len(payload))
-            log(f"[rx {n:4d}] {len(payload)} bytes {bytes(payload[:13])!r}…")
+            log(f"[rx {n:4d}] {len(payload)} bytes OK   {await _rxinfo(t)}")
         elif status == ST_CRCFAIL:
             stats["crc"] += 1
-            log(f"[rx {n:4d}] CRC fail, {len(payload)} bytes kept for FEC "
-                f"{bytes(payload[:13])!r}…")
+            log(f"[rx {n:4d}] {len(payload)} bytes CRC {await _rxinfo(t)}")
         elif status == ST_TIMEOUT:
             stats["silent"] += 1
         else:

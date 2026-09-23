@@ -21,6 +21,9 @@ Commands:
     0x09 VER     — Firmware version
     0x0A MORSE   — Send text as CW (Morse code) over RF
     0x0B REPL    — Drop to MicroPython >>> (mpremote / flash.sh)
+    0x0C RXINFO  — Quality of the last packet heard: RSSI, LQI, CRC, FREQEST
+    0x0D FREQOFF — Static carrier correction (FSCTRL0): [offset:1 signed]
+                   [save:1 optional] — save=1 persists it to freqoff.txt
 
 Response format (Pico -> host):
     [STATUS:1][LEN:2][PAYLOAD:LEN]
@@ -44,7 +47,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.8"
+FIRMWARE_VERSION = "0.4.1"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -63,6 +66,8 @@ CMD_WAKE = 0x08
 CMD_VER = 0x09
 CMD_MORSE = 0x0A
 CMD_REPL = 0x0B  # drop to >>> so mpremote/flash.sh can copy files
+CMD_RXINFO = 0x0C  # quality of the last packet heard (RSSI/LQI/CRC/FREQEST)
+CMD_FREQOFF = 0x0D  # static carrier correction, FSCTRL0 (signed byte)
 
 ST_OK = 0x00
 ST_ERR = 0x01
@@ -199,6 +204,9 @@ def send_err(msg: str) -> None:
 def cmd_init(_payload=b""):
     """Initialize the CC1101 with PTAC configuration."""
     info = radio.initialize()
+    # initialize() rewrites the whole register table, FSCTRL0 included, so the
+    # board's stored carrier correction has to go back on afterwards.
+    load_freq_offset()
     send_ok(
         f"INIT partnum=0x{info['partnum']:02X} version=0x{info['version']:02X} "
         f"marcstate={info['marcstate']}".encode("utf-8")
@@ -302,6 +310,79 @@ def cmd_morse(payload: bytes):
         send_err(f"MORSE {e}")
 
 
+def cmd_rxinfo(_payload=b""):
+    """Quality of the last packet heard.
+
+    RSSI is power and stayed at -55 dBm while a link was unusable, so it never
+    answered the question.  LQI is how hard the demodulator worked (lower is
+    better) and FREQEST is the carrier offset it measured, signed, 1587 Hz per
+    LSB with a 26 MHz crystal — together they separate a weak link from a dirty
+    transmitter.
+    """
+    if radio is None or radio.last_lqi is None:
+        send_err("RXINFO no packet heard yet")
+        return
+    freqest = radio.last_freqest
+    if freqest > 127:  # 8-bit two's complement
+        freqest -= 256
+    send_ok(
+        f"RXINFO rssi_raw={radio.last_rssi_raw} lqi={radio.last_lqi} "
+        f"crc_ok={1 if radio.last_crc_ok else 0} freqest={freqest} "
+        f"foff_hz={int(freqest * 1587)}".encode("utf-8")
+    )
+
+
+FREQOFF_FILE = "freqoff.txt"
+
+
+def load_freq_offset():
+    """Apply the board's stored carrier correction, if it has one.
+
+    The calibration belongs to the board, not to the host: the two PTAC modules'
+    crystals disagree by tens of kHz, each by its own amount, and at 250 kbps
+    that is a large fraction of the 127 kHz deviation.  Keeping it on the Pico
+    means a board carries its own correction wherever it is plugged in.
+    """
+    try:
+        with open(FREQOFF_FILE) as fh:
+            value = int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        radio.set_freq_offset(value)
+        return value
+    except Exception:
+        return None
+
+
+def cmd_freqoff(payload: bytes):
+    """Set the carrier correction: [offset:1 signed][save:1 optional].
+
+    1587 Hz per LSB, same units as the FREQEST that RXINFO reports, so a
+    measured offset can be written straight back.  save=1 persists it so the
+    board keeps its calibration across reboots.
+    """
+    if len(payload) < 1:
+        send_err("FREQOFF needs 1 signed byte")
+        return
+    value = payload[0] - 256 if payload[0] > 127 else payload[0]
+    save = len(payload) > 1 and payload[1] == 1
+    try:
+        radio.set_freq_offset(value)
+    except Exception as e:
+        send_err(f"FREQOFF {e}")
+        return
+    saved = ""
+    if save:
+        try:
+            with open(FREQOFF_FILE, "w") as fh:
+                fh.write(str(value))
+            saved = " saved"
+        except OSError as e:
+            saved = f" NOT saved ({e})"
+    send_ok(f"FREQOFF {value} ({int(value * 1587)} Hz){saved}".encode("utf-8"))
+
+
 def cmd_repl(_payload=b""):
     """Leave the binary loop so host tools can use raw REPL (flash.sh)."""
     send_ok(b"REPL")
@@ -320,6 +401,8 @@ HANDLERS = {
     CMD_VER: cmd_ver,
     CMD_MORSE: cmd_morse,
     CMD_REPL: cmd_repl,
+    CMD_RXINFO: cmd_rxinfo,
+    CMD_FREQOFF: cmd_freqoff,
 }
 
 
@@ -364,6 +447,9 @@ def main():
     micropython.kbd_intr(-1)
 
     radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
+    # Applied before INIT would overwrite FSCTRL0: initialize() rewrites the
+    # whole config table, so re-apply after it too (cmd_init does).
+    load_freq_offset()
 
     led.value(1)  # LED on = firmware running
     for _ in range(3):

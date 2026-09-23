@@ -48,6 +48,8 @@ CMD_WAKE = 0x08
 CMD_VER = 0x09
 CMD_MORSE = 0x0A
 CMD_REPL = 0x0B  # firmware leaves its loop so the REPL is usable
+CMD_RXINFO = 0x0C  # RSSI/LQI/CRC/FREQEST of the last packet heard
+CMD_FREQOFF = 0x0D  # static carrier correction (FSCTRL0), signed byte
 
 ST_OK = 0x00
 ST_ERR = 0x01

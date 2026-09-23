@@ -115,10 +115,19 @@ def copy_firmware(port: str) -> None:
         mpremote(port, "cp", str(HERE / name), ":")
 
 
-def verify(port: str, expect: str = "0.3.") -> str:
+def expected_version() -> str:
+    """Read FIRMWARE_VERSION out of main.py — never hardcode it twice."""
+    for line in (HERE / "main.py").read_text().splitlines():
+        if line.startswith("FIRMWARE_VERSION"):
+            return line.split("=", 1)[1].strip().strip('"\'')
+    return ""
+
+
+def verify(port: str, expect: str = "") -> str:
     """Hard-reset so main.py runs, then check CMD_VER answers a real frame."""
     import serial
 
+    expect = expect or expected_version()
     say("hard reset (machine.reset) so main.py runs…")
     mpremote(port, "exec", "--no-follow", "import machine; machine.reset()", check=False)
     time.sleep(2.0)
