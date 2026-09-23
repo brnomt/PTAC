@@ -87,6 +87,14 @@ led = Pin("LED", Pin.OUT)
 # the 2 ms of headroom the 64-byte FIFO buys at 250 kbps — which is where GC
 # pauses were corrupting packets earlier today.  So the colour is written only at
 # state transitions, never inside the TX refill or the RX drain.
+# UNVERIFIED on the project's boards.  Driving a WS2812 write on 16 candidate
+# pins lit nothing, and neither did driving 23 pins as plain digital outputs
+# high and low (a conventional common-anode/cathode RGB), so on these particular
+# knockoffs the RGB package looks soldered but not wired to any GPIO.  The code
+# stays because it is inert when wrong — NeoPixel on an unconnected pin writes
+# into the void and the probe is wrapped — and because fixing it is one number
+# once a multimeter finds the pin.  Meanwhile GP25 still carries the real
+# indication: three blinks at boot, a toggle per command processed.
 STATUS_PIN = 16
 STATUS_BRIGHTNESS = 0.35   # 35%: these LEDs are painfully bright at full scale
 
