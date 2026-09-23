@@ -75,16 +75,26 @@ async def run(args) -> int:
     log(f"[rssi] idle {await _rssi(t)}")
 
     n = 0
-    sizes = [max(10, min(255, int(s))) for s in args.size.split(",")]
+    sizes = [max(13, min(255, int(s))) for s in args.size.split(",")]
     while args.count == 0 or n < args.count:
         n += 1
         if args.mode == "tx":
             # Ramp the payload size: 10-byte packets fit the 64-byte FIFO in one
             # shot, anything past it exercises the streaming refill / RX drain
             # paths — which is where the real protocol (149-229 B) lives.
-            data = (b"PROBE %04d" % n).ljust(sizes[(n - 1) % len(sizes)], b"\xa5")
+            size = sizes[(n - 1) % len(sizes)]
+            if args.mix and n % 2 == 0:
+                # Random padding stands in for the real protocol's RS-coded,
+                # near-random bytes.  0xA5 is an alternating pattern that
+                # flatters clock recovery, so a link that only carries 0xA5 is
+                # a link that depends on the data pattern — which is what data
+                # whitening (PKTCTRL0 bit 6, currently off) exists to fix.
+                data = b"PROBE %04d RD" % n + os.urandom(max(0, size - 13))
+            else:
+                data = (b"PROBE %04d A5" % n).ljust(size, b"\xa5")
             status, payload = await t.send_command(CMD_TX, data, timeout=5.0)
-            log(f"[tx {n:4d}] status={status} {_text(payload)} size={len(data)}")
+            log(f"[tx {n:4d}] status={status} {_text(payload)} size={len(data)} "
+                f"pad={'rand' if (args.mix and n % 2 == 0) else 'a5'}")
             await asyncio.sleep(args.interval)
         else:
             window = int(args.interval * 1000) or 1000
@@ -92,7 +102,7 @@ async def run(args) -> int:
                 CMD_RX, window.to_bytes(2, "little"), timeout=window / 1000.0 + 2.5
             )
             if status == ST_OK:
-                head = bytes(payload[:10])
+                head = bytes(payload[:13])
                 log(f"[rx {n:4d}] {len(payload)} bytes {head!r}…  {await _rssi(t)}")
             elif status == ST_TIMEOUT:
                 # The firmware answers ST_TIMEOUT both for "no sync word" and
@@ -114,6 +124,10 @@ def main() -> int:
     p.add_argument("--interval", type=float, default=1.0,
                    help="tx: seconds between packets; rx: listen window (s)")
     p.add_argument("--count", type=int, default=0, help="stop after N iterations (0 = forever)")
+    p.add_argument("--mix", action="store_true",
+                   help="tx: alternate 0xA5 padding with random padding, so a "
+                        "data-pattern-dependent link shows up as every other "
+                        "packet arriving")
     p.add_argument("--size", default="10",
                    help="tx: payload size(s) in bytes, comma-separated to ramp "
                         "(e.g. 10,60,120,180,240). 64 B is the FIFO boundary.")
