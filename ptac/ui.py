@@ -17,11 +17,14 @@ The module is safe to import even when ``rich`` is not installed:
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import deque
 from typing import Any, Deque, Dict, Optional
 
 from ptac import __version__
+
+logger = logging.getLogger(__name__)
 
 # ── Graceful rich import ──────────────────────────────────────────────────────
 
@@ -130,6 +133,23 @@ def _level_style(level: str) -> str:
 
 if RICH_AVAILABLE:
 
+    class _LiveRenderable:
+        """Rebuilds the layout on every refresh.
+
+        ``Live(refresh_per_second=4)`` re-renders whatever object it was given,
+        and a ``Layout`` is a finished tree of panels — so the clock and the ETA
+        froze at whatever they were when something last called ``_refresh()``.
+        Rich calls ``__rich__`` on each refresh, so building the layout there
+        makes the dashboard genuinely live.
+        """
+
+        def __init__(self, build) -> None:
+            self._build = build
+
+        def __rich__(self):
+            return self._build()
+
+
     class TransferDisplay:
         """Panel de transferencia en vivo usando ``rich.live.Live``.
 
@@ -194,7 +214,7 @@ if RICH_AVAILABLE:
             """Inicia el dashboard en vivo."""
             self._start_time = time.time()
             self._live = Live(
-                self._build_layout(),
+                _LiveRenderable(self._build_layout),
                 console=self._console,
                 refresh_per_second=4,
                 transient=True,
@@ -206,6 +226,27 @@ if RICH_AVAILABLE:
             if self._live is not None:
                 self._live.stop()
                 self._live = None
+
+        def update_target(
+            self,
+            file_name: Optional[str] = None,
+            file_size: Optional[int] = None,
+            total_frames: Optional[int] = None,
+        ) -> None:
+            """Adopt the real transfer target once it is known.
+
+            The receiver cannot know any of this before FILE_META arrives, so it
+            starts with placeholders (1 byte, 1 frame, "(waiting…)").  Without
+            this they stayed on screen for the entire transfer and the progress
+            bars read "0 B / 1 B".
+            """
+            if file_name:
+                self.file_name = file_name
+            if file_size is not None and file_size > 0:
+                self.file_size = file_size
+            if total_frames is not None and total_frames > 0:
+                self.total_frames = total_frames
+            self._refresh()
 
         def update_progress(self, bytes_done: int, frames_done: int) -> None:
             """Actualiza las barras de progreso.
@@ -233,6 +274,12 @@ if RICH_AVAILABLE:
             for key, value in kwargs.items():
                 if key in self._stats:
                     self._stats[key] = value
+                else:
+                    # Silently dropping these hid typos and new metrics alike:
+                    # the value simply never appeared and nothing said why.
+                    logger.warning(
+                        "TransferDisplay.update_stats: unknown metric %r ignored", key
+                    )
             self._refresh()
 
         def add_log(self, message: str, level: str = "INFO") -> None:
@@ -426,9 +473,12 @@ if RICH_AVAILABLE:
                 "File", f"[bold]{self.file_name}[/]",
                 "Size", _format_bytes(self.file_size),
             )
+            # "Sent"/"ACKed" are meaningless on the receiving side.
+            sent_label = "Frames Sent" if self.mode == "TX" else "Frames Received"
+            ack_label = "Frames ACKed" if self.mode == "TX" else "ACKs Sent"
             table.add_row(
-                "Frames Sent", str(self._stats["frames_sent"]),
-                "Frames ACKed", str(self._stats["frames_acked"]),
+                sent_label, str(self._stats["frames_sent"]),
+                ack_label, str(self._stats["frames_acked"]),
             )
             table.add_row(
                 "Retransmissions", retx_text,
@@ -540,11 +590,30 @@ class TransferDisplayFallback:
         self._start_time = time.time()
 
     def stop(self) -> None:
-        """Imprime pie de transferencia."""
+        """Imprime pie de transferencia (idempotente)."""
+        if getattr(self, "_stopped", False):
+            return
+        self._stopped = True
         elapsed = time.time() - self._start_time
         print(f"\n{'─' * 60}")
         print(f"  Transfer {self.status} — elapsed {_format_time(elapsed)}")
         print(f"{'─' * 60}\n")
+
+    def update_target(
+        self,
+        file_name: Optional[str] = None,
+        file_size: Optional[int] = None,
+        total_frames: Optional[int] = None,
+    ) -> None:
+        """Adopt the real transfer target (same contract as TransferDisplay)."""
+        if file_name:
+            self.file_name = file_name
+        if file_size is not None and file_size > 0:
+            self.file_size = file_size
+        if total_frames is not None and total_frames > 0:
+            self.total_frames = total_frames
+        print(f"\n  File: {self.file_name} ({_format_bytes(self.file_size)},"
+              f" {self.total_frames} frames)")
 
     def update_progress(self, bytes_done: int, frames_done: int) -> None:
         """Imprime progreso en línea."""

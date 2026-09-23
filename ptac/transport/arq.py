@@ -171,9 +171,17 @@ class SelectiveRepeatARQ:
         ack_timeout: float = ARQ_ACK_TIMEOUT_MS / 1000.0,
         session_timeout: float = ARQ_SESSION_TIMEOUT_S,
         file_end_max_retries: int = ARQ_FILE_END_MAX_RETRIES,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> None:
         self._send = send_callback
         self._recv = recv_callback
+        # on_progress(frames_done, total_frames) — fired as frames are ACKed on
+        # the sender and as chunks are accepted on the receiver.  Without it the
+        # live dashboard had nothing live in it: both sides only learned the
+        # outcome after the whole transfer returned, so the panel sat at 0% for
+        # minutes and then jumped to 100%.  Kept deliberately narrow so the
+        # transport knows nothing about the UI.
+        self._on_progress = on_progress
         self.window_size = window_size
         self.max_retries = max_retries
         self.ack_timeout = ack_timeout
@@ -466,6 +474,7 @@ class SelectiveRepeatARQ:
             self._acked.add(ack_seq)
             self.frames_acked += 1
             logger.debug("ACK seq=%d", ack_seq)
+            self._report_progress(self.frames_acked, self._total_frames)
 
             # BUG-02: feed the RTT sample into the adaptive timeout.
             # Karn's algorithm: only sample frames that were never
@@ -577,6 +586,11 @@ class SelectiveRepeatARQ:
         self._recv_buffer.clear()
         self._recv_done.clear()
         result: list[bytes] = []
+        # Give progress reporting a real denominator from the start: the caller
+        # derived it from FILE_META, so the receiver does not have to wait for
+        # FILE_END to know how many chunks it is expecting.
+        if expected_total >= 0:
+            self._total_frames = expected_total
 
         # Wall-clock "no progress" budget.  A pure empty-read timeout
         # counter is not enough on a shared frequency (BUG-23): foreign
@@ -812,10 +826,24 @@ class SelectiveRepeatARQ:
         # Buffer
         self._recv_buffer[frame.seq] = frame
         logger.debug("RX seq=%d (expected=%d)", frame.seq, self._recv_expected)
+        self._report_progress(len(self._recv_buffer), self._total_frames)
 
         # Advance expected counter past any contiguous received frames
         while self._recv_expected in self._recv_buffer:
             self._recv_expected += 1
+
+    def _report_progress(self, done: int, total: int) -> None:
+        """Fire the progress callback, never letting the UI break the transfer.
+
+        A dashboard bug must not be able to sink a file transfer, so anything the
+        callback raises is logged and swallowed.
+        """
+        if self._on_progress is None:
+            return
+        try:
+            self._on_progress(done, total)
+        except Exception as exc:  # noqa: BLE001 — UI must never be fatal
+            logger.debug("progress callback failed: %s", exc)
 
     # ── Utilities ───────────────────────────────────────────────────
 

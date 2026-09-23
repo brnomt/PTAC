@@ -27,7 +27,7 @@ import logging
 import os
 import sys
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 # ── Ensure project root is on sys.path ──────────────────────────────────────
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -285,6 +285,7 @@ class PTACNode:
         filepath: str,
         peer_address: str = "RF",
         data: Optional[bytes] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> TransferMetrics:
         """Send a file through the full PTAC pipeline.
 
@@ -478,6 +479,7 @@ class PTACNode:
         arq = self._SelectiveRepeatARQ(
             send_callback=self._radio_send,
             recv_callback=self._radio_recv,
+            on_progress=on_progress,
         )
 
         try:
@@ -546,7 +548,11 @@ class PTACNode:
     # ── Receive File ─────────────────────────────────────────────────────
 
     async def receive_file(
-        self, output_dir: Optional[str] = None, timeout_s: float = 300.0
+        self,
+        output_dir: Optional[str] = None,
+        timeout_s: float = 300.0,
+        on_meta: Optional[Callable[[str, int, int], None]] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> str:
         """Receive a file through the full PTAC pipeline.
 
@@ -655,6 +661,17 @@ class PTACNode:
                 "FILE_META: name=%s size=%d compressed=%d sha256=%s…",
                 name, size, metadata["c"], sha256[:16],
             )
+            # The receiver only learns the file's identity here, so tell the
+            # caller: its dashboard started with placeholders (1 byte, 1 frame)
+            # and used to keep showing them for the whole transfer.
+            if on_meta is not None:
+                try:
+                    on_meta(
+                        name, size,
+                        (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE,
+                    )
+                except Exception as exc:  # noqa: BLE001 — UI must never be fatal
+                    logger.debug("on_meta callback failed: %s", exc)
             if self.skip_syn:
                 # Simplex mode: no SYN arrived, register the session now
                 self.session_mgr.create_session(session_id, "RF")
@@ -684,6 +701,7 @@ class PTACNode:
         arq = self._SelectiveRepeatARQ(
             send_callback=self._radio_send,
             recv_callback=self._radio_recv,
+            on_progress=on_progress,
         )
         # BUG-22 (RX defence): derive the expected chunk count from the
         # compressed size in FILE_META — a lost FILE_END can no longer sink
@@ -933,6 +951,7 @@ async def cmd_send(args) -> int:
     # BUG-10: EVERYTHING after radio creation lives inside try/finally so
     # the serial port is released even if initialize() or setup throws.
     node: Optional[PTACNode] = None
+    display = None
     try:
         await radio.initialize()
 
@@ -978,6 +997,15 @@ async def cmd_send(args) -> int:
         display.add_log(f"Radio initialized on {args.port}", level="INFO")
         display.update_stats(compression_ratio=compression_ratio)
 
+        # Live progress: the ARQ fires this as each frame is ACKed.  Before, the
+        # bars were only updated after send_file() returned, so they sat at 0%
+        # for the whole transfer and then jumped straight to 100%.
+        def _tx_progress(frames_done: int, total_frames: int) -> None:
+            done = max(0, min(frames_done, est_frames))
+            display.update_progress(
+                min(file_size, done * cfg.PAYLOAD_MAX_SIZE), done
+            )
+
         try:
             display.set_status("TRANSFERRING")
             if args.identify:
@@ -985,7 +1013,10 @@ async def cmd_send(args) -> int:
                 await radio.send_morse(args.identify)
 
             display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
-            metrics = await node.send_file(file_path, peer_address=args.peer, data=raw_data)
+            metrics = await node.send_file(
+                file_path, peer_address=args.peer, data=raw_data,
+                on_progress=_tx_progress,
+            )
 
             display.update_progress(file_size, est_frames)
             display.update_stats(
@@ -1006,8 +1037,7 @@ async def cmd_send(args) -> int:
 
             display.set_status("COMPLETE")
             display.add_log("Transfer complete ✓", level="INFO")
-            import time as _t; _t.sleep(1)
-            display.stop()
+            await asyncio.sleep(1)  # let the operator read the final panel
 
             # Print formatted summary
             format_transfer_summary(metrics, mode="TX")
@@ -1025,8 +1055,7 @@ async def cmd_send(args) -> int:
         except Exception as e:
             display.set_status("FAILED")
             display.add_log(f"Send failed: {e}", level="ERROR")
-            import time as _t; _t.sleep(1)
-            display.stop()
+            await asyncio.sleep(1)  # let the operator read the final panel
             logger.error("Send failed: %s", e)
             return 1
     except Exception as e:
@@ -1034,6 +1063,12 @@ async def cmd_send(args) -> int:
         logger.error("Send setup failed: %s", e)
         return 1
     finally:
+        # KeyboardInterrupt and CancelledError are BaseException: they never
+        # matched the handlers above, so the live display was left running and
+        # the terminal kept a hidden cursor with the dashboard painted over the
+        # traceback.  stop() is idempotent.
+        if display is not None:
+            display.stop()
         if node is not None:
             node.close()
         await radio.close()
@@ -1054,6 +1089,7 @@ async def cmd_receive(args) -> int:
     # BUG-10: try/finally covers radio.initialize() and all setup — the
     # serial port is released no matter where an exception occurs.
     node: Optional[PTACNode] = None
+    display = None
     try:
         await radio.initialize()
 
@@ -1083,26 +1119,81 @@ async def cmd_receive(args) -> int:
         else:
             display.add_log("Waiting for incoming SYN…", level="INFO")
 
+        # The receiver learns what it is receiving only when FILE_META lands, and
+        # the ARQ reports each accepted chunk.  Without both, this dashboard kept
+        # showing "WAITING / 0 B / 1 B" while a transfer ran to completion —
+        # which actively misled a live debugging session.
+        rx_total_bytes = 0
+        rx_frames = 0
+        rx_started = time.time()
+
+        def _rx_meta(name: str, size: int, total_frames: int) -> None:
+            nonlocal rx_total_bytes
+            nonlocal rx_started
+            rx_total_bytes = size
+            rx_started = time.time()
+            display.update_target(
+                file_name=name, file_size=size, total_frames=total_frames
+            )
+            display.set_status("TRANSFERRING")
+            display.add_log(
+                f"Receiving {name} ({size:,} bytes, {total_frames} frames)",
+                level="INFO",
+            )
+
+        def _rx_progress(frames_done: int, total_frames: int) -> None:
+            nonlocal rx_frames
+            rx_frames = frames_done
+            done_bytes = (
+                int(rx_total_bytes * frames_done / total_frames)
+                if total_frames > 0 and rx_total_bytes
+                else 0
+            )
+            display.update_progress(done_bytes, frames_done)
+            display.update_stats(frames_sent=frames_done, frames_acked=frames_done)
+
         try:
             outpath = await node.receive_file(
                 output_dir=args.output_dir,
                 timeout_s=args.timeout,
+                on_meta=_rx_meta,
+                on_progress=_rx_progress,
             )
 
             display.set_status("COMPLETE")
             display.add_log(f"File saved: {outpath}", level="INFO")
             display.add_log("Transfer complete ✓", level="INFO")
-            import time as _t; _t.sleep(1)
+            await asyncio.sleep(1)  # let the operator read the final panel
             display.stop()
 
-            # Print a simple completion message (receive_file doesn't return full metrics)
+            # What the receiver actually measured.  It used to print only the
+            # output path: everything it knew about the transfer — frames,
+            # throughput, how many frames the FEC had to repair — was computed,
+            # stored in the database and then never shown to the operator.
+            elapsed = max(time.time() - rx_started, 1e-6)
+            size_on_disk = os.path.getsize(outpath)
+            throughput_kbps = size_on_disk * 8 / elapsed / 1000
+            try:
+                radio_stats = await radio.get_stats()
+            except Exception:
+                radio_stats = {}
+            repairs = radio_stats.get("rx_crc_repairs", 0)
+            rx_errors = radio_stats.get("rx_errors", 0)
+
             if RICH_AVAILABLE:
                 from rich.console import Console
                 from rich.panel import Panel
                 console = Console()
                 console.print(Panel(
                     f"[bold green]File received successfully![/]\n\n"
-                    f"  [bold]Saved to:[/] {outpath}",
+                    f"  [bold]Saved to:[/]    {outpath}\n"
+                    f"  [bold]Size:[/]        {size_on_disk:,} bytes"
+                    f"  ([bold green]SHA-256 verified[/])\n"
+                    f"  [bold]Frames:[/]      {rx_frames}\n"
+                    f"  [bold]Elapsed:[/]     {elapsed:.1f} s"
+                    f"  ([bold]{throughput_kbps:.1f} kbps[/])\n"
+                    f"  [bold]Frames lost:[/] {rx_errors}"
+                    f"   [bold]repaired by FEC:[/] {repairs}",
                     title="[bold magenta]━━━ PTAC Transfer Complete ━━━[/]",
                     border_style="magenta",
                     padding=(1, 2),
@@ -1118,8 +1209,7 @@ async def cmd_receive(args) -> int:
         except Exception as e:
             display.set_status("FAILED")
             display.add_log(f"Receive failed: {e}", level="ERROR")
-            import time as _t; _t.sleep(1)
-            display.stop()
+            await asyncio.sleep(1)  # let the operator read the final panel
             logger.error("Receive failed: %s", e)
             return 1
     except Exception as e:
@@ -1127,6 +1217,12 @@ async def cmd_receive(args) -> int:
         logger.error("Receive setup failed: %s", e)
         return 1
     finally:
+        # KeyboardInterrupt and CancelledError are BaseException: they never
+        # matched the handlers above, so the live display was left running and
+        # the terminal kept a hidden cursor with the dashboard painted over the
+        # traceback.  stop() is idempotent.
+        if display is not None:
+            display.stop()
         if node is not None:
             node.close()
         await radio.close()
