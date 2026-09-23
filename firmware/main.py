@@ -44,7 +44,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.3"
+FIRMWARE_VERSION = "0.3.4"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -113,26 +113,34 @@ def _drain_stdin(quiet_ms: int = 20) -> None:
 def read_exact(n: int, timeout_ms: int) -> bytes:
     """Read exactly *n* bytes from stdin with a deadline, or raise TimeoutError."""
     deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
-    buf = b""
+    buf = bytearray()
     poll = _poll_stdin()
+    read = sys.stdin.buffer.read
     while len(buf) < n:
-        remaining = time.ticks_diff(deadline, time.ticks_ms())
-        if remaining <= 0:
-            raise TimeoutError("frame read timeout")
-        # Non-blocking poll — stdin.buffer.read(n) blocks forever on empty CDC.
-        if not poll.poll(min(remaining, 20)):
+        # ipoll(), not poll(): poll() builds a fresh list of tuples on every
+        # call, and at one call per byte that churn measured 0.155 ms/byte —
+        # 39 ms of framing for a 240-byte frame, which makes the UART the
+        # bottleneck again, the very thing the binary protocol existed to avoid.
+        # ipoll() is documented as allocation-free and reuses its tuple.
+        ready = False
+        for _ in poll.ipoll(20):
+            ready = True
+            break
+        if not ready:
+            if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+                raise TimeoutError("frame read timeout")
             continue
-        # read(1), never read(n - len(buf)): poll() only promises that ONE byte
-        # is ready, while read(n) blocks until all n arrive and ignores the
+        # read(1), never read(n - len(buf)): the poll only promises that ONE
+        # byte is ready, while read(n) blocks until all n arrive and ignores the
         # deadline above.  That is how a single desynced length (0xD000) parked
         # the firmware forever, answering nothing — not even CMD_VER (BUG-40).
-        # ponytail: per-byte reads cap host->Pico framing at ~10 ms for a
-        # 258-byte frame; MicroPython exposes no "bytes available" for stdin, so
-        # the upgrade path is a real readinto() with partial-read semantics.
-        chunk = sys.stdin.buffer.read(1)
+        # ponytail: one readiness check per byte is the cost floor here —
+        # MicroPython exposes no "bytes available" for stdin, so beating it
+        # needs a readinto() with partial-read semantics, or a real UART.
+        chunk = read(1)
         if chunk:
             buf += chunk
-    return buf
+    return bytes(buf)
 
 
 def read_command(timeout_ms: int = 200):
@@ -217,9 +225,15 @@ def cmd_rx(payload: bytes):
     try:
         packet = radio.receive(timeout_ms=timeout_ms)
         send_ok(packet)
-    except TimeoutError:
+    except TimeoutError as e:
+        # Report WHICH timeout: receive() raises both "no sync word detected"
+        # (nothing recognisable on the air) and "packet stream stalled" (sync
+        # was fine, the packet died mid-flight — e.g. a truncated TX).  The old
+        # fixed b"RX timeout" collapsed the two and made the RF side of a failed
+        # transfer undiagnosable.  Both messages still start with "RX timeout",
+        # so host-side string checks are unaffected.
         radio.abort_to_idle()
-        send_response(ST_TIMEOUT, b"RX timeout")
+        send_response(ST_TIMEOUT, str(e).encode("utf-8") or b"RX timeout")
     except ValueError as e:
         # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
         # report as TIMEOUT so the host's ARQ treats the frame as lost and

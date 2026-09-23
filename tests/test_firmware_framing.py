@@ -137,6 +137,10 @@ class FakePoll:
         _H["ms"] += max(int(timeout_ms or 0), 1)
         return []
 
+    def ipoll(self, timeout_ms=0, flags=0):
+        """Allocation-free variant the firmware uses on the hot path."""
+        return self.poll(timeout_ms)
+
 
 # ── Firmware loader ─────────────────────────────────────────────────────────
 
@@ -278,7 +282,10 @@ class FirmwareFramingTest(unittest.TestCase):
         self.assertEqual(
             self.cdc.frames(),
             [
-                (self.fw.ST_TIMEOUT, b"RX timeout"),
+                # The RX reason is forwarded verbatim, not flattened to
+                # b"RX timeout": "no sync word" and "packet stream stalled"
+                # point at opposite ends of the link.
+                (self.fw.ST_TIMEOUT, b"RX timeout: no sync word detected"),
                 (self.fw.ST_OK, b"TX 5 bytes"),
                 (self.fw.ST_OK, b"REPL"),
             ],
