@@ -246,6 +246,13 @@ class CC1101:
         # TX refill loop never allocates — see _fifo_write_fast.
         self._txbuf = bytearray(1 + self.FIFO_SIZE)
         self._txmv = memoryview(self._txbuf)
+        # Same for RX: a whole wire frame (length + 255 payload + RSSI/LQI) so
+        # the drain loop never allocates either.  self._spi.read(n) used to
+        # build a fresh object per burst and bytearray.extend kept regrowing,
+        # which fed the GC mid-packet and overflowed the 64-byte RX FIFO.
+        self._rxbuf = bytearray(1 + 255 + 2)
+        self._rxmv = memoryview(self._rxbuf)
+        self._rdcmd = bytes([CC1101_FIFO_RD | 0xC0])
 
     # ── SPI low-level helpers ────────────────────────────────────────────
 
@@ -432,6 +439,18 @@ class CC1101:
         self._cs.value(1)
         return rbuf[1]
 
+    def _fifo_read_into(self, dest):
+        """Burst-read the RX FIFO straight into *dest* without allocating.
+
+        Counterpart of _fifo_write_fast: no CS settle delay, no fresh buffer per
+        burst, so a GC pass cannot land between the radio filling the FIFO and
+        us emptying it (that showed up as RX FIFO overflows on long packets).
+        """
+        self._cs.value(0)
+        self._spi.write(self._rdcmd)
+        self._spi.readinto(dest)
+        self._cs.value(1)
+
     def _fifo_write_fast(self, data):
         """Burst-write to TX FIFO without CS settle delay, without allocating.
 
@@ -537,6 +556,11 @@ class CC1101:
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
 
+        # Collect before arming RX, not during: a GC pass between the radio
+        # filling the 64-byte FIFO and us emptying it overflows it and the whole
+        # packet is lost.  Same reason as the TX refill path.
+        gc.collect()
+
         # Flush RX FIFO
         self._command_strobe(CC1101_SFRX)
 
@@ -568,7 +592,9 @@ class CC1101:
         # Drain the FIFO as bytes land.  On-air layout in variable-length
         # mode with appended status (PKTCTRL1=0x04):
         #   [length][payload × length][RSSI][LQI|CRC_OK]
-        buf = bytearray()
+        buf = self._rxbuf   # pre-allocated whole frame: the drain loop must not
+        mv = self._rxmv     # allocate, or a GC pass overflows the 64-byte FIFO
+        total = 0
         expected = None   # 1 + length + 2, once the length byte is in
         eop_since = None  # first tick with end-of-packet and a dry FIFO
         drain_start = time.ticks_ms()
@@ -591,10 +617,19 @@ class CC1101:
                 raise ValueError("RX FIFO overflow during reception")
             n = rxbytes & 0x7F
             if n:
-                buf.extend(self._spi_read_burst(CC1101_FIFO_RD, n))
+                if total + n > len(buf):
+                    # A garbage RXBYTES (read without the errata double-read)
+                    # must not be able to walk off the end of the frame buffer.
+                    n = len(buf) - total
+                    if n <= 0:
+                        self._command_strobe(CC1101_SFRX)
+                        self._command_strobe(CC1101_SIDLE)
+                        raise ValueError("RX overrun: more bytes than one frame")
+                self._fifo_read_into(mv[total:total + n])
+                total += n
                 if expected is None:
                     expected = 1 + buf[0] + 2
-                if len(buf) >= expected:
+                if total >= expected:
                     break
                 eop_since = None
             else:
@@ -613,10 +648,10 @@ class CC1101:
 
         self._command_strobe(CC1101_SIDLE)
 
-        if expected is None or len(buf) < expected:
+        if expected is None or total < expected:
             self._command_strobe(CC1101_SFRX)
             raise ValueError(
-                f"Truncated packet: got {len(buf)} of {expected or '?'} bytes"
+                f"Truncated packet: got {total} of {expected or '?'} bytes"
             )
 
         length = buf[0]

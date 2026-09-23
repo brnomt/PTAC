@@ -153,6 +153,13 @@ class _SimulatedCC1101:
         del self.rx_fifo[:n]
         return out
 
+    def read_into(self, dest):
+        """Allocation-free FIFO read: fills *dest* (a memoryview) exactly."""
+        n = len(dest)
+        assert n <= len(self.rx_fifo), "driver read more bytes than the FIFO holds"
+        dest[:] = self.rx_fifo[:n]
+        del self.rx_fifo[:n]
+
     def _drain_tx(self):
         if self.tx_active and self.tx_fifo:
             del self.tx_fifo[:self.tx_drain_per_poll]
@@ -214,8 +221,13 @@ def _make_driver(fw, sim):
     drv._spi_read_burst = sim.read_burst
     drv._spi_read_status = sim.read_status
     drv._fifo_write_fast = lambda data: sim.write_burst(fw.CC1101_FIFO_WR, data)
+    drv._fifo_read_into = sim.read_into
     drv._txbytes_fast = lambda: sim.read_status(fw.CC1101_TXBYTES)
     drv.abort_to_idle = lambda: None
+    # __init__ is bypassed, so hand over the pre-allocated frame buffers it
+    # would have built (the driver must never allocate on the hot paths).
+    drv._rxbuf = bytearray(1 + 255 + 2)
+    drv._rxmv = memoryview(drv._rxbuf)
     drv._gdo0 = _DeadGDOPin()
     drv._gdo2 = _DeadGDOPin()
     return drv

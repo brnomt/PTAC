@@ -34,7 +34,7 @@ from ptac.radio.cc1101 import (  # noqa: E402
     PicoSerialTransport,
 )
 
-EXPECTED_FW = "0.3.6"
+EXPECTED_FW = "0.3.7"
 
 
 def log(msg: str) -> None:
