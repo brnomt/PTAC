@@ -33,6 +33,7 @@ class TimeoutError(Exception):
     pass
 
 from machine import Pin, SPI
+import gc
 import time
 import select
 import sys
@@ -241,6 +242,10 @@ class CC1101:
         self._gdo0 = Pin(gdo0_pin, Pin.IN)
         self._gdo2 = Pin(gdo2_pin, Pin.IN)
         self._initialized = False
+        # Pre-allocated FIFO write buffer (1 address byte + a full FIFO) so the
+        # TX refill loop never allocates — see _fifo_write_fast.
+        self._txbuf = bytearray(1 + self.FIFO_SIZE)
+        self._txmv = memoryview(self._txbuf)
 
     # ── SPI low-level helpers ────────────────────────────────────────────
 
@@ -428,9 +433,21 @@ class CC1101:
         return rbuf[1]
 
     def _fifo_write_fast(self, data):
-        """Burst-write to TX FIFO without CS settle delay."""
+        """Burst-write to TX FIFO without CS settle delay, without allocating.
+
+        The refill path must not allocate: MicroPython's GC is triggered by
+        allocation, and a collection landing inside the streaming loop stalls it
+        long enough for the 250 kbps RF to drain the FIFO.  That showed up as
+        underflows in a strictly periodic pattern (every ~14th packet, ~6 s
+        apart) instead of at random.  ``bytes([addr]) + data`` used to copy the
+        whole chunk into a fresh buffer on every single refill.
+        """
+        n = len(data)
+        buf = self._txbuf
+        buf[0] = CC1101_FIFO_WR
+        buf[1:1 + n] = data
         self._cs.value(0)
-        self._spi.write(bytes([CC1101_FIFO_WR]) + data)
+        self._spi.write(self._txmv[:1 + n])
         self._cs.value(1)
 
     def send(self, payload: bytes):
@@ -450,13 +467,19 @@ class CC1101:
             raise ValueError(f"Payload too long: {len(payload)} bytes (max 255)")
 
         frame = bytes([len(payload)]) + payload
+        view = memoryview(frame)  # slice without copying on the refill path
 
         self._command_strobe(CC1101_SIDLE)
         self._command_strobe(CC1101_SFTX)
 
+        # Collect now, on purpose: a GC pass that lands mid-packet stalls the
+        # refill loop past the ~2 ms the FIFO buys us at 250 kbps.  Doing it
+        # here leaves maximum heap headroom for the packet.
+        gc.collect()
+
         # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))
-        self._fifo_write_fast(frame[:first])
+        self._fifo_write_fast(view[:first])
         offset = first
         self._command_strobe(CC1101_STX)
 
@@ -473,7 +496,7 @@ class CC1101:
             # Keep FIFO ≥ ~half full whenever possible (refill early).
             if free >= 8 or (free > 0 and offset + free >= len(frame)):
                 n = min(free, len(frame) - offset)
-                self._fifo_write_fast(frame[offset:offset + n])
+                self._fifo_write_fast(view[offset:offset + n])
                 offset += n
             # else: FIFO still full enough — spin (no sleep; RF is draining)
 
