@@ -95,7 +95,12 @@ async def run(args) -> int:
                 head = bytes(payload[:10])
                 log(f"[rx {n:4d}] {len(payload)} bytes {head!r}…  {await _rssi(t)}")
             elif status == ST_TIMEOUT:
-                log(f"[rx {n:4d}] silence — {await _rssi(t)}")
+                # The firmware answers ST_TIMEOUT both for "no sync word" and
+                # for loss-class decode failures (CRC / FIFO overflow /
+                # truncation, BUG-37), and only the text tells them apart:
+                # no sync = the transmitter put garbage on the air, a decode
+                # failure = sync was fine and the RX drain path is at fault.
+                log(f"[rx {n:4d}] {_text(payload)} — {await _rssi(t)}")
             else:
                 log(f"[rx {n:4d}] ERR {_text(payload)}")
     await t.close()
