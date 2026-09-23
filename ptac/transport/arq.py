@@ -724,13 +724,25 @@ class SelectiveRepeatARQ:
 
         return result
 
+    # Half-duplex turnaround before the unsolicited FILE_ACK.  Measured: the
+    # receiver completed early and sent FILE_ACK 1 ms after the sender began
+    # transmitting its FILE_END, so the two collided, the ACK was lost and the
+    # sender paid its full 4 s FILE_END timeout — 27% of a 20 KB transfer, on
+    # every single run.  The sender needs one frame time plus its host round trip
+    # to finish transmitting and get back into RX.
+    FILE_ACK_TURNAROUND_S = 0.25
+
     async def acknowledge_file(self, session_id: str = "") -> None:
         """Send FILE_ACK after application SHA-256 succeeds (BUG-38).
 
-        Emits one FILE_ACK immediately so the sender does not wait for a
-        FILE_END retry, then lingers to answer retransmitted FILE_ENDs.
+        Emits one FILE_ACK so the sender does not have to wait for a FILE_END
+        retry, but only after the turnaround grace above — sending it the instant
+        the hash matches raced the sender's own FILE_END on a half-duplex link.
+        Then lingers to answer retransmitted FILE_ENDs, which is still the
+        defence if this one is lost anyway.
         """
         sid = session_id or getattr(self, "_file_end_session_id", "") or getattr(self, "_rx_session_id", "")
+        await asyncio.sleep(self.FILE_ACK_TURNAROUND_S)
         await self._send_frame_bytes(
             ARQFrame(
                 frame_type=FrameType.FILE_ACK,

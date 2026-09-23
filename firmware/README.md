@@ -84,3 +84,34 @@ de la trama y desincronizaba el stream (BUG-40). La única puerta al `>>>` es
 El host `PicoCC1101Radio` (ptac/radio/cc1101.py) implementa este protocolo
 automáticamente. El baudrate se configura en `ptac_config.yaml`
 (`hardware.uart_baudrate`, default 921600).
+
+## Calibración de frecuencia por placa (obligatoria con módulos nuevos)
+
+Los cristales de los módulos CC1101 no coinciden entre sí. A 250 kbps la
+desviación es de 127 kHz, así que unas decenas de kHz de error corren el umbral
+de decisión del demodulador y los bits se dan vuelta en masa. Se mide como
+`LQI 127` (el peor valor posible) con **RSSI excelente**: la potencia nunca
+delata este problema.
+
+Con los dos nodos en el mismo host:
+
+```bash
+python3 tools/freq_calibrate.py --node-a /dev/ttyACM0 --node-b /dev/ttyACM1 --apply
+```
+
+Barre `FSCTRL0` (FREQOFF) en el nodo B, mide las dos direcciones en cada paso y
+persiste el mejor valor en `freqoff.txt` **dentro de la placa**, así la
+corrección viaja con el módulo. El firmware lo aplica al arrancar y después de
+cada `INIT` (que reescribe toda la tabla de registros).
+
+Medición de referencia en las placas del proyecto (payload de 229 bytes):
+
+| FREQOFF nodo B | A→B | B→A |
+|---:|---:|---:|
+| -28 | 12/12 | 12/12 |
+| -16 | 12/12 | 12/12 |
+| -4  | 12/12 | 0/9   |
+| 0   | 12/12 | 0/4   |
+
+Para ver los números de calidad de un enlace en vivo, `CMD_RXINFO` (0x0C)
+devuelve `rssi_raw`, `lqi`, `crc_ok` y `freqest` del último paquete recibido.

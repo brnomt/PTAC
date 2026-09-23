@@ -402,37 +402,53 @@ class PTACNode:
                 payload=session_id.encode("utf-8")[:32],
                 session_id=session_id,
             )
-            await self._send_link_frame(syn_frame)
-            logger.info("SYN sent (session=%s…)", session_id[:16])
-
-            # Wait for SYN-ACK (corrupted frames are treated as loss, never fatal).
-            # BUG-23: only an ACK carrying *our* session id and the SYN-ACK
-            # payload qualifies — a foreign pair sharing the frequency must
-            # not be able to complete (or confuse) our handshake.
-            syn_deadline = time.monotonic() + 2.0
+            # Retransmit the SYN like every other handshake frame.  It used to be
+            # sent exactly once while FILE_META got 5 attempts, so a single lost
+            # SYN sank the whole transfer — and the receiver only accepts
+            # SESSION_OPEN in its first phase, so it then sat waiting while the
+            # sender pushed FILE_META at it. Observed on real hardware.
             syn_ack_ok = False
-            while not syn_ack_ok:
-                remaining_ms = int((syn_deadline - time.monotonic()) * 1000)
-                if remaining_ms <= 0:
+            for attempt in range(1, cfg.ARQ_MAX_RETRIES + 1):
+                await self._send_link_frame(syn_frame)
+                logger.info(
+                    "SYN sent (session=%s…, attempt %d/%d)",
+                    session_id[:16], attempt, cfg.ARQ_MAX_RETRIES,
+                )
+
+                # Wait for SYN-ACK (corrupted frames are treated as loss, never
+                # fatal).  BUG-23: only an ACK carrying *our* session id and the
+                # SYN-ACK payload qualifies — a foreign pair sharing the
+                # frequency must not be able to complete (or confuse) our
+                # handshake.
+                syn_deadline = time.monotonic() + 2.0
+                while not syn_ack_ok:
+                    remaining_ms = int((syn_deadline - time.monotonic()) * 1000)
+                    if remaining_ms <= 0:
+                        break
+                    try:
+                        syn_ack = await self._receive_link_frame(timeout_ms=remaining_ms)
+                    except RadioTimeoutError:
+                        break
+                    except (LinkError, TransportError) as exc:
+                        logger.debug("Corrupted frame dropped while awaiting SYN-ACK: %s", exc)
+                        continue
+                    if (
+                        syn_ack.frame_type == FrameType.ACK
+                        and syn_ack.session_id == session_id
+                        and syn_ack.payload == b"SYN-ACK"
+                    ):
+                        syn_ack_ok = True
+                    else:
+                        logger.debug(
+                            "Ignoring %s while awaiting SYN-ACK (foreign session/type)",
+                            syn_ack.frame_type.name,
+                        )
+                if syn_ack_ok:
                     break
-                try:
-                    syn_ack = await self._receive_link_frame(timeout_ms=remaining_ms)
-                except RadioTimeoutError:
-                    break
-                except (LinkError, TransportError) as exc:
-                    logger.debug("Corrupted frame dropped while awaiting SYN-ACK: %s", exc)
-                    continue
-                if (
-                    syn_ack.frame_type == FrameType.ACK
-                    and syn_ack.session_id == session_id
-                    and syn_ack.payload == b"SYN-ACK"
-                ):
-                    syn_ack_ok = True
-                else:
-                    logger.debug(
-                        "Ignoring %s while awaiting SYN-ACK (foreign session/type)",
-                        syn_ack.frame_type.name,
-                    )
+                logger.warning(
+                    "SYN attempt %d/%d not acknowledged — retransmitting",
+                    attempt, cfg.ARQ_MAX_RETRIES,
+                )
             if syn_ack_ok:
                 logger.info("SYN-ACK received")
             else:
