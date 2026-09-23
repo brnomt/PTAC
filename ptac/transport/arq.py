@@ -40,6 +40,21 @@ logger = logging.getLogger(__name__)
 # =====================================================================
 
 
+def _ack_mark(payload: bytes) -> Optional[int]:
+    """Extract the receiver's high-water mark from an ACK payload, if present.
+
+    Matched on prefix *and* exact length, never on "the last two bytes": the
+    protocol also sends b"SYN-ACK", b"META-ACK" and b"END" as ACK payloads, and
+    reading the tail of b"SYN-ACK" as a mark would retire 19267 frames that
+    never arrived.
+    """
+    if payload[:2] == b"OK" and len(payload) == 4:
+        return struct.unpack("<H", payload[2:4])[0]
+    if payload[:3] == b"DUP" and len(payload) == 5:
+        return struct.unpack("<H", payload[3:5])[0]
+    return None
+
+
 def seq_before(a: int, b: int) -> bool:
     """Return True if sequence *a* comes before sequence *b* (modular 16-bit)."""
     return ((a - b) & 0xFFFF) > 0x8000
@@ -451,7 +466,7 @@ class SelectiveRepeatARQ:
                     )
                     continue
                 if ack.frame_type in (FrameType.ACK, FrameType.FILE_ACK):
-                    self._handle_ack(ack.seq)
+                    self._handle_ack(ack.seq, ack.payload)
                 elif ack.frame_type == FrameType.NACK:
                     await self._handle_nack(ack.seq)
 
@@ -466,26 +481,55 @@ class SelectiveRepeatARQ:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self._recv, timeout_ms)
 
-    def _handle_ack(self, ack_seq: int) -> None:
-        """Process a received ACK."""
+    def _handle_ack(self, ack_seq: int, payload: bytes = b"") -> None:
+        """Process a received ACK, plus any cumulative mark it carries.
+
+        The mark says "everything below this is here", so one ACK surviving a
+        burst can retire the whole window — see _ack_payload for why that is the
+        difference between a transfer completing and dying on max retries.
+        """
+        # Sample the RTT from the frame this ACK names, *before* the sweep below
+        # retires it.  With in-order delivery the cumulative mark covers that
+        # frame too, so _retire_one would find nothing and the adaptive timeout
+        # (BUG-02) would silently stop being fed — measured: 1350 of 1350 ACKs
+        # taking the cumulative path.  Karn's algorithm still applies: only
+        # frames that were never retransmitted give an unambiguous sample.
+        entry = self._outstanding.get(ack_seq)
+        if entry is not None and entry[1] == 0:
+            self._update_rtt(time.monotonic() - entry[2])
+
+        mark = _ack_mark(payload)
+        if mark is not None:
+            for seq in [s for s in self._outstanding if seq_before(s, mark)]:
+                self._retire(seq)
+        self._retire_one(ack_seq)
+
+    def _retire(self, seq: int) -> None:
+        """Retire a frame the receiver has confirmed, without RTT sampling."""
+        if seq not in self._outstanding:
+            return
+        del self._outstanding[seq]
+        self._acked.add(seq)
+        self.frames_acked += 1
+        logger.debug("ACK seq=%d (cumulative)", seq)
+        self._report_progress(self.frames_acked, self._total_frames)
+        self._advance_send_base()
+
+    def _retire_one(self, ack_seq: int) -> None:
+        """Process a frame-specific ACK (RTT is sampled by the caller)."""
         if ack_seq in self._outstanding:
-            _, retries, sent_at = self._outstanding[ack_seq]
             del self._outstanding[ack_seq]
             self._acked.add(ack_seq)
             self.frames_acked += 1
             logger.debug("ACK seq=%d", ack_seq)
             self._report_progress(self.frames_acked, self._total_frames)
+            self._advance_send_base()
 
-            # BUG-02: feed the RTT sample into the adaptive timeout.
-            # Karn's algorithm: only sample frames that were never
-            # retransmitted (retransmit ACKs are ambiguous).
-            if retries == 0:
-                self._update_rtt(time.monotonic() - sent_at)
-
-            # Advance send base and remove old entries as we go
-            while self._send_base in self._acked:
-                self._acked.discard(self._send_base)
-                self._send_base += 1
+    def _advance_send_base(self) -> None:
+        """Slide the window past every contiguous acknowledged frame."""
+        while self._send_base in self._acked:
+            self._acked.discard(self._send_base)
+            self._send_base += 1
 
     def _update_rtt(self, sample: float) -> None:
         """RFC 6298-style EWMA update of the ACK timeout from an RTT sample."""
@@ -522,13 +566,26 @@ class SelectiveRepeatARQ:
         await self._send_frame_bytes(frame.to_bytes())
 
     async def _retransmit_expired(self) -> None:
-        """Retransmit frames whose timers have expired."""
+        """Retransmit the oldest frame whose timer expired — one per pass.
+
+        Deliberately one, not all of them: the radio is half-duplex, so every
+        frame the sender transmits is a frame it cannot hear an ACK during.
+        Retransmitting the whole expired set back to back meant the receiver's
+        ACKs for the earlier ones landed while we were still talking, and the
+        window could never drain (measured: 44 retransmissions in 107 frames,
+        38% of ACKs lost, transfer dead on max retries while the receiver held
+        every byte).  One retransmission then back to listening keeps the
+        self-clocking rhythm that the healthy phase of a transfer runs at.
+        """
         now = time.monotonic()
-        expired = [
-            (seq, frame, retries, sent_at)
-            for seq, (frame, retries, sent_at) in list(self._outstanding.items())
-            if (now - sent_at) > self.ack_timeout
-        ]
+        expired = sorted(
+            (
+                (seq, frame, retries, sent_at)
+                for seq, (frame, retries, sent_at) in list(self._outstanding.items())
+                if (now - sent_at) > self.ack_timeout
+            ),
+            key=lambda item: item[0],
+        )[:1]
         for seq, frame, retries, _ in expired:
             if retries >= self.max_retries:
                 self._error = ARQMaxRetriesError(
@@ -689,7 +746,7 @@ class SelectiveRepeatARQ:
                     dup_ack = ARQFrame(
                         frame_type=FrameType.ACK,
                         seq=frame.seq,
-                        payload=b"DUP",
+                        payload=b"DUP" + struct.pack("<H", self._recv_expected & 0xFFFF),
                         session_id=frame.session_id,
                     )
                     if inspect.iscoroutinefunction(self._send):
@@ -809,21 +866,29 @@ class SelectiveRepeatARQ:
             logger.debug("Answered retransmitted FILE_END with FILE_ACK")
             deadline = time.monotonic() + grace
 
+    def _ack_payload(self) -> bytes:
+        """ACK payload: b"OK" plus how far the receiver has got, contiguously.
+
+        The link is half-duplex and single-threaded at the firmware, so the
+        sender can only hear ACKs in the gaps between its own transmissions.
+        Measured on hardware: one lost ACK put two frames in flight, from then
+        on the sender transmitted in bursts and heard exactly one ACK per burst,
+        the 8-frame window could never drain, and the transfer died on max
+        retries with the receiver already holding every byte (it was re-ACKing
+        duplicates while the sender gave up).
+
+        Carrying the high-water mark makes a single surviving ACK able to retire
+        the whole backlog.  The per-frame seq stays, so selective repeat is
+        unchanged; this is additional information, and an old peer that does not
+        send it simply gets the old behaviour.
+        """
+        return b"OK" + struct.pack("<H", self._recv_expected & 0xFFFF)
+
     async def _process_received_frame(self, frame: ARQFrame, timeout: float) -> None:
         """Process a received DATA/FILE_DATA frame, send ACK."""
-        # Send ACK for this frame (even if out of order)
-        ack = ARQFrame(
-            frame_type=FrameType.ACK,
-            seq=frame.seq,
-            payload=b"OK",
-            session_id=frame.session_id,
-        )
-        if inspect.iscoroutinefunction(self._send):
-            await self._send(ack.to_bytes())
-        else:
-            self._send(ack.to_bytes())
-
-        # Buffer
+        # Buffer *before* acknowledging: the ACK reports how far we have got, so
+        # it has to account for this frame.  (It also means we never acknowledge
+        # a frame we have not stored.)
         self._recv_buffer[frame.seq] = frame
         logger.debug("RX seq=%d (expected=%d)", frame.seq, self._recv_expected)
         self._report_progress(len(self._recv_buffer), self._total_frames)
@@ -831,6 +896,18 @@ class SelectiveRepeatARQ:
         # Advance expected counter past any contiguous received frames
         while self._recv_expected in self._recv_buffer:
             self._recv_expected += 1
+
+        # Send ACK for this frame (even if out of order)
+        ack = ARQFrame(
+            frame_type=FrameType.ACK,
+            seq=frame.seq,
+            payload=self._ack_payload(),
+            session_id=frame.session_id,
+        )
+        if inspect.iscoroutinefunction(self._send):
+            await self._send(ack.to_bytes())
+        else:
+            self._send(ack.to_bytes())
 
     def _report_progress(self, done: int, total: int) -> None:
         """Fire the progress callback, never letting the UI break the transfer.

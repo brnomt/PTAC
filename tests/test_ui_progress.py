@@ -23,6 +23,7 @@ import asyncio
 import logging
 import os
 import sys
+import time
 import unittest
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -125,3 +126,100 @@ class DisplayContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+
+class CumulativeAckTest(unittest.TestCase):
+    """Half-duplex recovery: one surviving ACK must drain the whole window.
+
+    Reproduces the collapse measured on hardware with a 2 MB transfer. The
+    healthy phase is self-clocked — transmit a frame, hear its ACK 30 ms later,
+    transmit the next — but the radio is half-duplex and the firmware
+    single-threaded, so the sender is deaf while it talks. One lost ACK put two
+    frames in flight; from then on the sender transmitted bursts and heard
+    exactly one ACK per burst, so the 8-frame window never drained and the
+    transfer died on "Frame seq=55 exceeded max retries" while the receiver was
+    re-ACKing duplicates with every byte already in hand (expected=63).
+    """
+
+    def _sender_with_window(self, n):
+        arq = _arq()
+        arq._total_frames = n
+        for seq in range(n):
+            arq._outstanding[seq] = (
+                ARQFrame(FrameType.DATA, seq, b"x", "s" * 16), 0, 0.0,
+            )
+        return arq
+
+    def test_one_ack_with_a_high_water_mark_retires_the_backlog(self):
+        arq = self._sender_with_window(8)
+        # The receiver has everything through seq 6 and is ACKing seq 6.
+        arq._handle_ack(6, b"OK" + (7).to_bytes(2, "little"))
+
+        self.assertEqual(sorted(arq._outstanding), [7], "window did not drain")
+        self.assertEqual(arq.frames_acked, 7)
+        self.assertEqual(arq._send_base, 7)
+
+    def test_duplicate_re_ack_also_rescues_a_stalled_window(self):
+        """The rescue path in the real failure: a re-ACK for an old duplicate."""
+        arq = self._sender_with_window(8)
+        arq._handle_ack(1, b"DUP" + (8).to_bytes(2, "little"))
+        self.assertEqual(arq._outstanding, {}, "re-ACK did not clear the window")
+        self.assertEqual(arq.frames_acked, 8)
+
+    def test_ack_without_a_mark_keeps_the_old_behaviour(self):
+        """An old peer sends no mark: only the named frame is retired."""
+        arq = self._sender_with_window(8)
+        arq._handle_ack(3, b"OK")
+        self.assertEqual(arq.frames_acked, 1)
+        self.assertNotIn(3, arq._outstanding)
+        self.assertIn(0, arq._outstanding)
+
+    def test_receiver_ack_reports_its_high_water_mark(self):
+        arq = _arq()
+
+        async def drive():
+            # Frames 0 and 1 arrive in order, 3 arrives out of order.
+            for seq in (0, 1, 3):
+                await arq._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"payload", "s" * 16), 1.0,
+                )
+
+        asyncio.run(drive())
+        # Contiguous through 1, so the mark is 2 — the hole at 2 is not claimed.
+        self.assertEqual(arq._ack_payload(), b"OK" + (2).to_bytes(2, "little"))
+
+    def test_retransmission_is_one_frame_per_pass(self):
+        """Bursting retransmissions is what made the sender deaf to the ACKs."""
+        arq = self._sender_with_window(8)
+        sent = []
+
+        async def _send(data):
+            sent.append(ARQFrame.from_bytes(data).seq)
+
+        arq._send = _send
+        arq.ack_timeout = 0.0  # everything is expired
+        asyncio.run(arq._retransmit_expired())
+        self.assertEqual(sent, [0], "retransmitted a burst instead of one frame")
+
+
+    def test_cumulative_path_still_feeds_the_adaptive_timeout(self):
+        """RTT sampling must survive the cumulative sweep.
+
+        With in-order delivery the mark covers the frame the ACK names, so the
+        frame-specific path finds nothing to retire — measured on hardware as
+        1350 of 1350 ACKs taking the cumulative path. Sampling the RTT there and
+        not before the sweep silently disabled the adaptive ACK timeout.
+        """
+        arq = self._sender_with_window(4)
+        arq.ack_timeout = 5.0
+        before = arq.ack_timeout
+        # Frame 0 was sent 20 ms ago and is acknowledged with a mark covering it.
+        arq._outstanding[0] = (
+            ARQFrame(FrameType.DATA, 0, b"x", "s" * 16), 0, time.monotonic() - 0.02,
+        )
+        arq._handle_ack(0, b"OK" + (1).to_bytes(2, "little"))
+
+        self.assertNotIn(0, arq._outstanding)
+        self.assertLess(arq.ack_timeout, before,
+                        "the RTT sample never reached the adaptive timeout")
