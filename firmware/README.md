@@ -65,7 +65,7 @@ Comandos:
 |-----|---------|----------------------------------------|---------------------------------|
 | 0x01| INIT    | —                                      | `INIT partnum=.. version=.. marcstate=..` |
 | 0x02| TX      | bytes crudos del paquete (≤255)        | `TX N bytes`                    |
-| 0x03| RX      | 2 bytes LE: timeout_ms                 | paquete crudo recibido          |
+| 0x13| RX      | 2 bytes LE: timeout_ms                 | paquete crudo recibido          |
 | 0x04| RSSI    | —                                      | `RSSI raw=.. dbm=..`            |
 | 0x05| STATUS  | —                                      | `STATUS marcstate=..`           |
 | 0x06| RESET   | —                                      | `RESET`                         |
@@ -73,6 +73,13 @@ Comandos:
 | 0x08| WAKE    | —                                      | `WAKE`                          |
 | 0x09| VER     | —                                      | versión (p.ej. `0.3.0`)         |
 | 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
+| 0x0B| REPL    | —                                      | `REPL` (sale del loop al `>>>`) |
+
+`RX` es `0x13` y no `0x03` a propósito: el firmware corre con
+`micropython.kbd_intr(-1)` porque MicroPython intercepta `0x03` (Ctrl-C) en
+stdin, lo descarta y agenda un `KeyboardInterrupt` — eso borraba bytes en medio
+de la trama y desincronizaba el stream (BUG-40). La única puerta al `>>>` es
+`CMD_REPL` (0x0B), que restaura `kbd_intr(3)` al salir.
 
 El host `PicoCC1101Radio` (ptac/radio/cc1101.py) implementa este protocolo
 automáticamente. El baudrate se configura en `ptac_config.yaml`

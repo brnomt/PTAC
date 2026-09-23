@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 # ── PTAC binary UART protocol (matches firmware/main.py) ────────────────────
 CMD_INIT = 0x01
 CMD_TX = 0x02
-CMD_RX = 0x03
+# 0x13, not 0x03 (BUG-40): MicroPython eats 0x03 as Ctrl-C on the Pico's stdin,
+# so an RX command never arrived intact and desynced the whole binary stream.
+CMD_RX = 0x13
 CMD_RSSI = 0x04
 CMD_STATUS = 0x05
 CMD_RESET = 0x06
@@ -45,6 +47,7 @@ CMD_SLEEP = 0x07
 CMD_WAKE = 0x08
 CMD_VER = 0x09
 CMD_MORSE = 0x0A
+CMD_REPL = 0x0B  # firmware leaves its loop so the REPL is usable
 
 ST_OK = 0x00
 ST_ERR = 0x01
@@ -129,16 +132,24 @@ class PicoSerialTransport:
 
     @staticmethod
     def _inplace_soft_reset(ser) -> None:
-        """Ctrl-C then Ctrl-D on the *open* port — do not close the FD.
+        """CMD_REPL, then Ctrl-C / Ctrl-D on the *open* port — never close the FD.
+
+        CMD_REPL first because the running firmware disables Ctrl-C handling
+        (micropython.kbd_intr(-1), BUG-40): a bare ``\\x03\\x03`` would be read
+        as command bytes, and ``\\x02 \\x03 \\x03`` parses as CMD_TX with
+        length 0x0303 — which is exactly the desync that used to wedge the Pico.
+        Only once the firmware has left its loop is the REPL listening for
+        Ctrl-C / Ctrl-D.
 
         Closing + reopening after Ctrl-D races Board-in-FS-mode USB re-enum
         and often leaves no /dev/ttyACM* until a physical unplug.
         """
         try:
-            ser.write(b"\x02")
+            ser.write(struct.pack("<BH", CMD_REPL, 0))
             ser.flush()
-            time.sleep(0.05)
-            ser.write(b"\x03\x03")
+            time.sleep(0.3)
+            ser.reset_input_buffer()
+            ser.write(b"\r\x03\x03")
             ser.flush()
             time.sleep(0.2)
             ser.reset_input_buffer()

@@ -49,7 +49,7 @@ wait_mount() {
 bootsel_reinstall() {
     ensure_uf2
     echo ""
-    echo "[!] mpremote no pudo entrar al raw REPL (main.py come Ctrl-C como CMD_RX)."
+    echo "[!] mpremote no pudo entrar al raw REPL (firmware no liberó el puerto)."
     echo "[*] Mantené BOOTSEL, conectá el USB, soltá. Esperando RPI-RP2..."
     wait_mount || {
         echo "[!] Timeout sin BOOTSEL."
@@ -87,16 +87,17 @@ if [[ -z "${PORT}" ]]; then
     bootsel_reinstall
 else
     echo "[*] Puerto: $PORT"
-    echo "[*] Liberando REPL (CMD_REPL / Ctrl-C→SystemExit)..."
+    echo "[*] Liberando REPL (CMD_REPL, luego Ctrl-C)..."
     python3 - "$PORT" <<'PY' || true
 import sys, time, serial
 port = sys.argv[1]
 s = serial.Serial(port, 115200, timeout=0.3, dsrdtr=False)
 time.sleep(0.1)
 s.reset_input_buffer()
-s.write(bytes([0x0B, 0x00, 0x00]))  # CMD_REPL
+s.write(bytes([0x0B, 0x00, 0x00]))  # CMD_REPL — la única puerta al >>>
 time.sleep(0.3)
-# mpremote-style interrupt (becomes SystemExit on firmware ≥ this flash)
+# El firmware corre con kbd_intr(-1): Ctrl-C solo sirve DESPUÉS de CMD_REPL,
+# que restaura kbd_intr(3) al salir del loop (BUG-40).
 s.write(b"\r\x03\x03\x01")
 time.sleep(0.4)
 print("[*] probe:", repr(s.read(80)))

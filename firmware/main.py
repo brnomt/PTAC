@@ -11,7 +11,8 @@ Frame format (host -> Pico), all integers little-endian:
 Commands:
     0x01 INIT    — Initialize and configure CC1101
     0x02 TX      — Transmit packet (raw bytes payload)
-    0x03 RX      — Receive packet with timeout; payload = 2-byte LE timeout_ms
+    0x13 RX      — Receive packet with timeout; payload = 2-byte LE timeout_ms
+                   (0x13, NOT 0x03: 0x03 is Ctrl-C — see BUG-40)
     0x04 RSSI    — Read RSSI
     0x05 STATUS  — Read MARCSTATE
     0x06 RESET   — Reset CC1101
@@ -31,6 +32,7 @@ Status:
 
 from machine import Pin
 from cc1101_spi import CC1101, TimeoutError
+import micropython
 import time
 import sys
 import struct
@@ -42,12 +44,17 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.3.2"
+FIRMWARE_VERSION = "0.3.3"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
 CMD_TX = 0x02
-CMD_RX = 0x03
+# 0x13, not 0x03: 0x03 is Ctrl-C.  MicroPython intercepts the interrupt char
+# on stdin — it deletes the byte and schedules a KeyboardInterrupt — so every
+# CMD_RX frame lost its opcode, the rest of the frame was parsed one byte off
+# and the firmware wedged (BUG-40).  kbd_intr(-1) in main() is the actual fix;
+# keeping RX off 0x03 also keeps the REPL usable if kbd_intr is ever restored.
+CMD_RX = 0x13
 CMD_RSSI = 0x04
 CMD_STATUS = 0x05
 CMD_RESET = 0x06
@@ -73,6 +80,14 @@ radio = None
 
 _stdin_poll = None
 
+# Largest legal payload: TX caps at 255 bytes, so anything past this is a
+# desynced stream, not a frame.  Bounding it is what keeps a bogus length from
+# parking the firmware in a read that never completes (BUG-40).
+MAX_PAYLOAD = 512
+# Once the first byte of a frame has landed the rest is already on the wire:
+# 515 bytes at 921600 baud is ~6 ms, so 1 s is a generous stall deadline.
+FRAME_TIMEOUT_MS = 1000
+
 
 def _poll_stdin():
     global _stdin_poll
@@ -80,6 +95,19 @@ def _poll_stdin():
         _stdin_poll = uselect.poll()
         _stdin_poll.register(sys.stdin, uselect.POLLIN)
     return _stdin_poll
+
+
+def _drain_stdin(quiet_ms: int = 20) -> None:
+    """Discard input until the link goes quiet — resync after a bad frame.
+
+    Without this, the tail of a malformed frame becomes the header of the
+    next one and the desync is permanent.
+    """
+    poll = _poll_stdin()
+    for _ in range(4096):  # hard cap: never loop forever on a chatty host
+        if not poll.poll(quiet_ms):
+            return
+        sys.stdin.buffer.read(1)
 
 
 def read_exact(n: int, timeout_ms: int) -> bytes:
@@ -94,7 +122,14 @@ def read_exact(n: int, timeout_ms: int) -> bytes:
         # Non-blocking poll — stdin.buffer.read(n) blocks forever on empty CDC.
         if not poll.poll(min(remaining, 20)):
             continue
-        chunk = sys.stdin.buffer.read(n - len(buf))
+        # read(1), never read(n - len(buf)): poll() only promises that ONE byte
+        # is ready, while read(n) blocks until all n arrive and ignores the
+        # deadline above.  That is how a single desynced length (0xD000) parked
+        # the firmware forever, answering nothing — not even CMD_VER (BUG-40).
+        # ponytail: per-byte reads cap host->Pico framing at ~10 ms for a
+        # 258-byte frame; MicroPython exposes no "bytes available" for stdin, so
+        # the upgrade path is a real readinto() with partial-read semantics.
+        chunk = sys.stdin.buffer.read(1)
         if chunk:
             buf += chunk
     return buf
@@ -103,24 +138,30 @@ def read_exact(n: int, timeout_ms: int) -> bytes:
 def read_command(timeout_ms: int = 200):
     """Block until a complete binary command frame is available.
 
-    Returns (cmd, payload) or None on timeout.
+    Returns (cmd, payload), or None on an idle link / malformed frame.
+
+    The idle wait is bounded by *timeout_ms*; once the first byte lands the
+    whole frame is read with FRAME_TIMEOUT_MS, so a frame that straddles the
+    idle deadline is never torn in half.  A stalled or out-of-range frame
+    drains the input instead of leaving its tail to be parsed as a header.
     """
+    poll = _poll_stdin()
+    if not poll.poll(timeout_ms):
+        return None  # nothing at all arrived — idle link
     try:
-        header = read_exact(3, timeout_ms)
+        header = read_exact(3, FRAME_TIMEOUT_MS)
+        cmd = header[0]
+        length = struct.unpack("<H", header[1:3])[0]
+        if length > MAX_PAYLOAD:
+            # Desync, not a frame.  Report it so the host sees a framing fault
+            # instead of a silent timeout, then realign.
+            _drain_stdin()
+            send_err(f"frame length out of range ({length})")
+            return None
+        payload = read_exact(length, FRAME_TIMEOUT_MS) if length else b""
     except TimeoutError:
+        _drain_stdin()
         return None
-    cmd = header[0]
-    length = struct.unpack("<H", header[1:3])[0]
-    # mpremote raw-REPL jab: Ctrl-C=0x03 Ctrl-A=0x01. Those used to be parsed
-    # as CMD_RX/INIT (length≠2) and hang flash.sh ("could not enter raw repl").
-    # Real CMD_RX always carries a 2-byte timeout payload.
-    # NOTE: SystemExit is Exception on MicroPython and was swallowed by the
-    # main loop — use GoRepl so main() can return to >>>.
-    if cmd == CMD_RX and length != 2:
-        raise GoRepl
-    payload = b""
-    if length:
-        payload = read_exact(length, timeout_ms)
     return (cmd, payload)
 
 
@@ -280,14 +321,22 @@ def dispatch(cmd: int, payload: bytes) -> None:
 def main():
     """Main firmware loop — process binary UART commands from host.
 
-    Never falls through to the MicroPython ``>>>`` prompt: host Ctrl-C
-    (KeyboardInterrupt) aborts the current radio op and resumes listening.
-    Soft-reboot is Ctrl-D from the host, which re-runs this ``main()``.
+    Never falls through to the MicroPython ``>>>`` prompt: the only exit is
+    CMD_REPL (GoRepl), which restores Ctrl-C handling on the way out so
+    mpremote / flash.sh can drive the REPL.
     """
     global radio
     # USB CDC write before the host opens the port blocks forever and wedges
     # the whole CDC stack (mpremote: "could not enter raw repl", empty VER).
     time.sleep_ms(800)
+
+    # The command stream is binary: 0x03 is a legal byte (CRC, length, payload),
+    # not Ctrl-C.  By default MicroPython intercepts the interrupt char on
+    # stdin — the byte is DROPPED and a KeyboardInterrupt is scheduled — so any
+    # frame containing 0x03 lost that byte, the remainder was parsed one byte
+    # off, and the next bogus length parked the firmware in a read that never
+    # returned: "No response from Pico for cmd=0x2" (BUG-40).
+    micropython.kbd_intr(-1)
 
     radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
 
@@ -299,26 +348,31 @@ def main():
         time.sleep_ms(100)
     # ponytail: no boot banner write — host uses CMD_VER; banner blocked CDC
 
-    while True:
-        try:
-            cmd = read_command(timeout_ms=50)
-            if cmd is None:
-                continue
-            command, payload = cmd
-            dispatch(command, payload)
-            led.toggle()
-        except GoRepl:
-            # flash.sh / mpremote — return so >>> is available
-            return
-        except KeyboardInterrupt:
-            # Host recovery Ctrl-C — stay in the app loop (do NOT drop to REPL).
-            if radio:
-                radio.abort_to_idle()
-            led.value(1)
-        except Exception:
-            if radio:
-                radio.abort_to_idle()
-            led.value(1)
+    try:
+        while True:
+            try:
+                cmd = read_command(timeout_ms=50)
+                if cmd is None:
+                    continue
+                command, payload = cmd
+                dispatch(command, payload)
+                led.toggle()
+            except GoRepl:
+                # flash.sh / mpremote — return so >>> is available
+                return
+            except KeyboardInterrupt:
+                # Only reachable for a Ctrl-C scheduled before kbd_intr(-1)
+                # took effect (boot window).  Stay in the app loop.
+                if radio:
+                    radio.abort_to_idle()
+                led.value(1)
+            except Exception:
+                if radio:
+                    radio.abort_to_idle()
+                led.value(1)
+    finally:
+        # Hand Ctrl-C back to the REPL, otherwise mpremote can never interrupt.
+        micropython.kbd_intr(3)
 
 
 if __name__ == "__main__":

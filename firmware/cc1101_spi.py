@@ -18,7 +18,7 @@ Protocolo UART (binario, 921600 8N1 — ver main.py para el framing):
 Comandos (payloads binarios, sin hex):
   0x01 INIT              — inicializar y configurar el CC1101
   0x02 TX:<raw bytes>    — transmitir paquete (payload = bytes crudos)
-  0x03 RX:<timeout_ms>   — recibir paquete con timeout (payload = 2B LE)
+  0x13 RX:<timeout_ms>   — recibir paquete con timeout (payload = 2B LE)
   0x04 RSSI              — leer nivel de señal actual
   0x05 STATUS            — leer estado del CC1101 (MARCSTATE)
   0x06 RESET             — reiniciar el CC1101
