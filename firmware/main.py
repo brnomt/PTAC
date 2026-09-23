@@ -47,7 +47,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.4.1"
+FIRMWARE_VERSION = "0.4.2"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -78,6 +78,52 @@ ST_CRCFAIL = 0x03
 
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
+
+# ── ARGB status LED (WS2812 on GP16, present on the knockoff Pico boards) ───
+# `neopixel` is frozen into the MicroPython RP2 build: nothing to install, no
+# compilation.  Measured on this hardware, one pixel write costs 160 us (the
+# 24-bit bitstream at 800 kHz plus the reset latch), not the ~30 us the bit count
+# alone suggests.  Harmless against a ~120 ms frame cycle, but the same order as
+# the 2 ms of headroom the 64-byte FIFO buys at 250 kbps — which is where GC
+# pauses were corrupting packets earlier today.  So the colour is written only at
+# state transitions, never inside the TX refill or the RX drain.
+STATUS_PIN = 16
+STATUS_BRIGHTNESS = 0.35   # 35%: these LEDs are painfully bright at full scale
+
+STATUS_COLORS = {
+    "boot":  (255, 255, 255),  # white  — firmware starting
+    "idle":  (0, 0, 255),      # blue   — up, waiting for a host command
+    "tx":    (0, 255, 0),      # green  — transmitting
+    "rx":    (0, 255, 255),    # cyan   — listening
+    "loss":  (255, 170, 0),    # amber  — RX timeout / packet lost (expected)
+    "error": (255, 0, 0),      # red    — radio or command error
+    "repl":  (255, 0, 255),    # magenta— left the loop, REPL is live
+}
+
+_status_np = None
+
+
+def status_init():
+    """Probe for the ARGB LED.  A board without one simply gets no colours."""
+    global _status_np
+    try:
+        import neopixel
+        _status_np = neopixel.NeoPixel(Pin(STATUS_PIN), 1)
+    except Exception:
+        _status_np = None
+
+
+def status(state):
+    """Show *state* on the ARGB LED — never fatal, never in a hot loop."""
+    if _status_np is None:
+        return
+    try:
+        r, g, b = STATUS_COLORS.get(state, (0, 0, 0))
+        k = STATUS_BRIGHTNESS
+        _status_np[0] = (int(r * k), int(g * k), int(b * k))
+        _status_np.write()
+    except Exception:
+        pass
 
 # Lazy — constructing SPI at import is fine, but keep radio out of module
 # import side-effects that run before USB CDC is opened by the host.
@@ -218,11 +264,14 @@ def cmd_tx(payload: bytes):
     if len(payload) > 255:
         send_err(f"TX payload too long ({len(payload)} > 255)")
         return
+    status("tx")
     try:
         radio.send(payload)
         send_ok(f"TX {len(payload)} bytes".encode("utf-8"))
+        status("idle")
     except Exception as e:
         radio.abort_to_idle()
+        status("error")
         send_err(f"TX {e}")
 
 
@@ -233,8 +282,10 @@ def cmd_rx(payload: bytes):
     except (struct.error, ValueError):
         send_err("RX invalid timeout")
         return
+    status("rx")
     try:
         packet = radio.receive(timeout_ms=timeout_ms)
+        status("idle")
         send_ok(packet)
     except TimeoutError as e:
         # Report WHICH timeout: receive() raises both "no sync word detected"
@@ -244,6 +295,7 @@ def cmd_rx(payload: bytes):
         # transfer undiagnosable.  Both messages still start with "RX timeout",
         # so host-side string checks are unaffected.
         radio.abort_to_idle()
+        status("loss")
         send_response(ST_TIMEOUT, str(e).encode("utf-8") or b"RX timeout")
     except CRCError as e:
         # Bad CC1101 CRC, but the bytes are worth something: RS(240,178) in the
@@ -252,6 +304,7 @@ def cmd_rx(payload: bytes):
         # discarded exactly the ones the FEC was bought for.  Must be caught
         # before ValueError — it is a subclass.
         radio.abort_to_idle()
+        status("loss")
         send_response(ST_CRCFAIL, e.payload)
     except ValueError as e:
         # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
@@ -261,6 +314,7 @@ def cmd_rx(payload: bytes):
         send_response(ST_TIMEOUT, f"RX timeout (packet lost: {e})".encode("utf-8"))
     except Exception as e:
         radio.abort_to_idle()
+        status("error")
         send_err(f"RX {e}")
 
 
@@ -385,6 +439,7 @@ def cmd_freqoff(payload: bytes):
 
 def cmd_repl(_payload=b""):
     """Leave the binary loop so host tools can use raw REPL (flash.sh)."""
+    status("repl")
     send_ok(b"REPL")
     raise GoRepl
 
@@ -446,6 +501,9 @@ def main():
     # returned: "No response from Pico for cmd=0x2" (BUG-40).
     micropython.kbd_intr(-1)
 
+    status_init()
+    status("boot")
+
     radio = CC1101(spi_bus=0, cs_pin=5, gdo0_pin=6, gdo2_pin=7)
     # Applied before INIT would overwrite FSCTRL0: initialize() rewrites the
     # whole config table, so re-apply after it too (cmd_init does).
@@ -458,6 +516,7 @@ def main():
         led.value(1)
         time.sleep_ms(100)
     # ponytail: no boot banner write — host uses CMD_VER; banner blocked CDC
+    status("idle")
 
     try:
         while True:
@@ -481,6 +540,7 @@ def main():
                 if radio:
                     radio.abort_to_idle()
                 led.value(1)
+                status("error")
     finally:
         # Hand Ctrl-C back to the REPL, otherwise mpremote can never interrupt.
         micropython.kbd_intr(3)
