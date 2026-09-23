@@ -24,6 +24,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ptac.radio.cc1101 import (  # noqa: E402
+    ST_CRCFAIL,
     CMD_INIT,
     CMD_RSSI,
     CMD_RX,
@@ -104,6 +105,13 @@ async def run(args) -> int:
             if status == ST_OK:
                 head = bytes(payload[:13])
                 log(f"[rx {n:4d}] {len(payload)} bytes {head!r}…  {await _rssi(t)}")
+            elif status == ST_CRCFAIL:
+                # Bad radio CRC, payload kept: the real stack feeds these to
+                # RS(240,178).  Counting them separately shows how much of the
+                # loss the FEC actually gets a shot at.
+                head = bytes(payload[:13])
+                log(f"[rx {n:4d}] CRC fail, {len(payload)} bytes kept for FEC "
+                    f"{head!r}…  {await _rssi(t)}")
             elif status == ST_TIMEOUT:
                 # The firmware answers ST_TIMEOUT both for "no sync word" and
                 # for loss-class decode failures (CRC / FIFO overflow /
