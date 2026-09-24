@@ -551,6 +551,82 @@ if RICH_AVAILABLE:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  DisplayLogHandler — route log records into the dashboard
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+class DisplayLogHandler(logging.Handler):
+    """Feed every log record into the dashboard's log panel.
+
+    While a rich ``Live`` is running it owns the screen: anything written to
+    stdout by the ordinary StreamHandler is painted over by the next refresh, so
+    warnings that matter — "FILE_META attempt 3/5 not acknowledged",
+    "Retransmit seq=…", "SYN-ACK timeout" — flashed for a fraction of a second
+    and vanished unreadable.  The panel is the only place they survive.
+
+    Records at WARNING and above are also kept so they can be replayed after the
+    display is torn down: the Live is transient, so tearing it down erases the
+    panel along with everything in it.
+    """
+
+    def __init__(self, display: Any, keep_max: int = 200) -> None:
+        super().__init__()
+        self._display = display
+        self._kept: Deque[str] = deque(maxlen=keep_max)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            self._display.add_log(message, level=record.levelname)
+            if record.levelno >= logging.WARNING:
+                ts = time.strftime("%H:%M:%S", time.localtime(record.created))
+                self._kept.append(f"  [{ts}] {record.levelname}: {message}")
+        except Exception:  # noqa: BLE001 — logging must never break a transfer
+            pass
+
+    def replay_warnings(self, limit: int = 40) -> None:
+        """Print the warnings and errors the transient display took with it."""
+        if not self._kept:
+            return
+        kept = list(self._kept)[-limit:]
+        print(f"\n  ── {len(self._kept)} warning(s)/error(s) during this transfer ──")
+        for line in kept:
+            print(line)
+        print()
+
+
+def attach_log_panel(display: Any, level: int = logging.INFO) -> DisplayLogHandler:
+    """Send library logs to *display* instead of over it, for the Live's lifetime.
+
+    The stdout handler is detached while the dashboard owns the terminal — two
+    writers on one screen is what made the log unreadable in the first place.
+    File handlers are left alone, so ``--log-file`` still captures everything.
+    """
+    root = logging.getLogger()
+    handler = DisplayLogHandler(display)
+    handler.setLevel(level)
+    handler._suspended = [  # type: ignore[attr-defined]
+        h for h in root.handlers
+        if isinstance(h, logging.StreamHandler)
+        and not isinstance(h, logging.FileHandler)
+    ]
+    for h in handler._suspended:  # type: ignore[attr-defined]
+        root.removeHandler(h)
+    root.addHandler(handler)
+    return handler
+
+
+def detach_log_panel(handler: Optional[DisplayLogHandler]) -> None:
+    """Undo attach_log_panel and put the console handler back."""
+    if handler is None:
+        return
+    root = logging.getLogger()
+    root.removeHandler(handler)
+    for h in getattr(handler, "_suspended", []):
+        root.addHandler(h)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  TransferDisplayFallback — plain-print fallback
 # ═══════════════════════════════════════════════════════════════════════════════
 

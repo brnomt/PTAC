@@ -940,6 +940,7 @@ async def cmd_send(args) -> int:
     """Handle the 'send' subcommand."""
     from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
     from ptac.ui import print_banner, format_transfer_summary
+    from ptac.ui import attach_log_panel, detach_log_panel
 
     print_banner()
 
@@ -952,6 +953,7 @@ async def cmd_send(args) -> int:
     # the serial port is released even if initialize() or setup throws.
     node: Optional[PTACNode] = None
     display = None
+    log_panel = None
     try:
         await radio.initialize()
 
@@ -993,6 +995,9 @@ async def cmd_send(args) -> int:
         )
 
         display.start()
+        # Library warnings used to be written to stdout and immediately painted
+        # over by the live display; route them into its log panel instead.
+        log_panel = attach_log_panel(display)
         display.set_status("CONNECTING")
         display.add_log(f"Radio initialized on {args.port}", level="INFO")
         display.update_stats(compression_ratio=compression_ratio)
@@ -1069,6 +1074,12 @@ async def cmd_send(args) -> int:
         # traceback.  stop() is idempotent.
         if display is not None:
             display.stop()
+        # Put the console handler back, then reprint the warnings and errors the
+        # transient dashboard took down with it — otherwise the one thing the
+        # operator needed to read is the one thing that is gone.
+        detach_log_panel(log_panel)
+        if log_panel is not None:
+            log_panel.replay_warnings()
         if node is not None:
             node.close()
         await radio.close()
@@ -1078,6 +1089,7 @@ async def cmd_receive(args) -> int:
     """Handle the 'receive' subcommand."""
     from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
     from ptac.ui import print_banner, format_transfer_summary
+    from ptac.ui import attach_log_panel, detach_log_panel
 
     print_banner()
 
@@ -1090,6 +1102,7 @@ async def cmd_receive(args) -> int:
     # serial port is released no matter where an exception occurs.
     node: Optional[PTACNode] = None
     display = None
+    log_panel = None
     try:
         await radio.initialize()
 
@@ -1112,6 +1125,9 @@ async def cmd_receive(args) -> int:
         )
 
         display.start()
+        # Same as the sender: without this, every warning the transfer produces
+        # flashes for one refresh and is gone.
+        log_panel = attach_log_panel(display)
         display.set_status("WAITING")
         display.add_log(f"Listening on {args.port} (timeout: {args.timeout}s)", level="INFO")
         if args.skip_syn:
@@ -1223,6 +1239,12 @@ async def cmd_receive(args) -> int:
         # traceback.  stop() is idempotent.
         if display is not None:
             display.stop()
+        # Put the console handler back, then reprint the warnings and errors the
+        # transient dashboard took down with it — otherwise the one thing the
+        # operator needed to read is the one thing that is gone.
+        detach_log_panel(log_panel)
+        if log_panel is not None:
+            log_panel.replay_warnings()
         if node is not None:
             node.close()
         await radio.close()

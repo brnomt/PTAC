@@ -223,3 +223,80 @@ class CumulativeAckTest(unittest.TestCase):
         self.assertNotIn(0, arq._outstanding)
         self.assertLess(arq.ack_timeout, before,
                         "the RTT sample never reached the adaptive timeout")
+
+
+
+class LogPanelBridgeTest(unittest.TestCase):
+    """Warnings must be readable, not painted over by the live display.
+
+    While a rich Live owns the screen, anything the ordinary StreamHandler writes
+    to stdout is overwritten by the next refresh — so the messages that matter
+    ("FILE_META attempt 3/5 not acknowledged", "Retransmit seq=…") flashed for a
+    fraction of a second and were unreadable. And because the Live is transient,
+    tearing it down erased the panel too.
+    """
+
+    class _SpyDisplay:
+        def __init__(self):
+            self.logs = []
+
+        def add_log(self, message, level="INFO"):
+            self.logs.append((level, message))
+
+    def setUp(self):
+        from ptac.ui import attach_log_panel, detach_log_panel
+        self._attach, self._detach = attach_log_panel, detach_log_panel
+        self.root = logging.getLogger()
+        self._original = list(self.root.handlers)
+        self.stream = logging.StreamHandler(sys.stdout)
+        self.root.handlers = [self.stream]
+
+    def tearDown(self):
+        self.root.handlers = self._original
+
+    def test_records_reach_the_panel_and_stdout_is_detached(self):
+        spy = self._SpyDisplay()
+        handler = self._attach(spy)
+
+        self.assertNotIn(self.stream, self.root.handlers,
+                         "stdout handler still fighting the live display")
+        logging.getLogger("ptac.test").warning("FILE_META attempt 3/5")
+        self.assertEqual(spy.logs, [("WARNING", "FILE_META attempt 3/5")])
+
+        self._detach(handler)
+        self.assertIn(self.stream, self.root.handlers,
+                      "stdout handler was not restored after the display closed")
+
+    def test_warnings_survive_the_transient_teardown(self):
+        import io
+        import contextlib
+
+        spy = self._SpyDisplay()
+        handler = self._attach(spy)
+        log = logging.getLogger("ptac.test")
+        log.info("this one is not worth replaying")
+        log.warning("SYN-ACK timeout")
+        log.error("Send failed: max retries")
+        self._detach(handler)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            handler.replay_warnings()
+        printed = out.getvalue()
+
+        self.assertIn("SYN-ACK timeout", printed)
+        self.assertIn("Send failed: max retries", printed)
+        self.assertNotIn("not worth replaying", printed,
+                         "INFO noise should not be replayed, only warnings up")
+        self.assertIn("2 warning(s)/error(s)", printed)
+
+    def test_a_display_that_raises_cannot_break_logging(self):
+        class _Exploding:
+            def add_log(self, *_a, **_kw):
+                raise RuntimeError("panel exploded")
+
+        handler = self._attach(_Exploding())
+        try:
+            logging.getLogger("ptac.test").warning("must not propagate")
+        finally:
+            self._detach(handler)
