@@ -11,7 +11,7 @@ The Physical Layer manages radio frequency modulation, frequency synthesis, fram
 | **Center Frequency** | 433.95 MHz | Standard ISM / Amateur band in Chile (430–440 MHz). |
 | **Modulation Format** | 2-GFSK | Gaussian FSK shapes phase transitions, reducing adjacent channel spectral splatter. |
 | **Raw Bitrate** | 250 kbps | Maximum reliable rate on CC1101 for 2-GFSK modulation. |
-| **Frequency Deviation** | $\pm 158.2$ kHz | Calibrated for 250 kbps 2-GFSK modulation index ($h \approx 1.26$). |
+| **Frequency Deviation** | $\pm 127$ kHz | DEVIATN=0x62: $(8+2)\cdot 2^6 \cdot f_{xtal}/2^{17} \approx 126.95$ kHz (SWRS061). Modulation index $h = 2 f_{dev}/250\,\text{kbps} \approx 1.02$. |
 | **Channel Bandwidth** | 200 kHz | Absorbs crystal frequency offsets while isolating adjacent channels. |
 | **Sync Word** | `0xD391` (16-bit) | High auto-correlation metric; prevents false packet triggers from thermal noise. |
 | **Output Power** | 0 dBm (Lab default) | Up to +12 dBm supported; configured for short-range compliance in testing. |

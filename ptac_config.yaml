@@ -16,7 +16,7 @@ radio:
   frequency_hz: 433950000       # 433.95 MHz (Chile ISM band 430-440 MHz)
   modulation: "2-GFSK"
   data_rate_bps: 250000         # 250 kbps raw bitrate
-  deviation_hz: 158000          # ±158 kHz deviation for 2-GFSK
+  deviation_hz: 127000          # ±127 kHz deviation for 2-GFSK (DEVIATN=0x62)
   tx_power_dbm: 0               # 0 dBm (lab mode, Aspirant CD3ILE)
   channel_bw_khz: 200           # 200 kHz channel bandwidth
   sync_word: 0xD391             # 16-bit sync word

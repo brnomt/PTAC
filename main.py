@@ -707,8 +707,25 @@ class PTACNode:
         # compressed size in FILE_META — a lost FILE_END can no longer sink
         # a complete transfer.  BUG-23: only accept our session's frames.
         expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
+        # BUG-36: --timeout must bound the whole receive session, not just
+        # the handshake.  The DATA phase used to run on its own fixed
+        # 10 s x 50 = 500 s no-progress budget, so a sender dying mid-DATA
+        # was only detected at 500 s even with --timeout 300.  Derive the
+        # budget from the deadline still remaining when DATA starts.
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            self.session_mgr.close_session(session_id, status="failed")
+            raise PTACError(
+                f"Session budget of {timeout_s}s exhausted before DATA phase"
+            )
+        timeout_per_frame = min(10.0, remaining)
+        # ceil() keeps the budget >= remaining (at most one frame-time over).
+        max_consecutive_timeouts = max(
+            1, int(-(-remaining // timeout_per_frame))
+        )
         chunks = await arq.receive(
-            timeout_per_frame=10.0,
+            timeout_per_frame=timeout_per_frame,
+            max_consecutive_timeouts=max_consecutive_timeouts,
             session_id=session_id,
             expected_total=expected_chunks,
             defer_file_ack=True,

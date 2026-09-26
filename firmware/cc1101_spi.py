@@ -214,7 +214,7 @@ class CC1101:
         (CC1101_MDMCFG2,  0x13),   # 2-GFSK, 30/32 sync bits
         (CC1101_MDMCFG1,  0x22),   # FEC disabled, 4 preamble bytes
         (CC1101_MDMCFG0,  0xF8),   # Channel spacing (not critical)
-        (CC1101_DEVIATN,  0x62),   # Deviation = 158 kHz
+        (CC1101_DEVIATN,  0x62),   # Deviation = 127 kHz ((8+2)·2^6·fxtal/2^17, SWRS061)
         (CC1101_MCSM2,    0x07),   # RX_TIME = 0, timeout disabled
         (CC1101_MCSM1,    0x30),   # CCA_MODE=0, go to IDLE after TX/RX
         (CC1101_MCSM0,    0x18),   # Autocal on IDLE->TX/RX, PO_TIMEOUT=2

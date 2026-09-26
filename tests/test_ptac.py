@@ -1640,6 +1640,155 @@ class TestBug33NonAsciiFilename(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-36: --timeout must bound the DATA phase too
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug36TimeoutBoundsDataPhase(unittest.TestCase):
+    """The RX --timeout used to govern only SYN/FILE_META waits; the DATA
+    phase then ran on its own 10 s x 50 = 500 s no-progress budget.  A sender
+    dying mid-DATA was detected at 500 s even with --timeout 300.  The budget
+    must now be derived from the deadline remaining when DATA starts."""
+
+    def test_sender_death_detected_within_configured_timeout(self):
+        import asyncio as aio
+        import functools
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import SelectiveRepeatARQ
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(
+                radio=radio_tx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            node_rx = ptac_main.PTACNode(
+                radio=radio_rx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            # Fast TX ARQ timers so the suite does not wait out the
+            # production 2 s ACK timeout x 5 retries while the RX budget
+            # (the thing under test) runs.
+            node_tx._SelectiveRepeatARQ = functools.partial(
+                SelectiveRepeatARQ, ack_timeout=0.2, max_retries=2,
+            )
+            src = os.path.join(tmpdir, "stalled.bin")
+            with open(src, "wb") as f:
+                f.write(os.urandom(1024))
+
+            # Simulate a sender that dies right after the FILE_META
+            # handshake: every DATA frame is swallowed on air.
+            async def dead_sender_send(data: bytes) -> None:
+                return
+
+            node_tx._radio_send = dead_sender_send
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                tx = aio.create_task(node_tx.send_file(src))
+                rx = aio.create_task(
+                    node_rx.receive_file(output_dir=tmpdir, timeout_s=4.0)
+                )
+                return await aio.gather(tx, rx, return_exceptions=True)
+
+            start = time.time()
+            try:
+                tx_res, rx_res = aio.run(run())
+            finally:
+                node_tx.close()
+                node_rx.close()
+            elapsed = time.time() - start
+
+            # RX must fail on the no-progress budget derived from --timeout,
+            # not the old fixed 500 s budget.
+            self.assertIsInstance(rx_res, TransportError)
+            self.assertIn("no progress", str(rx_res))
+            # Generous margin over the 4 s budget, but far under 500 s.
+            self.assertLess(elapsed, 30.0)
+            # TX also fails (its DATA never gets ACKed) — never "completed".
+            self.assertIsInstance(tx_res, TransportError)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-38: FILE_ACK withheld when SHA-256 fails — TX must not record success
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug38FileAckWithheldOnHashMismatch(unittest.TestCase):
+    """If the decompressed payload fails SHA-256, the RX must discard the
+    file, mark the session failed, and withhold FILE_ACK — so the TX dies on
+    its FILE_END retry budget instead of recording a completed transfer."""
+
+    def test_hash_mismatch_fails_both_sides_and_discards_file(self):
+        import asyncio as aio
+        import functools
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import SelectiveRepeatARQ
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(
+                radio=radio_tx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            node_rx = ptac_main.PTACNode(
+                radio=radio_rx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            # Make the TX give up on its withheld FILE_ACK quickly instead
+            # of burning the production 5 x 4 s FILE_END retry budget.
+            node_tx._SelectiveRepeatARQ = functools.partial(
+                SelectiveRepeatARQ, ack_timeout=0.2, file_end_max_retries=2,
+            )
+
+            content = os.urandom(1024)
+            src_dir = os.path.join(tmpdir, "src")
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(src_dir)
+            os.makedirs(out_dir)
+            src = os.path.join(src_dir, "corrupt.bin")
+            with open(src, "wb") as f:
+                f.write(content)
+
+            # Corrupt the payload after transport (simulates memory
+            # corruption / buggy sender): decompression returns extra bytes
+            # so the SHA-256 comparison cannot match.
+            orig_decompress = ptac_main.decompress_data
+
+            def corrupting_decompress(data, algo="lz4"):
+                return orig_decompress(data, algo) + b"CORRUPTED"
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                tx = aio.create_task(node_tx.send_file(src))
+                rx = aio.create_task(
+                    node_rx.receive_file(output_dir=out_dir, timeout_s=15.0)
+                )
+                return await aio.gather(tx, rx, return_exceptions=True)
+
+            try:
+                ptac_main.decompress_data = corrupting_decompress
+                tx_res, rx_res = aio.run(run())
+            finally:
+                ptac_main.decompress_data = orig_decompress
+                node_tx.close()
+                node_rx.close()
+
+            # RX: integrity failure, file discarded.
+            self.assertIsInstance(rx_res, IntegrityError)
+            self.assertFalse(
+                os.path.exists(os.path.join(out_dir, "corrupt.bin")),
+                "corrupted file must never be written to disk",
+            )
+            # TX: no FILE_ACK arrives, so it must NOT record success.
+            # _answer_file_end_retries exhausts file_end_max_retries → TransportError.
+            self.assertIsInstance(tx_res, TransportError)
+            self.assertIn("FILE_END", str(tx_res))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  Run
 # ═══════════════════════════════════════════════════════════════════════════════
 

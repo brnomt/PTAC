@@ -342,7 +342,7 @@ Los 10 puntos del smoke test están cubiertos por `test_ptac.py` con 45 funcione
 | PKTLEN | 0xFF | 0xFF | ✅ | — |
 | SYNC1/0 | 0xD391 | 0xD391 | ✅ | — |
 | MDMCFG4/3 | 250 kbps | 250 kbps | ✅ | — |
-| DEVIATN | ±158 kHz | — | ⚠️ Verificar | — |
+| DEVIATN | ±127 kHz | — | ✅ | 0x62 → (8+2)·2⁶·fxtal/2¹⁷ ≈ 126,95 kHz (SWRS061) |
 | Status regs | Read+Burst | Read only | ❌ | Envía strobes |
 
 ---

@@ -14,7 +14,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) es un **prototipo experimental de investigación**: un **stack de software + validación RF de laboratorio (≤100 m a 0 dBm)** para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es un **prototipo experimental**, no un producto de campo ni un radio operacional desplegado. Lo que se **entrega y valida** es el *artefacto de software*: funcional y probado (93 unit tests + E2E 9/9 con inyección de errores en loopback). Las cifras de rendimiento *físico* (throughput, alcance, FER/PDR, ganancia de codificación) son **hipótesis experimentales a medir en el banco de laboratorio**, no garantías de producto. Este encuadre es deliberado: acota el alcance del entregable de título y es coherente con el carril legal experimental (ver §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es un **prototipo experimental**, no un producto de campo ni un radio operacional desplegado. Lo que se **entrega y valida** es el *artefacto de software*: funcional y probado (125 tests unitarios/de integración + suite E2E de 9 escenarios con inyección de errores en loopback). Las cifras de rendimiento *físico* (throughput, alcance, FER/PDR, ganancia de codificación) son **hipótesis experimentales a medir en el banco de laboratorio**, no garantías de producto. Este encuadre es deliberado: acota el alcance del entregable de título y es coherente con el carril legal experimental (ver §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
 
 La coordinación en catástrofes (mapas tácticos, planos, reportes médicos cuando colapsan las redes) es la **motivación y el trabajo futuro**, no el producto de esta entrega. No es un radio SENAPRED desplegado en campo.
 
@@ -222,7 +222,7 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 |---|---|---|
 | **Frecuencia** | 433.95 MHz | Banda ISM en Chile, atribución primaria 430-440 MHz |
 | **Modulación** | 2-GFSK | 1 bit por símbolo; el pulso gaussiano reduce la ocupación espectral |
-| **Deviation** | ±158 kHz | Optimizado para 250 kbps en 2-GFSK |
+| **Deviation** | ±127 kHz | DEVIATN=0x62 → (8+2)·2⁶·f_xtal/2¹⁷ ≈ 126,95 kHz; h = 2·f_dev/250 kbps ≈ 1,02 |
 | **Raw bitrate** | 250 kbps | Máximo práctico para CC1101 en 2-GFSK |
 | **Ancho de canal** | 200 kHz | Canalización estándar |
 | **Potencia TX** | 0 dBm (lab) | Modo laboratorio, licencia Aspirant CD3ILE |
@@ -256,7 +256,7 @@ Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el d
 
 ### MCU RP2040
 
-El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, **v0.3.0**). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART **binario a 921600 bps** (comandos 0x01–0x0A; el protocolo texto/hex ≤0.2.0 quedó obsoleto).
+El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, **v0.3.0**). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART **binario a 921600 bps** (comandos 0x01–0x0D; el protocolo texto/hex ≤0.2.0 quedó obsoleto).
 
 ### Realidades de la Capa Física
 
@@ -321,7 +321,7 @@ Cuando el CC1101 transiciona de IDLE a TX (o RX), el sintetizador de frecuencia 
 
 **Impacto en Morse code (CW):** Cada vez que se keyea el transmisor (STX), hay un retardo de ~50-150 µs antes de que la señal RF sea estable. A 20 WPM, un punto dura 60 ms — el PLL lock time es despreciable (<0.3% del punto). Sin embargo, a velocidades muy altas (>50 WPM), este retardo podría distorsionar los símbolos más cortos.
 
-**Impacto en TDD:** La transición IDLE→TX→IDLE entre paquetes introduce un overhead de ~150 µs por transición. A 250 kbps, esto equivale a ~5 bytes de overhead por paquete — negligible frente a los 255 bytes de payload.
+**Impacto en TDD:** La transición IDLE→TX→IDLE entre paquetes introduce un overhead de ~150 µs por transición. A 250 kbps, esto equivale a ~5 bytes de overhead por paquete — negligible frente a los 245 B máximos del paquete PTAC en aire.
 
 #### Deriva térmica (Temperature Drift)
 
@@ -846,6 +846,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 | Canal único fijo | Sin frequency hopping ni selección dinámica de canal |
 | Interleaving intra-codeword (BUG-39) | Sin protección real contra ráfagas largas hoy; requiere interleaving multi-codeword (v2.0) |
 | FILE_ACK vs SHA-256 (BUG-38) | **Corregido en el path de aplicación:** FILE_ACK se envía solo si el hash coincide; si no, el archivo se descarta y el TX no registra éxito. El ARQ unitario (`defer_file_ack=False`) sigue ACKeando a nivel transporte. |
+| Timeout del RX (BUG-36) | **Corregido:** `--timeout` acota la sesión completa (handshake + fase de datos). El presupuesto de no-progreso de la fase DATA se deriva del deadline restante al recibirse el FILE_META (antes: 500 s fijos aunque se configurara `--timeout 300`). |
 | Throughput: cifras hex@115200 ~20-25 kbps | **Obsoletas hasta medir.** Firmware 0.3.0 es binario @ 921600; el cuello puede ser aire/TDD. |
 | Alcance de esta entrega | **Lab ≤100 m a 0 dBm.** Varios km LOS y radio SENAPRED de campo son trabajo futuro. |
 

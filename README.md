@@ -4,7 +4,7 @@
 >
 > **Encuadre disciplinar:** PTAC es un proyecto de **Ingeniería en Computación e Informática (ciencias de la computación / ingeniería de software)**, no de Ingeniería en Telecomunicaciones. El aporte central es el **diseño algorítmico y arquitectónico** del stack de protocolo de 4 capas *como software*: estructuras de datos, algoritmos sobre campos finitos GF(2^8) (Reed-Solomon), máquinas de estado, control de flujo y patrones de diseño. La capa física (2-GFSK, RF, antenas, propagación) se trata como una **abstracción/interfaz (`IPhysicalLayer`) caracterizada empíricamente, no diseñada**.
 >
-> **Naturaleza del proyecto:** PTAC es un **prototipo experimental de investigación**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (93 unit tests + E2E 9/9); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
+> **Naturaleza del proyecto:** PTAC es un **prototipo experimental de investigación**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (125 tests unitarios/de integración + suite E2E de 9 escenarios en loopback); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
 >
 > **Alcance (software + hardware base propuesto):** el alcance del estudiante es (a) el stack de protocolo (software) y (b) una **propuesta de hardware base barato y portátil (mínimo funcional)** suficiente como banco de pruebas de laboratorio. El estudiante propone y arma ese banco, pero **no caracteriza RF** (antenas, alcance real de campo, patrones de radiación, propagación): el **operador final** se encarga del apartado de antenas y despliegue RF (trabajo futuro).
 >
@@ -35,7 +35,7 @@
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded** (no ≥90% integrity KPI). Reed-Solomon FEC and Selective-Repeat ARQ protect the link. LoRa at SF12 is ~300 bps; **SF7 is ~5.5 kbps and can send files**, just slowly — PTAC does not claim LoRa cannot carry files.
 
-> 🔬 **What is validated vs. hypothesised.** The *software* is validated: 93 unit tests + a 9/9 end-to-end suite (including error-injection) pass in loopback. The *physical* figures — throughput, range, FER/PDR, coding gain — are **experimental hypotheses to be measured on the lab bench**, not product guarantees. This experimental framing is deliberate and bounds the scope of the thesis deliverable.
+> 🔬 **What is validated vs. hypothesised.** The *software* is validated: 125 unit/integration tests + a 9-scenario end-to-end suite (including error-injection) pass in loopback. The *physical* figures — throughput, range, FER/PDR, coding gain — are **experimental hypotheses to be measured on the lab bench**, not product guarantees. This experimental framing is deliberate and bounds the scope of the thesis deliverable.
 
 > ⚡ Firmware **v0.3.0** (commit `78a5a24`) uses a **binary UART protocol at 921600 baud** (no hex ASCII). Older write-ups quoted ~20-25 kbps assuming hex@115200; those kbps are **stale estimates until measured**. The bottleneck may now be airtime / TDD, not the UART. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
@@ -134,6 +134,10 @@ python3 main.py send /path/to/tactical_map.pdf
 python3 main.py receive --output-dir ./received_files
 ```
 *Options: `--skip-syn`, `--hmac-key`, `--timeout`, `--loopback`, `--baudrate`, `--compression`.*
+
+`--timeout` (default 300 s) bounds the **whole receive session**: the SYN/FILE_META
+waits *and* the DATA phase, whose no-progress budget is derived from the deadline
+remaining when FILE_META arrives (BUG-36).
 
 ### Identify Station (Morse)
 ```bash
