@@ -1132,7 +1132,7 @@ async def cmd_send(args) -> int:
             display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
             metrics = await node.send_file(
                 file_path, peer_address=args.peer, data=raw_data,
-                station=args.station or args.identify or socket.gethostname(),
+                station=getattr(args, "station", "") or args.identify or socket.gethostname(),
                 on_progress=_tx_progress,
             )
 
@@ -1226,7 +1226,7 @@ async def cmd_receive(args) -> int:
             hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
             receive_dir=args.output_dir,
             skip_syn=args.skip_syn,
-            reply_guard_ms=args.reply_guard_ms,
+            reply_guard_ms=getattr(args, "reply_guard_ms", None),  # absent on older CLIs
         )
 
         # RX display — we don't know file details yet, so start with placeholders
