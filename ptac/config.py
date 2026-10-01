@@ -62,6 +62,14 @@ ARQ_ACK_TIMEOUT_MS = 2000           # Initial ACK timeout (ms) — adapted by EW
 ARQ_SESSION_TIMEOUT_S = 300         # Global ARQ session timeout (BUG-13)
 ARQ_FILE_END_MAX_RETRIES = 5        # FILE_END retransmissions awaiting FILE_ACK (BUG-22)
 ARQ_KEEPALIVE_INTERVAL_MS = 5000    # Keepalive interval (ms)
+# Half-duplex reply guard (ms): minimum time between receiving a frame and
+# transmitting the reply.  The sender re-arms RX only after a host↔Pico
+# turnaround (13.6 ms measured on Linux; longer on slower hosts), and a reply
+# that lands before that is lost — every ACK, on a slow host: the
+# Windows→Ubuntu failure.  Timing-faithful loopback (PicoTiming): without a
+# guard the link dies once the sender's turnaround passes ~28 ms; the
+# default tolerates a sender turnaround up to ~48 ms.
+ARQ_REPLY_GUARD_MS = 20
 ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout (RFC 6298)
 SESSION_ID_BYTES = 16               # Random session ID length (binary)
 ARQ_HEADER_BYTES = 6                # [type:1][seq:2][sid_len:1][payload_len:2]
@@ -234,6 +242,7 @@ def validate_config() -> None:
         ("ARQ_WINDOW_SIZE", ARQ_WINDOW_SIZE, 1, 64),
         ("ARQ_MAX_RETRIES", ARQ_MAX_RETRIES, 1, 100),
         ("ARQ_ACK_TIMEOUT_MS", ARQ_ACK_TIMEOUT_MS, 50, 60_000),
+        ("ARQ_REPLY_GUARD_MS", ARQ_REPLY_GUARD_MS, 0, 500),
         ("ARQ_SESSION_TIMEOUT_S", ARQ_SESSION_TIMEOUT_S, 10, 86_400),
         ("ARQ_FILE_END_MAX_RETRIES", ARQ_FILE_END_MAX_RETRIES, 1, 100),
         ("SESSION_ID_BYTES", SESSION_ID_BYTES, 8, 32),

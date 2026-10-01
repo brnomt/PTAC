@@ -553,9 +553,24 @@ class SelectiveRepeatARQ:
                 self._send_done.set()
                 return
             try:
+                # Half-duplex: while this node listens it cannot transmit, and
+                # the radio is one command at a time.  An idle listener used to
+                # sit in a full 2×ack_timeout RX window (4 s at start) whenever
+                # it won the radio before the sender — with nothing in flight,
+                # or with the next frame ready to go — stalling the transfer
+                # for that whole window: "fast for ~8 frames, then stops".
+                if not self._outstanding:
+                    await asyncio.sleep(0.005)  # nothing to hear: leave the radio to the sender
+                    continue
                 # UART slack: firmware RX runs for ack_timeout*2; host must not
                 # cancel the serial worker earlier (see receive() comment).
                 fw_s = self.ack_timeout * 2
+                if self._next_seq < total_frames and self._next_seq - self._send_base < self.window_size:
+                    # The sender has a frame ready: listen just long enough for
+                    # the ACK of the last one, then give it the radio.  A lost
+                    # ACK is recovered by the cumulative mark of a later one.
+                    # (capped: before the first RTT sample SRTT is the 2 s seed)
+                    fw_s = min(fw_s, max(0.1, 2 * self._rtt_estimate), 0.5)
                 raw = await self._recv_async(int(fw_s * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 # Timeout — retransmit unacknowledged frames whose timer expired

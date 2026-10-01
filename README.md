@@ -120,7 +120,8 @@ The `main.py` script is the primary entry point for using the PTAC protocol.
 python3 main.py send /path/to/tactical_map.pdf
 ```
 *Key options:*
-- `--peer`: address/name of the receiving node (default: "RF")
+- `--peer`: address/name of the receiving node, recorded locally (default: "RF")
+- `--station`: this station's name, sent in FILE_META so the receiver records it as its peer (default: the `--identify` callsign, else the hostname)
 - `--compression`: override compression algorithm (default: `lz4`)
 - `--skip-syn`: simplex mode (omit the SYN/SYN-ACK handshake)
 - `--no-size-limit`: disable the ~7.5 MB limit (lab toggle)
@@ -133,7 +134,7 @@ python3 main.py send /path/to/tactical_map.pdf
 ```bash
 python3 main.py receive --output-dir ./received_files
 ```
-*Options: `--skip-syn`, `--hmac-key`, `--timeout`, `--loopback`, `--baudrate`, `--compression`.*
+*Options: `--skip-syn`, `--hmac-key`, `--timeout`, `--loopback`, `--baudrate`, `--compression`, `--reply-guard-ms` (default 20: wait this long after hearing a frame before replying, so a slow sender host has re-armed RX).*
 
 `--timeout` (default 300 s) bounds the **whole receive session**: the SYN/FILE_META
 waits *and* the DATA phase, whose no-progress budget is derived from the deadline

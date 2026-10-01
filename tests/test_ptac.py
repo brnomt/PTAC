@@ -2798,3 +2798,87 @@ class TestCard72GapNack(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Half-duplex timing (Windows→Ubuntu failure, "fast then stalls") + peer name
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestHalfDuplexTiming(unittest.TestCase):
+    """Timing-faithful loopback (PicoTiming): one command at a time per node,
+    deaf unless armed in RX, measured Linux command costs."""
+
+    def _transfer(self, size, tx_turn_ms, guard_ms, jitter=False, station=""):
+        import random
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair, PicoTiming
+
+        random.seed(7)
+        a, b = create_loopback_pair(
+            half_duplex=True,
+            pico_timing=(PicoTiming(turnaround_ms=tx_turn_ms), PicoTiming()),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            tx = ptac_main.PTACNode(radio=a, db_path=":memory:", compression="none", receive_dir=d)
+            rx = ptac_main.PTACNode(radio=b, db_path=":memory:", compression="none",
+                                    receive_dir=d, reply_guard_ms=guard_ms)
+            if jitter:
+                # The sender reaches the radio a little late after each ACK, so
+                # the ACK listener can win it first — the race seen on hardware.
+                orig = tx._tx
+
+                async def late(w):
+                    await asyncio.sleep(random.uniform(0, 0.02))
+                    await orig(w)
+
+                tx._tx = late
+            src = os.path.join(d, "hd.bin")
+            content = os.urandom(size)
+            with open(src, "wb") as f:
+                f.write(content)
+
+            async def run():
+                await a.initialize()
+                await b.initialize()
+                t0 = time.monotonic()
+                m, out = await asyncio.wait_for(asyncio.gather(
+                    tx.send_file(src, station=station),
+                    rx.receive_file(output_dir=d, timeout_s=60),
+                ), timeout=90)
+                return m, out, time.monotonic() - t0
+
+            try:
+                m, out, elapsed = asyncio.run(run())
+                with open(out, "rb") as f:
+                    self.assertEqual(f.read(), content)
+                peer = rx.session_mgr.get_session(m.session_id).peer_address
+                return m, elapsed, peer
+            finally:
+                tx.close()
+                rx.close()
+
+    def test_slow_sender_host_is_covered_by_the_reply_guard(self):
+        """A sender whose host needs 35 ms to re-arm RX (the Windows case):
+        without a guard every ACK lands while it is deaf; with the default
+        guard the transfer is clean."""
+        from ptac import config as cfg
+        m, elapsed, _ = self._transfer(3000, tx_turn_ms=35, guard_ms=cfg.ARQ_REPLY_GUARD_MS)
+        self.assertEqual(m.frames_retransmitted, 0)
+        self.assertLess(elapsed, 20)
+
+    def test_ack_listener_never_starves_the_sender(self):
+        """With the sender reaching the radio late, an idle ACK listener used to
+        hold it for a whole 2×ack_timeout RX window: 'fast for ~8 frames, then
+        stops'.  Measured before the fix: 0.99 kbps, 20 stalls, 29 retx on 8 KB."""
+        m, elapsed, _ = self._transfer(3000, tx_turn_ms=13.6, guard_ms=0, jitter=True)
+        self.assertEqual(m.frames_retransmitted, 0)
+        self.assertLess(elapsed, 20)
+
+    def test_receiver_records_sender_station_as_peer(self):
+        _, _, peer = self._transfer(500, tx_turn_ms=13.6, guard_ms=0, station="Base-1")
+        self.assertEqual(peer, "Base-1")
+
+    def test_hostile_station_name_is_sanitised(self):
+        _, _, peer = self._transfer(500, tx_turn_ms=13.6, guard_ms=0, station="\x1b[31mX\n")
+        self.assertEqual(peer, "[31mX")

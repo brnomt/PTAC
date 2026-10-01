@@ -25,6 +25,7 @@ import hmac as hmac_module
 import json
 import logging
 import os
+import socket
 import sys
 import time
 from typing import Callable, Optional
@@ -217,8 +218,17 @@ class PTACNode:
         enforce_size_limit: bool = True,
         meta_max_retries: Optional[int] = None,
         meta_ack_timeout: Optional[float] = None,
+        reply_guard_ms: Optional[float] = None,
     ) -> None:
         self.radio = radio
+        # Half-duplex reply guard (RX role only): never put a reply on air
+        # sooner than this after having just received a frame, so the peer — which needs a host↔Pico
+        # turnaround to re-arm RX after transmitting — is listening when our
+        # reply (ACK, SYN-ACK, META-ACK, NACK) lands.  See cfg.ARQ_REPLY_GUARD_MS.
+        self._reply_guard_s = (cfg.ARQ_REPLY_GUARD_MS if reply_guard_ms is None
+                               else reply_guard_ms) / 1000.0
+        self._last_rx_at = float("-inf")
+        self._replying = False
         self.compression = compression
         self.hmac_key = hmac_key
         self.receive_dir = receive_dir if receive_dir is not None else cfg.RECEIVE_DIR
@@ -286,6 +296,7 @@ class PTACNode:
         peer_address: str = "RF",
         data: Optional[bytes] = None,
         on_progress: Optional[Callable[[int, int], None]] = None,
+        station: str = "",
     ) -> TransferMetrics:
         """Send a file through the full PTAC pipeline.
 
@@ -310,6 +321,7 @@ class PTACNode:
             window between size estimation and transfer.
         """
         start_time = time.time()
+        self._replying = False  # TX role: our frames are not replies
 
         # ── 1. Validate & read (once) ──
         if data is None:
@@ -356,6 +368,10 @@ class PTACNode:
         # h=FULL 64-hex SHA-256 (BUG-03 — exact end-to-end verification).
         # The session id travels in the ARQ frame header, not the JSON.
         metadata: dict = {"f": "", "s": file_size, "c": len(compressed), "h": file_hash}
+        # Optional "o" (origin): this station's name, so the receiver can record
+        # who sent the file — the only identity it has; the wire carries none.
+        if station:
+            metadata["o"] = station.encode("utf-8")[:16].decode("utf-8", errors="ignore")
         if self.hmac_key:
             hmac_tag = compute_hmac(original_data, self.hmac_key)
             metadata["m"] = hmac_tag.hex()
@@ -574,6 +590,7 @@ class PTACNode:
         os.makedirs(output_dir, exist_ok=True)
         start_time = time.time()
 
+        self._replying = True  # RX role: every frame we send answers one we heard
         logger.info("RX WAITING for incoming transfer...")
 
         # ── 1. Wait for SYN (skipped in simplex mode) ──
@@ -683,6 +700,11 @@ class PTACNode:
             name = metadata["f"]
             size = metadata["s"]
             sha256 = metadata["h"]
+            # Sender's station name (optional "o"), untrusted: printable only, capped.
+            origin = metadata.get("o")
+            peer = "RF"
+            if isinstance(origin, str):
+                peer = "".join(ch for ch in origin if ch.isprintable()).strip()[:32] or "RF"
             # Session ID from the ARQ frame header (authoritative), SYN as fallback
             session_id = meta_frame.session_id or session_id
             logger.info(
@@ -705,6 +727,7 @@ class PTACNode:
                 self.session_mgr.create_session(session_id, "RF")
             self.session_mgr.update_session(
                 session_id,
+                peer_address=peer,
                 file_name=name,
                 file_size=size,
                 file_hash=sha256,
@@ -940,13 +963,27 @@ class PTACNode:
             payload=b"",  # Replaced by encode_for_tx
         )
         wire_bytes = link_frame.encode_for_tx(arq_frame.to_bytes())
+        await self._tx(wire_bytes)
+
+    async def _tx(self, wire_bytes: bytes) -> None:
+        """Send one wire frame, honouring the half-duplex reply guard."""
+        if self._replying:
+            wait = self._reply_guard_s - (time.monotonic() - self._last_rx_at)
+            if wait > 0:
+                await asyncio.sleep(wait)
         await self.radio.send(wire_bytes)
+
+    async def _rx(self, timeout_ms: int) -> bytes:
+        """Receive one wire frame and remember when (for the reply guard)."""
+        raw = await self.radio.receive(timeout_ms=timeout_ms)
+        self._last_rx_at = time.monotonic()
+        return raw
 
     async def _receive_link_frame(self, timeout_ms: int = 2000):
         """Receive and decode a link frame from the radio."""
         from ptac.link.codec import LinkFrame
         try:
-            raw = await self.radio.receive(timeout_ms=timeout_ms)
+            raw = await self._rx(timeout_ms)
         except asyncio.TimeoutError as exc:
             raise RadioTimeoutError(f"pico UART timeout on RX: {exc}") from exc
         frame, clean_payload = LinkFrame.decode_from_rx(raw)
@@ -961,7 +998,7 @@ class PTACNode:
             seq=0,
             payload=b"",
         )
-        await self.radio.send(link_frame.encode_for_tx(data))
+        await self._tx(link_frame.encode_for_tx(data))
 
     async def _radio_recv(self, timeout_ms: int) -> bytes:
         """Direct radio receive callback for ARQ.
@@ -973,7 +1010,7 @@ class PTACNode:
         """
         from ptac.link.codec import LinkFrame
         try:
-            raw = await self.radio.receive(timeout_ms=timeout_ms)
+            raw = await self._rx(timeout_ms)
         except RadioTimeoutError as exc:
             raise ARQTimeoutError(f"radio timeout: {exc}") from exc
         except asyncio.TimeoutError as exc:
@@ -1095,6 +1132,7 @@ async def cmd_send(args) -> int:
             display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
             metrics = await node.send_file(
                 file_path, peer_address=args.peer, data=raw_data,
+                station=args.station or args.identify or socket.gethostname(),
                 on_progress=_tx_progress,
             )
 
@@ -1188,6 +1226,7 @@ async def cmd_receive(args) -> int:
             hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
             receive_dir=args.output_dir,
             skip_syn=args.skip_syn,
+            reply_guard_ms=args.reply_guard_ms,
         )
 
         # RX display — we don't know file details yet, so start with placeholders
@@ -1593,7 +1632,10 @@ def build_parser() -> argparse.ArgumentParser:
     send_p = subparsers.add_parser("send", help="Send a file via PTAC")
     send_p.add_argument("file", type=str, help="Path to file to send")
     send_p.add_argument("--identify", type=str, default="", help="Identify station via Morse code before sending")
-    send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name")
+    send_p.add_argument("--peer", type=str, default="RF", help="Peer address/name (recorded locally)")
+    send_p.add_argument("--station", type=str, default="",
+                        help="This station's name, sent in FILE_META so the receiver records "
+                             "it as its peer (default: --identify callsign, else hostname)")
     send_p.add_argument("--loopback", action="store_true", help="Use LoopbackRadio (testing)")
     send_p.add_argument("--loopback-port", type=int, default=17012, help="TCP port for inter-process loopback")
     send_p.add_argument("--port", type=str, default="auto", help="UART port (default: auto-detect)")
@@ -1631,6 +1673,9 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
     recv_p.add_argument("--skip-syn", action="store_true",
                         help="Simplex mode: listen directly for FILE_META, no SYN handshake")
+    recv_p.add_argument("--reply-guard-ms", type=float, default=cfg.ARQ_REPLY_GUARD_MS,
+                        help="Wait this long after hearing a frame before replying, so a "
+                             "slow sender host has re-armed RX (half-duplex turnaround)")
 
     # ── status ──
     stat_p = subparsers.add_parser("status", help="Show transfer sessions")

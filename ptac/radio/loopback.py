@@ -89,6 +89,10 @@ class SharedMedium:
         airtime = (len(data) * 8) / self._data_rate_bps
         loop = asyncio.get_running_loop()
         slot: dict = {"collided": False}
+        # Radios with a Pico-timing model are deaf unless armed in RX for the
+        # whole frame (from the start, still at the end); others always hear.
+        hearers = [q for q in self._queues
+                   if q is not sender_queue and getattr(q, "listening", True)]
         async with self._lock:
             now = loop.time()
             for other in self._inflight:
@@ -106,8 +110,8 @@ class SharedMedium:
             self.collisions += 1
             logger.debug("[SharedMedium] Collision — %d-byte frame destroyed", len(data))
             return
-        for q in self._queues:
-            if q is not sender_queue:
+        for q in hearers:
+            if getattr(q, "listening", True):
                 q.put_nowait(data)
         self.tx_delivered += 1
 
@@ -132,6 +136,30 @@ def inject_bit_errors(data: bytes, ber: float) -> bytes:
                 mask |= 1 << bit
         corrupted[i] ^= mask
     return bytes(corrupted)
+
+
+class PicoTiming:
+    """Host↔Pico command timing of a real PTAC node, for half-duplex loopback.
+
+    Defaults are the values measured on Linux with ``tools/host_latency.py``
+    (fw 0.4.2): a 245-byte CMD_TX costs 43.6 ms end to end (≈ 0.084 ms/byte
+    of host→Pico framing plus fixed overhead, then ~8 ms of air), and arming
+    RX after a command costs a 13.6 ms turnaround.  Raise *turnaround_ms* to
+    model a slower host (e.g. the Windows node).
+    """
+
+    def __init__(self, turnaround_ms: float = 13.6, tx_fixed_ms: float = 15.4,
+                 uart_ms_per_byte: float = 0.084, rx_post_ms: float = 2.0) -> None:
+        self.turnaround_s = turnaround_ms / 1000.0
+        self._tx_fixed_s = tx_fixed_ms / 1000.0
+        self._per_byte_s = uart_ms_per_byte / 1000.0
+        self._rx_post_s = rx_post_ms / 1000.0
+
+    def tx_pre_s(self, n: int) -> float:
+        return self._tx_fixed_s + n * self._per_byte_s
+
+    def rx_post_s(self, n: int) -> float:
+        return self._rx_post_s
 
 
 class LoopbackRadio(CC1101RadioBase):
@@ -178,8 +206,11 @@ class LoopbackRadio(CC1101RadioBase):
         name: str = "LoopbackRadio",
         ber: float = 0.0,
         medium: Optional[SharedMedium] = None,
+        pico_timing: Optional["PicoTiming"] = None,
     ) -> None:
         self._medium = medium
+        self._pico = pico_timing
+        self._cmd_lock = asyncio.Lock()  # one host→Pico command at a time
         if medium is not None:
             self._tx_queue = None
             self._rx_queue = medium.attach()
@@ -216,7 +247,11 @@ class LoopbackRadio(CC1101RadioBase):
         if len(data) > 255:
             raise RadioError(f"[{self._name}] Packet too large: {len(data)} > 255")
 
-        if self._medium is not None:
+        if self._pico is not None:
+            async with self._cmd_lock:  # deaf for the whole command
+                await asyncio.sleep(self._pico.tx_pre_s(len(data)))
+                await self._medium.transmit(data, self._rx_queue)
+        elif self._medium is not None:
             # Half-duplex shared medium: airtime + collision handling live
             # in SharedMedium.transmit(); the medium applies the latency.
             await self._medium.transmit(data, self._rx_queue)
@@ -234,9 +269,12 @@ class LoopbackRadio(CC1101RadioBase):
             raise RadioError(f"[{self._name}] Radio not initialized")
 
         try:
-            data = await asyncio.wait_for(
-                self._rx_queue.get(), timeout=timeout_ms / 1000.0
-            )
+            if self._pico is not None:
+                data = await self._pico_receive(timeout_ms / 1000.0)
+            else:
+                data = await asyncio.wait_for(
+                    self._rx_queue.get(), timeout=timeout_ms / 1000.0
+                )
         except asyncio.TimeoutError:
             self._rx_errors += 1
             raise RadioTimeoutError(
@@ -252,6 +290,23 @@ class LoopbackRadio(CC1101RadioBase):
         self._rx_count += 1
         logger.debug("[%s] RX %d bytes", self._name, len(data))
         return data
+
+    async def _pico_receive(self, timeout_s: float) -> bytes:
+        """CMD_RX as the real node runs it: armed only after the host→Pico
+        turnaround, deaf again as soon as it returns, packet handed back over
+        USB afterwards.  Frames that arrive while not armed are simply lost."""
+        q = self._rx_queue
+        async with self._cmd_lock:
+            await asyncio.sleep(self._pico.turnaround_s)
+            while not q.empty():  # SFRX: nothing from before arming survives
+                q.get_nowait()
+            q.listening = True
+            try:
+                data = await asyncio.wait_for(q.get(), timeout=timeout_s)
+            finally:
+                q.listening = False
+            await asyncio.sleep(self._pico.rx_post_s(len(data)))
+            return data
 
     def _inject_errors(self, data: bytes) -> bytes:
         """Inject random byte errors to simulate a noisy channel."""
@@ -559,6 +614,7 @@ def create_loopback_pair(
     ber: float = 0.0,
     half_duplex: bool = False,
     data_rate_bps: float = RF_DATA_RATE_BPS,
+    pico_timing: Optional[tuple] = None,
 ) -> tuple:
     """Create a pair of linked LoopbackRadio instances.
 
@@ -578,6 +634,9 @@ def create_loopback_pair(
         DATA and ACKs can never collide.
     data_rate_bps : float
         Medium bit rate used for airtime calculation in half-duplex mode.
+    pico_timing : (PicoTiming, PicoTiming), optional
+        Half-duplex only: model each node's host↔Pico command timing — one
+        command at a time, deaf unless armed in RX (see :class:`PicoTiming`).
 
     Returns
     -------
@@ -586,12 +645,14 @@ def create_loopback_pair(
     """
     if half_duplex:
         medium = SharedMedium(data_rate_bps=data_rate_bps, latency_ms=latency_ms)
+        pa, pb = pico_timing or (None, None)
         radio_a = LoopbackRadio(
             medium=medium,
             error_rate=error_rate,
             burst_error_len=burst_error_len,
             ber=ber,
             name="Node-A",
+            pico_timing=pa,
         )
         radio_b = LoopbackRadio(
             medium=medium,
@@ -599,7 +660,11 @@ def create_loopback_pair(
             burst_error_len=burst_error_len,
             ber=ber,
             name="Node-B",
+            pico_timing=pb,
         )
+        for r in (radio_a, radio_b):
+            if r._pico is not None:
+                r._rx_queue.listening = False
         return radio_a, radio_b
 
     ch_a_to_b: asyncio.Queue = asyncio.Queue()

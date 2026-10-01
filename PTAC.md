@@ -563,6 +563,16 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
 
 `--skip-syn` (emisor y receptor) omite el handshake SESSION_OPEN/SYN-ACK: el emisor transmite directamente y el receptor entra en espera de FILE_META. Útil en operación táctica cuando el receptor ya está escuchando. El handshake FILE_META→META-ACK (BUG-31) **se mantiene en ambos modos**. **Riesgo:** no hay arbitraje de canal — colisiones multi-emisor no se detectan.
 
+### Turnaround half-duplex (falla Windows→Ubuntu)
+
+Cada nodo tiene un solo radio half-duplex y ejecuta un comando host↔Pico a la vez. Después de transmitir, el emisor solo escucha cuando su host vuelve a armar el RX: 13,6 ms medidos en Linux (`tools/host_latency.py`). El ACK del receptor sale unos 27 ms después de recibir la trama. Un host emisor más lento que eso queda sordo justo cuando llega **cada** ACK: falla como emisor y recibe sin problemas. Eso explica que Ubuntu→Windows funcione y Windows→Ubuntu no, y que la falla siga al host al intercambiar los nodos. Hay tres defensas:
+
+1. **Puerto serie:** reasignar `ser.timeout` reconfiguraba el puerto en cada lectura. En Windows eso es un `SetCommState` completo, que se reenvía al Pico por USB. Ahora el timeout se fija una sola vez.
+2. **Guarda de respuesta** (`ARQ_REPLY_GUARD_MS` = 20 ms, `receive --reply-guard-ms`): el receptor espera ese tiempo, contado desde que oyó la trama, antes de responder. Con la guarda se tolera un turnaround del emisor de hasta ~48 ms; sin ella, el enlace muere desde ~28 ms. Cuesta ~10 % de throughput entre dos hosts Linux.
+3. **El listener de ACK no acapara el radio:** no escucha si no hay nada en vuelo, y si el emisor tiene la siguiente trama lista, escucha como máximo `min(2·SRTT, 0,5 s)`. Antes podía ganarle el radio al emisor y quedarse una ventana completa de 2·ack_timeout (4 s al inicio) sin nada que oír. Ese era el patrón «rápido unas 8 tramas (~1,1 KB), luego se detiene».
+
+Todo esto se reproduce con `create_loopback_pair(half_duplex=True, pico_timing=(PicoTiming(), PicoTiming()))`, una loopback fiel a los tiempos medidos. En esa simulación, 8 KB con el emisor llegando tarde al radio pasaron de 0,99 kbps (20 detenciones, 29 retransmisiones) a 5,8 kbps (0 y 0). **Falta validarlo en hardware con el nodo Windows.**
+
 ---
 
 ## 🔄 FLUJO COMPLETO DE TRANSMISIÓN
