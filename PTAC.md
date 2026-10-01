@@ -452,7 +452,7 @@ Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Pytho
 | Máximo de reintentos | 5 por frame |
 | Timeout ACK | Adaptativo (EWMA, α=0.125, margen 4σ) |
 | Timeout inicial SYN-ACK | 2000 ms — si expira, el TX **continúa en modo simplex** con una advertencia (no es error fatal) |
-| Handshake FILE_META | META-ACK; el TX retransmite META hasta 5 veces (BUG-31) |
+| Handshake FILE_META | META-ACK; el TX retransmite META hasta 5 veces (BUG-31). Si el RX ya tiene los chunks `[0, seq)` de ese archivo (`.part` de una transferencia interrumpida), responde `META-ACK`+`seq:2` y el TX retoma desde `seq`, aunque haya sesión nueva o reinicio (ver `docs/protocol/application_layer.md`) |
 | Handshake FILE_END | FILE_ACK; el TX retransmite END hasta 5 veces y el RX puede completar por contigüidad si END se pierde (BUG-22) |
 | Presupuesto de progreso RX | 500 s sin progreso de la sesión → error; el tráfico de sesiones ajenas no lo resetea (BUG-23) |
 

@@ -145,14 +145,47 @@ class ChunkFileSink:
     (``PAYLOAD_MAX_SIZE``), so seq→offset addressing is exact.
     """
 
-    def __init__(self, staging_path: str, final_path: str, chunk_size: int) -> None:
+    # Map checkpoint cadence: data is fsync'd *before* the map that claims it,
+    # so after a crash the map can only lag the .part, never run ahead of it.
+    CHECKPOINT_CHUNKS = 32
+    CHECKPOINT_S = 1.0
+
+    def __init__(self, staging_path: str, final_path: str, chunk_size: int,
+                 map_path: str = "", total_chunks: int = 0) -> None:
         if chunk_size < 1:
             raise ValueError("chunk_size must be >= 1")
         self.staging_path = staging_path
         self.final_path = final_path
         self.chunk_size = chunk_size
-        self._f = open(staging_path, "wb")
+        # Resume across restarts: with *map_path*, a sidecar bitmap records
+        # which chunks the .part already holds.  A matching .part + map from an
+        # interrupted transfer is reopened instead of truncated.
+        self._map_path = map_path
+        self._map = bytearray((total_chunks + 7) // 8)
         self._max_end = 0  # highest byte offset written (logical length)
+        mode = "wb"
+        if map_path and os.path.exists(staging_path) and os.path.exists(map_path):
+            with open(map_path, "rb") as f:
+                saved = f.read()
+            if len(saved) == len(self._map):  # same file geometry, else start over
+                self._map[:] = saved
+                self._max_end = os.path.getsize(staging_path)
+                mode = "r+b"
+        self._f = open(staging_path, mode)
+        self._dirty = 0
+        self._last_checkpoint = time.monotonic()
+
+    def resume_from(self) -> int:
+        """Number of chunks held contiguously from seq 0 (where a resume starts)."""
+        n = 0
+        for byte in self._map:
+            if byte != 0xFF:
+                while byte & 1:
+                    n += 1
+                    byte >>= 1
+                return n
+            n += 8
+        return n
 
     def write_chunk(self, seq: int, payload: bytes) -> None:
         """Write *payload* at ``seq * chunk_size`` (idempotent per seq)."""
@@ -160,6 +193,35 @@ class ChunkFileSink:
         self._f.seek(offset)
         self._f.write(payload)
         self._max_end = max(self._max_end, offset + len(payload))
+        if self._map_path and seq >> 3 < len(self._map):
+            self._map[seq >> 3] |= 1 << (seq & 7)
+            self._dirty += 1
+            if (self._dirty >= self.CHECKPOINT_CHUNKS
+                    or time.monotonic() - self._last_checkpoint >= self.CHECKPOINT_S):
+                self.checkpoint()
+
+    def checkpoint(self) -> None:
+        """fsync the staged data, then atomically persist the chunk map."""
+        if not self._map_path:
+            return
+        self._f.flush()
+        os.fsync(self._f.fileno())
+        tmp = self._map_path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(self._map)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self._map_path)
+        self._dirty = 0
+        self._last_checkpoint = time.monotonic()
+
+    def forget_progress(self) -> None:
+        """Drop the map so the next attempt starts from chunk 0 (bad .part)."""
+        if self._map_path:
+            try:
+                os.remove(self._map_path)
+            except OSError:
+                pass
 
     def promote(self) -> str:
         """fsync the staged bytes and atomically rename onto the final path.
@@ -182,10 +244,11 @@ class ChunkFileSink:
         return self.final_path
 
     def abort(self) -> None:
-        """Close the staging file, leaving the ``.part`` on disk for inspection."""
+        """Close the staging file, leaving the ``.part`` (and map) on disk."""
         try:
             self._f.flush()
             os.fsync(self._f.fileno())
+            self.checkpoint()
         except (OSError, ValueError):
             pass
         try:

@@ -2271,7 +2271,8 @@ class TestCard73Staging(unittest.TestCase):
 
     def test_rf_cut_keeps_part_and_never_creates_final(self):
         """Integration: the sender goes off-air after K DATA frames.  The RX
-        fails, the .part holds exactly the first K chunks, no final name."""
+        fails, the .part holds exactly the first K chunks, no final name —
+        and a restarted transfer of the same file resumes at chunk K."""
         K = 4
         with tempfile.TemporaryDirectory() as tmpdir:
             out = os.path.join(tmpdir, "out")
@@ -2304,12 +2305,46 @@ class TestCard73Staging(unittest.TestCase):
 
             try:
                 asyncio.run(run())
-                left = os.listdir(out)
-                self.assertEqual(len(left), 1, left)
-                self.assertTrue(left[0].endswith(".part"))
-                with open(os.path.join(out, left[0]), "rb") as f:
+                left = sorted(os.listdir(out))
+                self.assertEqual(len(left), 2, left)  # the .part and its chunk map
+                part = next(n for n in left if n.endswith(".part"))
+                self.assertIn(part + ".map", left)
+                with open(os.path.join(out, part), "rb") as f:
                     self.assertEqual(f.read(), content[: K * PAYLOAD_MAX_SIZE])
                 self.assertEqual([s.status for s in node_rx.session_mgr.list_sessions()], ["failed"])
+            finally:
+                node_tx.close()
+                node_rx.close()
+
+            # ── Resume across restarts: a fresh TX (new process, new session id)
+            # and a fresh RX pick up at chunk K; nothing below K goes on air. ──
+            node_tx, node_rx, a, b = self._nodes(tmpdir, compression="none")
+            raw2 = node_tx._radio_send
+            sent_seqs = []
+
+            async def tap(data):
+                f = ARQFrame.from_bytes(data)
+                if f.frame_type == FrameType.DATA:
+                    sent_seqs.append(f.seq)
+                await raw2(data)
+
+            node_tx._radio_send = tap
+
+            async def resume():
+                await a.initialize()
+                await b.initialize()
+                return await asyncio.gather(
+                    node_tx.send_file(src),
+                    node_rx.receive_file(output_dir=out, timeout_s=15.0),
+                )
+
+            try:
+                metrics, outpath = asyncio.run(resume())
+                with open(outpath, "rb") as f:
+                    self.assertEqual(f.read(), content)
+                self.assertTrue(sent_seqs)
+                self.assertEqual(min(sent_seqs), K, "chunks the RX already held were re-sent")
+                self.assertEqual(os.listdir(out), ["cut.bin"], "staging residue left behind")
             finally:
                 node_tx.close()
                 node_rx.close()
@@ -2882,3 +2917,91 @@ class TestHalfDuplexTiming(unittest.TestCase):
     def test_hostile_station_name_is_sanitised(self):
         _, _, peer = self._transfer(500, tx_turn_ms=13.6, guard_ms=0, station="\x1b[31mX\n")
         self.assertEqual(peer, "[31mX")
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Card #73 follow-up — resume an interrupted transfer across restarts
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestResumeAcrossRestarts(unittest.TestCase):
+
+    def test_meta_ack_payload_round_trip(self):
+        from ptac.transport.arq import meta_ack_payload, parse_meta_ack
+        self.assertEqual(meta_ack_payload(0), b"META-ACK")  # unchanged when not resuming
+        self.assertEqual(parse_meta_ack(meta_ack_payload(0)), 0)
+        self.assertEqual(parse_meta_ack(meta_ack_payload(1234)), 1234)
+        for junk in (b"SYN-ACK", b"META-ACK\x00", b"META-ACKxyz", b"OK\x00\x00"):
+            self.assertIsNone(parse_meta_ack(junk))
+
+    def test_sink_map_survives_restart_and_reports_contiguous_prefix(self):
+        from ptac.app.file_transfer import ChunkFileSink
+        with tempfile.TemporaryDirectory() as d:
+            part, mp = os.path.join(d, "k.part"), os.path.join(d, "k.part.map")
+            sink = ChunkFileSink(part, "", chunk_size=4, map_path=mp, total_chunks=20)
+            for seq in (0, 1, 2, 3, 5):  # hole at 4
+                sink.write_chunk(seq, b"%04d" % seq)
+            sink.abort()  # crash analogue: data + map flushed
+            again = ChunkFileSink(part, "", chunk_size=4, map_path=mp, total_chunks=20)
+            self.assertEqual(again.resume_from(), 4)
+            again.write_chunk(4, b"0004")  # reopened r+b: earlier bytes intact
+            again.abort()
+            with open(part, "rb") as f:
+                self.assertEqual(f.read(), b"".join(b"%04d" % i for i in range(6)))
+            # Different geometry (another file) → start over, never trust the map.
+            other = ChunkFileSink(part, "", chunk_size=4, map_path=mp, total_chunks=99)
+            self.assertEqual(other.resume_from(), 0)
+            other.forget_progress()
+            other.abort()
+            self.assertEqual(ChunkFileSink(part, "", 4, map_path=mp, total_chunks=99).resume_from(), 0)
+
+    def test_map_never_claims_unflushed_data(self):
+        """The map is written only after the data it describes is fsync'd: a
+        crash between checkpoints leaves the map behind the .part, not ahead."""
+        from ptac.app.file_transfer import ChunkFileSink
+        with tempfile.TemporaryDirectory() as d:
+            part, mp = os.path.join(d, "k.part"), os.path.join(d, "k.part.map")
+            sink = ChunkFileSink(part, "", chunk_size=4, map_path=mp, total_chunks=100)
+            sink.CHECKPOINT_S = 3600
+            for seq in range(40):  # one checkpoint at 32, eight chunks after it
+                sink.write_chunk(seq, b"abcd")
+            # Simulated power cut: no abort(); read what is durable.
+            fresh = ChunkFileSink.__new__(ChunkFileSink)
+            with open(mp, "rb") as f:
+                fresh._map = bytearray(f.read())
+            self.assertEqual(fresh.resume_from(), 32)
+            self.assertGreaterEqual(os.path.getsize(part), 32 * 4)
+            sink.abort()
+
+    def test_arq_resume_when_receiver_already_holds_everything(self):
+        """start_seq == total: no DATA at all, just the FILE_END handshake."""
+        from ptac.transport.arq import SelectiveRepeatARQ
+        from ptac.exceptions import ARQTimeoutError
+
+        async def run():
+            to_rx: asyncio.Queue = asyncio.Queue()
+            to_tx: asyncio.Queue = asyncio.Queue()
+
+            def recv_from(q):
+                async def recv(t):
+                    try:
+                        return await asyncio.wait_for(q.get(), timeout=t / 1000)
+                    except asyncio.TimeoutError:
+                        raise ARQTimeoutError("idle")
+                return recv
+
+            async def tx_send(b): await to_rx.put(b)
+            async def rx_send(b): await to_tx.put(b)
+
+            tx = SelectiveRepeatARQ(tx_send, recv_from(to_tx), ack_timeout=0.3, file_end_max_retries=4)
+            rx = SelectiveRepeatARQ(rx_send, recv_from(to_rx), ack_timeout=0.3)
+            payloads = [b"c%d" % i for i in range(5)]
+            send = asyncio.create_task(tx.send(payloads, session_id="s", start_seq=5))
+            await rx.receive(timeout_per_frame=0.3, session_id="s", expected_total=5,
+                             on_chunk=lambda seq, p: None, start_seq=5)
+            await asyncio.wait_for(send, timeout=10)
+            return tx
+
+        tx = asyncio.run(run())
+        self.assertEqual(tx.frames_acked, 5)
+        self.assertEqual(tx.frames_retransmitted, 0)

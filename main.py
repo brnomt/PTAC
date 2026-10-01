@@ -79,6 +79,11 @@ def setup_logging(level: str = "INFO", log_file: str = "", fmt: str = "") -> Non
     )
 
 
+# Staging keys (card #73) currently being written by a receive in this process:
+# two concurrent transfers of the same stream must not share one .part.
+_ACTIVE_STAGING: set = set()
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  HMAC-SHA256/64 (optional authentication without encryption)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -368,10 +373,6 @@ class PTACNode:
         # h=FULL 64-hex SHA-256 (BUG-03 — exact end-to-end verification).
         # The session id travels in the ARQ frame header, not the JSON.
         metadata: dict = {"f": "", "s": file_size, "c": len(compressed), "h": file_hash}
-        # Optional "o" (origin): this station's name, so the receiver can record
-        # who sent the file — the only identity it has; the wire carries none.
-        if station:
-            metadata["o"] = station.encode("utf-8")[:16].decode("utf-8", errors="ignore")
         if self.hmac_key:
             hmac_tag = compute_hmac(original_data, self.hmac_key)
             metadata["m"] = hmac_tag.hex()
@@ -387,6 +388,15 @@ class PTACNode:
         def _dump(meta: dict) -> bytes:
             return json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
+        # Optional "o" (origin): this station's name, so the receiver can record
+        # who sent the file — the only identity it has; the wire carries none.
+        # Best effort: dropped if it would leave the filename < 16 bytes.
+        if station:
+            o = station.encode("utf-8")[:16].decode("utf-8", errors="ignore")
+            if cfg.PAYLOAD_MAX_SIZE - len(_dump({**metadata, "o": o})) >= 16:
+                metadata["o"] = o
+            else:
+                logger.info("Station name not sent: no room left in FILE_META")
         base_len = len(_dump(metadata))
         max_name_bytes = cfg.PAYLOAD_MAX_SIZE - base_len
         if max_name_bytes < 8:
@@ -478,7 +488,7 @@ class PTACNode:
             payload=meta_bytes,
             session_id=session_id,
         )
-        await self._send_file_meta(meta_frame, session_id)
+        resume_from = await self._send_file_meta(meta_frame, session_id)
         logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
 
         # ── 8. Fragment and send ──
@@ -500,7 +510,10 @@ class PTACNode:
         )
 
         try:
-            await arq.send(chunks, session_id=session_id)
+            if resume_from:
+                logger.info("Receiver already holds chunks 0..%d — resuming at %d/%d",
+                            resume_from - 1, resume_from, total_chunks)
+            await arq.send(chunks, session_id=session_id, start_seq=resume_from)
             logger.info(
                 "FILE_ACK received — RX confirmed SHA-256 (ACK delayed "
                 "until hash match; BUG-38)"
@@ -591,6 +604,8 @@ class PTACNode:
         start_time = time.time()
 
         self._replying = True  # RX role: every frame we send answers one we heard
+        from ptac.app.file_transfer import ChunkFileSink, decompress_file, promote_unique
+        from ptac.transport.arq import meta_ack_payload
         logger.info("RX WAITING for incoming transfer...")
 
         # ── 1. Wait for SYN (skipped in simplex mode) ──
@@ -733,6 +748,31 @@ class PTACNode:
                 file_hash=sha256,
                 status="transferring",
             )
+            # ── Card #73 resume: stage by *content*, not by session — the file's
+            # SHA-256 plus its compressed size.  A .part + chunk map left by an
+            # interrupted transfer of the same file is reopened, and the
+            # META-ACK tells the sender to resume after the chunks we hold.
+            # LZ4 is deterministic, so the same file compresses to the same
+            # stream; if it ever did not, the final SHA-256 fails, the map is
+            # dropped and the next attempt starts from 0 — a bad file is never
+            # delivered.
+            expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
+            resumable = True
+            key = f"{sha256.lower()[:32]}-{metadata['c']}"
+            if key in _ACTIVE_STAGING:  # same stream already arriving here
+                key, resumable = session_id, False
+            os.makedirs(output_dir, exist_ok=True)
+            staging_path = os.path.join(output_dir, f"{key}{cfg.STAGING_SUFFIX}")
+            sink = ChunkFileSink(
+                staging_path, final_path="", chunk_size=cfg.PAYLOAD_MAX_SIZE,
+                map_path=staging_path + ".map" if resumable else "",
+                total_chunks=expected_chunks,
+            )
+            _ACTIVE_STAGING.add(key)
+            resume_from = min(sink.resume_from(), expected_chunks)
+            if resume_from:
+                logger.info("Resuming %s at chunk %d/%d (staged in %s)",
+                            name, resume_from, expected_chunks, staging_path)
             # BUG-31: acknowledge META — the sender retransmits FILE_META
             # until it sees this, so a lost META (or a lost META-ACK) no
             # longer kills the transfer.  Duplicates arriving mid-transfer
@@ -740,7 +780,7 @@ class PTACNode:
             meta_ack = self._ARQFrame(
                 frame_type=FrameType.ACK,
                 seq=0,
-                payload=b"META-ACK",
+                payload=meta_ack_payload(resume_from),
                 session_id=session_id,
             )
             await self._send_link_frame(meta_ack)
@@ -754,10 +794,9 @@ class PTACNode:
             recv_callback=self._radio_recv,
             on_progress=on_progress,
         )
-        # BUG-22 (RX defence): derive the expected chunk count from the
-        # compressed size in FILE_META — a lost FILE_END can no longer sink
-        # a complete transfer.  BUG-23: only accept our session's frames.
-        expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
+        # BUG-22 (RX defence): expected_chunks comes from the compressed size
+        # in FILE_META — a lost FILE_END can no longer sink a complete
+        # transfer.  BUG-23: only accept our session's frames.
         # BUG-36: --timeout must bound the whole receive session, not just
         # the handshake.  The DATA phase used to run on its own fixed
         # 10 s x 50 = 500 s no-progress budget, so a sender dying mid-DATA
@@ -766,6 +805,8 @@ class PTACNode:
         remaining = deadline - time.time()
         if remaining <= 0:
             self.session_mgr.close_session(session_id, status="failed")
+            sink.abort()
+            _ACTIVE_STAGING.discard(key)
             raise PTACError(
                 f"Session budget of {timeout_s}s exhausted before DATA phase"
             )
@@ -775,15 +816,10 @@ class PTACNode:
             1, int(-(-remaining // timeout_per_frame))
         )
         # ── 3b. Stage DATA to disk as it arrives (card #73) ──
-        # A chunk sink writes each accepted compressed chunk by seq offset into
-        # a {session_id}.part staging file, so (a) RX RAM is bounded by the
-        # window instead of the whole file, and (b) a crash mid-transfer leaves
-        # an inspectable .part, never a truncated final file.
-        from ptac.app.file_transfer import ChunkFileSink, decompress_file, promote_unique
-        os.makedirs(output_dir, exist_ok=True)
-        staging_path = os.path.join(output_dir, f"{session_id}{cfg.STAGING_SUFFIX}")
+        # The sink writes each accepted compressed chunk by seq offset into the
+        # .part (RX RAM bounded by the window) and checkpoints its chunk map,
+        # so a crash or RF cut leaves a resumable .part, never a final file.
         out_staging = staging_path + ".out"
-        sink = ChunkFileSink(staging_path, final_path="", chunk_size=cfg.PAYLOAD_MAX_SIZE)
         try:
             await arq.receive(
                 timeout_per_frame=timeout_per_frame,
@@ -792,15 +828,18 @@ class PTACNode:
                 expected_total=expected_chunks,
                 defer_file_ack=True,
                 on_chunk=sink.write_chunk,
+                start_seq=resume_from,
             )
         except BaseException:
             # RF cut / dead sender: the .part keeps every chunk accepted so far
             # (at its seq offset) and the final name is never created.
             self.session_mgr.close_session(session_id, status="failed")
-            logger.warning("Transfer interrupted — partial data kept in %s", staging_path)
+            logger.warning("Transfer interrupted — partial data kept in %s "
+                           "(resumable: %s)", staging_path, resumable)
             raise
         finally:
-            sink.abort()  # flush+fsync+close the compressed .part, keep it on disk
+            sink.abort()  # flush+fsync the .part and its map, keep both on disk
+            _ACTIVE_STAGING.discard(key)
         logger.info("Staged data chunks to %s", staging_path)
 
         # ── 4-7. Stream-decompress the .part into a second staging file while
@@ -851,6 +890,7 @@ class PTACNode:
                     )
         except BaseException:
             self.session_mgr.close_session(session_id, status="failed")
+            sink.forget_progress()  # a bad .part must not be resumed from
             try:
                 os.remove(out_staging)
             except OSError:
@@ -862,6 +902,7 @@ class PTACNode:
         # appear, in one step, so it is never observed half-written. ──
         outpath = promote_unique(out_staging, output_dir, name)
         os.remove(staging_path)  # success consumed the compressed .part
+        sink.forget_progress()
         logger.info("File saved: %s", outpath)
 
         # ── 8b. FILE_ACK only after SHA-256 (+ HMAC) and disk write (BUG-38)
@@ -901,7 +942,7 @@ class PTACNode:
 
     # ── Link Layer Wrappers ──────────────────────────────────────────────
 
-    async def _send_file_meta(self, meta_frame, session_id: str) -> None:
+    async def _send_file_meta(self, meta_frame, session_id: str) -> int:
         """Send FILE_META and wait for META-ACK, with bounded retries (BUG-31).
 
         FILE_META carries the name/size/hash the receiver needs to
@@ -911,7 +952,11 @@ class PTACNode:
         silently dropping; RX timed out waiting for META).  The receiver
         answers every valid FILE_META — including duplicates that arrive
         mid-transfer — with an ACK carrying payload ``b"META-ACK"``.
+
+        Returns the chunk the receiver asks us to resume from (card #73;
+        0 = start from the beginning).
         """
+        from ptac.transport.arq import parse_meta_ack
         last_exc: Optional[Exception] = None
         for attempt in range(self._meta_max_retries):
             await self._send_link_frame(meta_frame)
@@ -927,17 +972,15 @@ class PTACNode:
                 except (RadioTimeoutError, LinkError, TransportError) as exc:
                     last_exc = exc
                     break
-                if (
-                    reply.frame_type == FrameType.ACK
-                    and reply.session_id == session_id
-                    and reply.payload == b"META-ACK"
-                ):
+                resume_from = (parse_meta_ack(reply.payload)
+                               if reply.frame_type == FrameType.ACK else None)
+                if resume_from is not None and reply.session_id == session_id:
                     if attempt:
                         logger.info(
                             "FILE_META acknowledged after %d retransmission(s)",
                             attempt,
                         )
-                    return
+                    return resume_from
                 # Foreign/garbage frame on a shared channel — keep waiting
                 # for our META-ACK until this attempt's deadline expires.
                 logger.debug(

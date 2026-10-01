@@ -25,7 +25,7 @@ $$RTTVAR = (1 - \beta) \cdot RTTVAR + \beta \cdot |RTT_{\text{sample}} - SRTT| \
 $$RTO = SRTT + 4 \cdot RTTVAR$$
 
 - **SYN-ACK Timeout:** 2000 ms initial default. If expired, the transmitter automatically falls back to **simplex transmission mode** with a warning (non-fatal).
-- **FILE_META Handshake:** Transmitter retries `FILE_META` up to 5 times until receiving `META-ACK`.
+- **FILE_META Handshake:** Transmitter retries `FILE_META` up to 5 times until receiving `META-ACK`. `META-ACK` + `seq:2 BE` asks the sender to resume an interrupted transfer at `seq` (`send(..., start_seq=seq)`: chunks below it count as acknowledged).
 - **FILE_END Handshake:** Receiver confirms end of stream with `FILE_ACK`.
 
 ---

@@ -119,6 +119,25 @@ def parse_gap_nack(payload: bytes) -> list[int]:
     return out
 
 
+# META-ACK payload (card #73 resume): b"META-ACK" alone means "start at chunk
+# 0"; b"META-ACK" + seq:2 BE means "I already hold chunks [0, seq) of this
+# exact compressed stream — resume there".
+META_ACK = b"META-ACK"
+
+
+def meta_ack_payload(resume_from: int = 0) -> bytes:
+    return META_ACK + (struct.pack(">H", resume_from) if resume_from else b"")
+
+
+def parse_meta_ack(payload: bytes) -> Optional[int]:
+    """Resume seq carried by a META-ACK, or None if *payload* is not one."""
+    if payload == META_ACK:
+        return 0
+    if len(payload) == len(META_ACK) + 2 and payload.startswith(META_ACK):
+        return struct.unpack(">H", payload[-2:])[0]
+    return None
+
+
 # =====================================================================
 #  Session State Machine
 # =====================================================================
@@ -376,7 +395,8 @@ class SelectiveRepeatARQ:
         """Current transfer session state."""
         return self._session_state
 
-    async def send(self, payload_list: list[bytes], session_id: str = "") -> None:
+    async def send(self, payload_list: list[bytes], session_id: str = "",
+                   start_seq: int = 0) -> None:
         """Send a list of payload chunks using selective-repeat ARQ.
 
         Sends up to *window_size* frames concurrently, waits for ACKs,
@@ -390,6 +410,10 @@ class SelectiveRepeatARQ:
         :class:`TransportError` is raised if the receiver never confirms.
         Frames carrying a foreign ``session_id`` are ignored throughout
         (BUG-23).
+
+        *start_seq* resumes an interrupted transfer: chunks below it are
+        already on the receiver (it said so in its META-ACK) and are treated
+        as acknowledged; seq numbers stay absolute.
         """
         total = len(payload_list)
         # BUG-06: sequence numbers are 16-bit on the wire.  Guard the
@@ -402,10 +426,13 @@ class SelectiveRepeatARQ:
             )
         self.reset_session()
         self._total_frames = total
+        start_seq = max(0, min(start_seq, total))
+        self._send_base = self._next_seq = start_seq
+        self.frames_acked = start_seq
         self._session_state = SessionState.TX_DATA
         self._send_started_at = time.monotonic()
 
-        if total > 0:
+        if total > start_seq:
             # Launch sender and ACK listener tasks
             send_task = asyncio.create_task(self._sender_loop(payload_list, session_id))
             ack_task = asyncio.create_task(self._ack_listener(total, session_id))
@@ -798,6 +825,7 @@ class SelectiveRepeatARQ:
         expected_total: int = -1,
         defer_file_ack: bool = False,
         on_chunk: Optional[Callable[[int, bytes], None]] = None,
+        start_seq: int = 0,
     ) -> list[bytes]:
         """Receive frames using selective-repeat ARQ.
 
@@ -836,8 +864,14 @@ class SelectiveRepeatARQ:
         """
         if not session_id:
             raise ValueError("receive() needs the bound session_id (card #71)")
+        if start_seq and on_chunk is None:
+            raise ValueError("resuming (start_seq > 0) needs the on_chunk sink")
         self.reset_session()
         self._on_chunk = on_chunk
+        # Resume: chunks below start_seq are already in the sink's .part.
+        for seq in range(start_seq):
+            self._mark_received(seq)
+        self._recv_expected = start_seq
         result: list[bytes] = []
         # Give progress reporting a real denominator from the start: the caller
         # derived it from FILE_META, so the receiver does not have to wait for
@@ -918,7 +952,7 @@ class SelectiveRepeatARQ:
                     ARQFrame(
                         frame_type=FrameType.ACK,
                         seq=frame.seq,
-                        payload=b"META-ACK",
+                        payload=meta_ack_payload(start_seq),
                         session_id=frame.session_id,
                     ).to_bytes()
                 )
