@@ -1528,9 +1528,18 @@ class _FakeSerial:
         self.reset_count += 1
 
     def read(self, n: int):
-        """Serve the next response frame's bytes, one read() call at a time."""
+        """Serve the next response frame's bytes, one read() call at a time.
+
+        A scripted ``b""`` entry stands for "the Pico stayed silent until the
+        caller's deadline".  Real pyserial returns b"" per poll slice until the
+        deadline passes; this fake has no clock, so it ends the read with the
+        same observable result (no frame) by raising OSError.
+        """
         if self._frames:
             frame = self._frames[0]
+            if not frame:
+                self._frames.pop(0)
+                raise OSError("silent until deadline")
             chunk = frame[:n]
             self._frames[0] = frame[n:]
             if not self._frames[0]:
@@ -1563,6 +1572,30 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         resp = transport._blocking_send_command(0x02, b"\xaa", timeout=5.0)
         self.assertEqual(resp, (0x00, b"0123456789"))
 
+    def test_reads_do_not_reconfigure_the_port(self):
+        """Assigning ser.timeout reconfigures the port (on Windows a full
+        SetCommState, forwarded to the Pico over USB).  It must happen at most
+        once, not on every read of every command."""
+        from ptac.radio.cc1101 import PicoSerialTransport
+
+        class Counting(_FakeSerial):
+            sets = 0
+
+            def __setattr__(self, k, v):
+                if k == "timeout" and getattr(self, "opened", None) is not None:
+                    type(self).sets += 1
+                object.__setattr__(self, k, v)
+
+        frames = [_frame(0x00, b"x" * 10) for _ in range(20)]
+        fake = Counting(frames)
+        Counting.sets = 0
+        transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
+        transport._serial = fake
+        for _ in range(20):
+            self.assertEqual(transport._blocking_send_command(0x02, b"\xaa", timeout=1.0),
+                             (0x00, b"x" * 10))
+        self.assertLessEqual(Counting.sets, 1)
+
     def test_send_command_timeout_returns_none(self):
         """No response at all must map to None (caller -> TimeoutError)."""
         from ptac.radio.cc1101 import PicoSerialTransport
@@ -1581,7 +1614,7 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         fake = _FakeSerial(
             [b"", b"", _frame(0x00, b"PTAC Pico Firmware v0.3.1")]
         )
-        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
+        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake, SerialException=OSError)
 
         transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
@@ -1597,7 +1630,7 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         from ptac.exceptions import RadioInitError
 
         fake = _FakeSerial([])  # read() always b""
-        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake)
+        fake_serial_module = types.SimpleNamespace(Serial=lambda: fake, SerialException=OSError)
         transport = PicoSerialTransport(port="/dev/ttyFAKE0", baudrate=921600)
         with mock.patch.dict(sys.modules, {"serial": fake_serial_module}):
             with mock.patch.object(

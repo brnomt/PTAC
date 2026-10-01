@@ -116,6 +116,8 @@ def detect_pico_port() -> str:
 #  Serial Transport (cross-platform, sync pyserial + asyncio.to_thread)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+_READ_SLICE_S = 0.05  # pyserial read timeout, set once; deadlines are looped
+
 class PicoSerialTransport:
     """Async serial transport to the Pi Pico running PTAC firmware.
 
@@ -299,14 +301,18 @@ class PicoSerialTransport:
             def _read_n(n: int):
                 buf = b""
                 while len(buf) < n:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    if time.monotonic() >= deadline:
                         return None
-                    ser.timeout = remaining
-                    chunk = ser.read(n - len(buf))
-                    if not chunk:
-                        return None
-                    buf += chunk
+                    # Fixed poll slice, set once.  Assigning ser.timeout makes
+                    # pyserial reconfigure the port: on Windows that is
+                    # SetCommTimeouts + a full SetCommState, which usbser.sys
+                    # forwards to the Pico as USB control transfers — on every
+                    # read, twice per command.  It sat on the half-duplex
+                    # turnaround path (TX done → RX armed for the ACK) only on
+                    # Windows, matching the Windows→Ubuntu-only failure.
+                    if ser.timeout != _READ_SLICE_S:
+                        ser.timeout = _READ_SLICE_S
+                    buf += ser.read(n - len(buf))
                 return buf
 
             header = _read_n(3)
