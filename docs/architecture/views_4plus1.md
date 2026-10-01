@@ -66,7 +66,7 @@ sequenceDiagram
         L2->>L2: Append CRC-16 inside FEC
         L2->>L2: RS(240,178) encode (62 B parity)
         L2->>L2: Block Interleave (depth=16)
-        L2->>L1: Transmit Link Frame (245 B wire)
+        L2->>L1: Transmit Link Frame (243 B wire)
         L1-->>Peer: RF DATA Packet
         Peer-->>L1: RF ACK Packet
         L1->>L3: Update Sliding Window & EWMA RTT

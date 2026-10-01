@@ -42,10 +42,10 @@ Radio -> De-envelope -> De-interleave -> RS Decode (repairs <= 31 B) -> Validate
 
 ## 🔀 Block Interleaving (Depth = 16)
 
-PTAC applies a matrix block interleaver to scatter consecutive burst errors:
-- **TX:** Row-write, Column-read.
-- **RX:** Column-write, Row-read.
-- **Original Length Header:** 2-byte big-endian header prepended to allow clean unpadding.
+PTAC applies a matrix block interleaver inside each RS codeword:
+- **TX:** row-write, column-read over 16 rows × ⌈L/16⌉ columns (the full 240 B codeword is an exact 16 × 15 matrix).
+- **RX:** column-write, row-read.
+- **No header and no padding.** The permutation is defined by the codeword length L alone, so the output is exactly L bytes. The old 2-byte `orig_len` header travelled outside RS, and a single bad byte there discarded frames RS could repair. The receiver also takes the codeword from the real packet length and treats `SOH`/`len` as hints. See `packet_specification.md` and PTAC.md §Interleaving for the FER comparison.
 
 > **Engineering Note (BUG-39):**
 > Current implementation operates *intra-codeword* (1 codeword per frame). Because RS corrects symbol errors regardless of their index within the block, intra-codeword interleaving does not enhance burst tolerance for single-codeword packets. Multi-codeword interleaving is scheduled for protocol v2.0.

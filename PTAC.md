@@ -252,7 +252,7 @@ Canales de 200 kHz dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo o
 └──────────┴──────────┴──────────┴──────────┴──────────┘
 ```
 
-Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 245 B. El firmware (v0.3.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
+Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 243 B. El firmware (v0.3.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
 
 ### MCU RP2040
 
@@ -321,7 +321,7 @@ Cuando el CC1101 transiciona de IDLE a TX (o RX), el sintetizador de frecuencia 
 
 **Impacto en Morse code (CW):** Cada vez que se keyea el transmisor (STX), hay un retardo de ~50-150 µs antes de que la señal RF sea estable. A 20 WPM, un punto dura 60 ms — el PLL lock time es despreciable (<0.3% del punto). Sin embargo, a velocidades muy altas (>50 WPM), este retardo podría distorsionar los símbolos más cortos.
 
-**Impacto en TDD:** La transición IDLE→TX→IDLE entre paquetes introduce un overhead de ~150 µs por transición. A 250 kbps, esto equivale a ~5 bytes de overhead por paquete — negligible frente a los 245 B máximos del paquete PTAC en aire.
+**Impacto en TDD:** La transición IDLE→TX→IDLE entre paquetes introduce un overhead de ~150 µs por transición. A 250 kbps, esto equivale a ~5 bytes de overhead por paquete — negligible frente a los 243 B máximos del paquete PTAC en aire.
 
 #### Deriva térmica (Temperature Drift)
 
@@ -378,10 +378,10 @@ Es el mecanismo principal de **Forward Error Correction (FEC)**. Permite corregi
 La restricción dura es el **paquete máximo del CC1101: 255 bytes** (registro PKTLEN en modo variable; las FIFOs de 64 B se sirven con streaming, ver §Capa 1). El paquete por cable PTAC es:
 
 ```
-[SOH:1][len:2][orig_len:2][codeword RS intercalado:240]  =  245 bytes ≤ 255 ✓
+[SOH:1][len:2][codeword RS intercalado:240]  =  243 bytes ≤ 255 ✓
 ```
 
-Con RS(255,193) el paquete sería 260 bytes — **imposible de transmitir** en un solo paquete CC1101. Además, 240 = 15 × 16: la matriz del interleaver de profundidad 16 divide exactamente el bloque, sin padding residual. Se conserva la capacidad de corrección t = 31, que era el objetivo de diseño.
+Con RS(255,193) el paquete sería 258 bytes (y 259 si se entrelaza en una matriz 16×16 con 1 byte de padding) — **imposible de transmitir** en un solo paquete CC1101. Además, 240 = 15 × 16: la matriz del interleaver de profundidad 16 divide exactamente el bloque, sin padding. Se conserva la capacidad de corrección t = 31, que era el objetivo de diseño.
 
 | Configuración RS | Overhead | Corrección | Uso |
 |---|---|---|---|
@@ -397,8 +397,8 @@ El 34.8% de overhead es un **tradeoff intencional**: se sacrifica velocidad para
 A diferencia del diseño clásico (CRC fuera del FEC), PTAC coloca el CRC-16 **dentro** del área de datos protegida por RS. En recepción, Reed-Solomon **corrige primero** los errores del canal y sólo entonces el CRC valida el bloque limpio. Si el CRC validara antes de decodificar, un solo bit erróneo descartaría la trama y la FEC nunca tendría oportunidad de repararla — anulando por completo la inversión de 31 bytes de redundancia.
 
 ```
-TX:  [payload ≤176 B][CRC-16:2] → RS encode (+62 B paridad) → interleave (+2 B orig_len) → [SOH][len] → radio
-RX:  radio → [SOH][len] → deinterleave → RS decode (corrige ≤31 B) → CRC-16 valida → payload
+TX:  [payload ≤176 B][CRC-16:2] → RS encode (+62 B paridad) → interleave (mismo largo) → [SOH][len] → radio
+RX:  radio → codeword = paquete[3:] → deinterleave → RS decode (corrige ≤31 B) → CRC-16 valida → payload
 ```
 
 ### Acortamiento RS y payloads cortos
@@ -412,7 +412,19 @@ Payload de 50 B:           [D₀..D₄₉, CRC₀, CRC₁, P₀..P₆₁]    (11
 
 ### Interleaving (profundidad 16)
 
-El **block interleaver** (depth=16) permuta los bytes *dentro de cada codeword RS* (escritura por filas, lectura por columnas) y antepone un header de 2 bytes con el largo original.
+El **block interleaver** (depth=16) permuta los bytes *dentro de cada codeword RS* (escritura por filas en una matriz de 16 filas × ⌈L/16⌉ columnas, lectura por columnas). La permutación queda definida por el largo L del codeword, **sin padding ni cabecera**: la salida mide exactamente L bytes, y el codeword completo de 240 B es una matriz exacta de 16 × 15.
+
+**Ningún byte fuera de RS puede descartar una trama corregible.** Hasta la v1.1, el interleaver anteponía 2 bytes de largo original (`orig_len`), y el envelope `[SOH][len]` se validaba de forma estricta. Esos 5 bytes viajaban fuera de Reed-Solomon, así que **un solo byte erróneo en ellos descartaba la trama** aunque RS pudiera corregir el codeword. Hoy `orig_len` no existe, y `SOH`/`len` son solo indicios: el receptor toma el codeword del largo real del paquete que entrega el CC1101. Simulación reproducible del pipeline de enlace (`python tools/fer_byte_errors.py`, 1500 tramas completas por punto, seed 1, errores de byte aleatorios e independientes):
+
+| P(byte erróneo) | Errores medios/trama | FER v1.1 (245 B) | FER actual (243 B) |
+|---|---|---|---|
+| 1 % | 2,4 | 5,1 % | 0,0 % |
+| 3 % | 7,3 | 13,5 % | 0,0 % |
+| 5 % | 12,2 | 21,6 % | 0,0 % |
+| 8 % | 19,4 | 34,7 % | 0,1 % |
+| 10 % | 24,3 | 46,1 % | 6,9 % |
+
+En v1.1, el 100 % de las pérdidas hasta 5 % se debían a la cabecera. Ahora la FER sigue el límite teórico de RS (P[errores > 31]). Es una simulación de software, no una medición RF.
 
 > **Nota de honestidad técnica (BUG-39):** como cada paquete PTAC transporta **un solo** codeword RS, la permutación ocurre dentro de ese único bloque — y Reed-Solomon corrige errores de símbolo sin importar su posición dentro del bloque. Por tanto el interleaving **no añade hoy protección extra contra ráfagas**: una ráfaga de N bytes consecutivos en el aire sigue siendo N errores de símbolo sobre el mismo codeword tras el deinterleaving. La protección real contra ráfagas requiere intercalar **varios** codewords (trabajo futuro, v2.0). El interleaver se mantiene en el pipeline porque su costo es nulo y habilita esa mejora sin cambiar el formato por cable.
 
@@ -687,7 +699,7 @@ Postura de **campo / radioaficionado** (DS 523/2006). En **laboratorio** PTAC op
 | Métrica | Valor |
 |---|---|
 | Raw bitrate (aire) | 250 kbps |
-| Eficiencia de enlace (138 B payload / 245 B por cable) | 56.3% |
+| Eficiencia de enlace (138 B payload / 243 B por cable) | 56.8% |
 | UART actual | **Binario @ 921600** (firmware v0.3.0); ya no hay overhead hex ASCII |
 | Throughput hex@115200 (histórico) | **~20-25 kbps** — estimación **obsoleta hasta medir** el path binario |
 | Throughput efectivo estimado (canal degradado) | **~10-20 kbps** |
@@ -818,7 +830,7 @@ para no sobreestimar la robustez validada en software):
 
 | Parámetro | Modelo | Qué NO es |
 |---|---|---|
-| `ber` | **BER real**: cada bit recibido se invierte con probabilidad `ber`. Supervivencia de paquete = `(1-ber)^(8·bytes)`. BER 1 % destruye ~100 % de paquetes de 245 B | — |
+| `ber` | **BER real**: cada bit recibido se invierte con probabilidad `ber`. Supervivencia de paquete = `(1-ber)^(8·bytes)`. BER 1 % destruye ~100 % de paquetes de 243 B | — |
 | `error_rate` | **Tasa de corrupción por paquete**: con probabilidad `error_rate` se corrompe *un solo byte* (o una ráfaga) del paquete. `error_rate=0.01` equivale a BER ≈ 5×10⁻⁶, no a BER 1 % | No es BER |
 | `burst_error_len` | Largo de ráfaga contigua corrompida cuando `error_rate` dispara | No modela desvanecimiento |
 | `latency_ms` | Retardo de propagación unidireccional fijo | No modela jitter |

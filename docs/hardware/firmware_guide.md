@@ -7,7 +7,7 @@ The Raspberry Pi Pico executes dedicated MicroPython firmware (**v0.3.0**, binar
 ## ⚡ Key Firmware Responsibilities
 
 1. **SPI Driver Management:** Implements full register configuration for 2-GFSK at 250 kbps, carrier calibration, and power table indexing.
-2. **FIFO Streaming Engine (BUG-37):** The CC1101 hardware FIFOs are only **64 bytes** deep, while PTAC wire packets reach **245 bytes**. The firmware dynamically drains RX FIFO and feeds TX FIFO using threshold polling to prevent overflow/underflow.
+2. **FIFO Streaming Engine (BUG-37):** The CC1101 hardware FIFOs are only **64 bytes** deep, while PTAC wire packets reach **243 bytes**. The firmware dynamically drains RX FIFO and feeds TX FIFO using threshold polling to prevent overflow/underflow.
 3. **Station Identification (Morse CW):** Implements automated on-off keying to transmit radio amateur callsign identifiers via Morse code.
 
 ---

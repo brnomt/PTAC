@@ -90,8 +90,8 @@ ARQ_NACK_MAX_PER_SESSION = 64       # per-session budget; then fall back to the
 #     + payload  ← PAYLOAD_MAX_SIZE
 #
 # Everything the link layer emits must additionally fit the CC1101
-# packet limit: envelope (3) + interleave header (2) + padded RS
-# codeword (≤ RS_NSymbols + INTERLEAVE_DEPTH-1) ≤ MAX_PACKET_SIZE.
+# packet limit: envelope (3) + RS codeword (≤ RS_NSymbols; the interleaver
+# adds no header or padding) = 243 ≤ MAX_PACKET_SIZE.
 
 
 def _derive_payload_max_size() -> int:

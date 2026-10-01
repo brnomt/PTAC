@@ -11,8 +11,8 @@ Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`)
 ```
 ┌──────────────┬──────────────┬──────────────┬────────────────────────┬──────────────┐
 │ Preamble     │ Sync Word    │ Length Byte  │ Link Layer Payload     │ Hardware CRC │
-│ (4 Bytes)    │ (2 Bytes)    │ (1 Byte)     │ (Variable <= 245 B)    │ (2 Bytes)    │
-│ 0xAA 0xAA... │ 0xD3 0x91    │ N Bytes      │ Encrypted / FEC Data   │ CC1101 HW    │
+│ (4 Bytes)    │ (2 Bytes)    │ (1 Byte)     │ (Variable <= 243 B)    │ (2 Bytes)    │
+│ 0xAA 0xAA... │ 0xD3 0x91    │ N Bytes      │ FEC Data (plaintext)   │ CC1101 HW    │
 └──────────────┴──────────────┴──────────────┴────────────────────────┴──────────────┘
 ```
 
@@ -23,19 +23,27 @@ Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`)
 The payload delivered from the Raspberry Pi Zero 2W to the radio subsystem:
 
 ```
-┌──────────┬──────────────┬──────────────┬───────────────────────────────────────────┐
-│ SOH      │ Frame Length │ Orig Length  │ Interleaved RS(240,178) Codeword          │
-│ (1 Byte) │ (2 B Big-End)│ (2 B Big-End)│ (Variable <= 240 Bytes)                   │
-│ 0x01     │ uint16       │ uint16       │ [Data 176 B | CRC 2 B | Parity 62 B]      │
-└──────────┴──────────────┴──────────────┴───────────────────────────────────────────┘
+┌──────────┬──────────────┬───────────────────────────────────────────┐
+│ SOH      │ Frame Length │ Interleaved RS(240,178) Codeword          │
+│ (1 Byte) │ (2 B Big-End)│ (Variable <= 240 Bytes)                   │
+│ 0x01     │ uint16       │ [Data 176 B | CRC 2 B | Parity 62 B]      │
+└──────────┴──────────────┴───────────────────────────────────────────┘
 ```
+
+`SOH` and `Frame Length` are the only bytes outside Reed-Solomon. The receiver
+treats them as **hints**: the codeword is `packet[3:]`, taken from the length the
+CC1101 actually delivered. One corrupted byte there therefore can no longer
+discard a frame that RS can correct. The interleaver adds **no header and no
+padding**: the permutation (16 rows × ⌈L/16⌉ columns, row-write/column-read) is
+defined by the codeword length L alone. v1.1 carried a 2-byte `Orig Length`
+here, and it caused 100 % of the frame losses at 1–5 % byte-error rate (see
+PTAC.md §Interleaving).
 
 ### Maximum Byte Budget for Full DATA Frame
 - SOH Header: `1 Byte` (`0x01`)
 - Wire Frame Length: `2 Bytes` (`>H`)
-- Original Length Header: `2 Bytes` (`>H`)
 - RS Codeword: `240 Bytes` (176 B Payload + 2 B CRC-16 + 62 B RS Parity)
-- **Total Wire Frame Size:** **245 Bytes** ($\le 255$ Byte hardware limit $\checkmark$)
+- **Total Wire Frame Size:** **243 Bytes** ($\le 255$ Byte hardware limit $\checkmark$)
 
 ---
 

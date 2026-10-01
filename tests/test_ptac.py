@@ -182,51 +182,55 @@ class TestInterleaver(unittest.TestCase):
         deinterleaved = il.deinterleave(interleaved)
         self.assertEqual(deinterleaved, data)
 
-    def test_burst_error_dispersal(self):
-        """Burst errors should be dispersed across multiple RS blocks."""
-        from ptac.link.codec import Interleaver
-        il = Interleaver(depth=16)
-        data = bytes(range(256)) * 2  # 512 bytes
-        interleaved = il.interleave(data)
-        # The interleaved data should be different from input
-        self.assertNotEqual(interleaved[2:], data[:len(interleaved) - 2])
-        # Round-trip should recover original
-        recovered = il.deinterleave(interleaved)
-        self.assertEqual(recovered, data)
-
     def test_various_sizes(self):
+        """No header, no padding: output length == input length, exact round trip."""
         from ptac.link.codec import Interleaver
         il = Interleaver(depth=16)
-        for size in [1, 15, 16, 17, 100, 193, 255, 500, 1000]:
+        for size in [1, 15, 16, 17, 64, 100, 193, 239, 240, 255]:
             data = os.urandom(size)
             interleaved = il.interleave(data)
-            recovered = il.deinterleave(interleaved)
-            # Recovered may have padding, but should start with original
-            self.assertTrue(recovered[:size] == data, f"Failed for size={size}")
+            self.assertEqual(len(interleaved), size)
+            self.assertEqual(il.deinterleave(interleaved), data, f"size={size}")
 
     def test_depth_too_small_raises(self):
         from ptac.link.codec import Interleaver
         with self.assertRaises(InterleaveError):
             Interleaver(depth=1)  # rejected at construction (BUG-12)
 
-    def test_truncated_matrix_raises(self):
-        """A deinterleave matrix not divisible by depth must fail (BUG-12)."""
+    def test_full_codeword_is_exact_16x15_matrix(self):
+        """240 B = 16 rows x 15 cols: row-write / column-read, and a 16-byte
+        burst on air lands as exactly one byte in each row."""
         from ptac.link.codec import Interleaver
-        il = Interleaver(depth=INTERLEAVE_DEPTH)
-        good = il.interleave(b"A" * 100)
-        truncated = good[:-1]  # matrix no longer a multiple of depth
-        with self.assertRaises(InterleaveError):
-            il.deinterleave(truncated)
+        il = Interleaver(depth=16)
+        data = bytes(range(240))
+        out = il.interleave(data)
+        for k in range(240):
+            col, row = divmod(k, 16)
+            self.assertEqual(out[k], data[row * 15 + col])
+        hit = bytearray(out)
+        for k in range(32, 48):  # 16 contiguous bytes on air
+            hit[k] ^= 0xFF
+        bad = [i for i, (a, b) in enumerate(zip(il.deinterleave(bytes(hit)), data)) if a != b]
+        self.assertEqual(sorted(i // 15 for i in bad), list(range(16)))
 
-    def test_corrupted_length_header_raises(self):
-        """Stored original length exceeding the matrix size must fail (BUG-12)."""
-        from ptac.link.codec import Interleaver
-        il = Interleaver(depth=INTERLEAVE_DEPTH)
-        good = bytearray(il.interleave(b"B" * 64))
-        good[0] = 0xFF
-        good[1] = 0xFF  # original_len = 65535 >> matrix size
-        with self.assertRaises(InterleaveError):
-            il.deinterleave(bytes(good))
+    def test_unprotected_envelope_bytes_cannot_discard_a_frame(self):
+        """SOH and len travel outside RS: corrupting all three plus 31 codeword
+        bytes (t=31) must still decode.  Before, one bad byte in the 5-byte
+        header discarded the frame (100% of losses at 1-5% byte errors)."""
+        from ptac.link.codec import LinkFrame
+        payload = os.urandom(RS_NDATA - 2)
+        wire = bytearray(LinkFrame(FrameType.DATA, 0, b"").encode_for_tx(payload))
+        self.assertEqual(len(wire), 3 + RS_NSymbols)  # 243 B, no interleave header
+        for i in (0, 1, 2):
+            wire[i] ^= 0xA5
+        for i in range(3 + 50, 3 + 50 + RS_MAX_CORRECT):
+            wire[i] ^= 0x5A
+        _, clean = LinkFrame.decode_from_rx(bytes(wire))
+        self.assertEqual(clean, payload)
+        # Beyond t the frame is still rejected, never delivered as garbage.
+        wire[3 + 50 + RS_MAX_CORRECT] ^= 0x5A
+        with self.assertRaises((FECDecodeError, CRCCheckError)):
+            LinkFrame.decode_from_rx(bytes(wire))
 
 
 class TestLinkFrame(unittest.TestCase):
@@ -747,11 +751,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.PAYLOAD_MAX_SIZE, expected)
         self.assertEqual(config.PAYLOAD_MAX_SIZE, 138)
         # The worst-case wire packet must fit the CC1101 packet limit
-        worst = (
-            config.LINK_ENVELOPE_BYTES
-            + 2  # interleave length header
-            + config.RS_NSymbols
-        )
+        worst = config.LINK_ENVELOPE_BYTES + config.RS_NSymbols  # 243
         self.assertLessEqual(worst, config.MAX_PACKET_SIZE)
 
     def test_validate_config_rejects_bad_values(self):

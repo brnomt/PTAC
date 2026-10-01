@@ -8,11 +8,16 @@ Handles:
   - Block interleaving to protect against burst errors
   - Link-layer frame serialisation / deserialisation
 
-Wire format v1.1 (post BUG-01)::
+Wire format v1.2 (post BUG-01; header-less interleaver)::
 
-    [SOH:1][len:2 BE][interleaved RS codeword]
+    [SOH:1][len:2 BE][interleaved RS codeword]      (<= 3 + 240 = 243 B)
 
     where interleaved = interleave(RS_encode(crc16_append(arq_frame_bytes)))
+
+The interleaver adds no header or padding (same length in and out).  SOH and
+len are the only bytes outside Reed-Solomon; the receiver treats them as
+hints and takes the codeword length from the received packet, so no
+unprotected byte can discard a frame RS is able to repair.
 
 Pipeline order matters: the CRC-16 protects the *information* bytes and is
 encoded *inside* the FEC block.  On RX the order is strictly:
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import ClassVar, Tuple
 
 from ptac.config import (
@@ -171,9 +177,17 @@ class ReedSolomonCodec:
 class Interleaver:
     """Block interleaver / de-interleaver (intra-codeword only, BUG-39).
 
-    Data is written row-by-row into a matrix of *depth* rows and read
-    column-by-column.  PTAC applies this to a **single** RS codeword, so
-    it does **not** spread bursts across multiple codewords.
+    The codeword is written row-by-row into a matrix of *depth* rows and
+    ``ceil(L / depth)`` columns and read column-by-column; the full 240-byte
+    RS codeword is an exact 16 x 15 matrix.  PTAC applies this to a **single**
+    RS codeword, so it does **not** spread bursts across multiple codewords.
+
+    The permutation is defined for any length L **without padding and without
+    a length header**: cells past L in the last row are simply skipped, so the
+    output is exactly L bytes and the geometry follows from L alone.  The old
+    2-byte ``orig_len`` header travelled outside Reed-Solomon, and one bad byte
+    there discarded frames RS could have repaired (measured: 100% of the frame
+    losses at 1-5% byte-error rate).
 
     Parameters
     ----------
@@ -186,72 +200,32 @@ class Interleaver:
             raise InterleaveError(f"Interleave depth must be >= 2, got {depth}")
         self.depth = depth
 
-    # ── helpers ───────────────────────────────────────────────────────
-    @staticmethod
-    def _pad(data: bytes, block_size: int) -> bytes:
-        """Pad *data* to a multiple of *block_size* with null bytes."""
-        remainder = len(data) % block_size
-        if remainder:
-            data += b"\x00" * (block_size - remainder)
-        return data
-
     def interleave(self, data: bytes) -> bytes:
-        """Interleave *data* (row-write, column-read).
-
-        The input is padded with zeros up to a multiple of *depth*; the
-        original length is stored in a 2-byte big-endian header so that
-        :meth:`deinterleave` can strip the padding exactly.
-
-        Raises :class:`InterleaveError` on empty input or input longer
-        than 65535 bytes (the length header is 16 bits).
-        """
+        """Interleave *data* (row-write, column-read); output length == input length."""
         if not data:
             raise InterleaveError("Cannot interleave empty data")
-        original_len = len(data)
-        if original_len > 0xFFFF:
-            raise InterleaveError(
-                f"Data too long for interleaver: {original_len} > 65535 bytes "
-                f"(2-byte length header would overflow silently)"
-            )
-        data = self._pad(data, self.depth)
-        n_cols = len(data) // self.depth
-        out = bytearray(len(data))
-        for row in range(self.depth):
-            for col in range(n_cols):
-                out[col * self.depth + row] = data[row * n_cols + col]
-        # Append 2-byte length header with original (pre-padding) length
-        return struct.pack(">H", original_len) + bytes(out)
+        return bytes(data[i] for i in _order(len(data), self.depth))
 
     def deinterleave(self, data: bytes) -> bytes:
-        """De-interleave *data* (column-write, row-read).
+        """Invert :meth:`interleave` (column-write, row-read)."""
+        if not data:
+            raise InterleaveError("Cannot deinterleave empty data")
+        out = bytearray(len(data))
+        for k, i in enumerate(_order(len(data), self.depth)):
+            out[i] = data[k]
+        return bytes(out)
 
-        Expects the 2-byte length header prepended by :meth:`interleave`.
-        Padding is stripped using the stored original length.
 
-        Raises :class:`InterleaveError` if the matrix is not a multiple of
-        *depth* (truncated/corrupted frame) or the stored length is
-        inconsistent with the matrix size (corrupted header).
-        """
-        if len(data) < 3:
-            raise InterleaveError("Data too short for deinterleave header")
-        original_len = struct.unpack(">H", data[:2])[0]
-        matrix = data[2:]
-        if len(matrix) == 0 or len(matrix) % self.depth != 0:
-            raise InterleaveError(
-                f"Interleaved matrix length {len(matrix)} is not a multiple "
-                f"of depth {self.depth} — frame truncated or corrupted"
-            )
-        if original_len > len(matrix):
-            raise InterleaveError(
-                f"Stored original length {original_len} exceeds matrix size "
-                f"{len(matrix)} — corrupted interleave header"
-            )
-        n_cols = len(matrix) // self.depth
-        out = bytearray(len(matrix))
-        for col in range(n_cols):
-            for row in range(self.depth):
-                out[row * n_cols + col] = matrix[col * self.depth + row]
-        return bytes(out[:original_len])
+@lru_cache(maxsize=None)  # at most one entry per codeword length (<= 240)
+def _order(length: int, depth: int) -> Tuple[int, ...]:
+    """Row-major source index of each column-major output position."""
+    n_cols = -(-length // depth)
+    return tuple(
+        r * n_cols + c
+        for c in range(n_cols)
+        for r in range(depth)
+        if r * n_cols + c < length
+    )
 
 
 # =====================================================================
@@ -386,21 +360,20 @@ class LinkFrame:
 
         Returns (LinkFrame, clean_payload_bytes).
         Raises :class:`CRCCheckError`, :class:`FECDecodeError` or
-        :class:`InterleaveError` on failure.
+        :class:`InterleaveError` on failure.  SOH/len are not checked.
         """
         rs = cls._get_rs()
         il = cls._get_il()
-        # 1) Structural envelope parse (no integrity decision yet)
-        if len(raw) < 3:
+        # 1) Envelope.  SOH and len travel OUTSIDE Reed-Solomon, so they are
+        #    hints, never gates: one bad byte there used to discard a frame RS
+        #    could repair.  The codeword is everything after the 3-byte
+        #    envelope — the radio already delivered the true packet length.
+        if len(raw) < 3 + RS_PARITY + 1:
             raise CRCCheckError(f"Frame too short: {len(raw)} bytes")
-        if raw[0] != _SOH:
-            raise CRCCheckError(f"Invalid SOH byte: 0x{raw[0]:02X}")
-        il_len = struct.unpack(">H", raw[1:3])[0]
-        interleaved = raw[3 : 3 + il_len]
-        if len(interleaved) != il_len:
+        interleaved = raw[3:]
+        if len(interleaved) > RS_NSymbols:
             raise CRCCheckError(
-                f"Frame truncated: envelope declares {il_len} interleaved "
-                f"bytes, received {len(interleaved)}"
+                f"Frame too long: {len(interleaved)} codeword bytes > {RS_NSymbols}"
             )
         # 2) De-interleave (restores RS codeword ordering)
         codeword = il.deinterleave(interleaved)
@@ -473,7 +446,7 @@ if __name__ == "__main__":
     il_back = il.deinterleave(il_output)
     assert il_back == il_input, "Interleave round-trip failed!"
     print(f"\n[IL]  Input:  {len(il_input)} bytes")
-    print(f"[IL]  Interleaved: {len(il_output)} bytes (incl. 2-byte header)")
+    print(f"[IL]  Interleaved: {len(il_output)} bytes (no header, no padding)")
     print(f"[IL]  ✓ Round-trip OK")
 
     # --- LinkFrame (raw framing) ---

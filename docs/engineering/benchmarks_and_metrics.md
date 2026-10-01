@@ -8,9 +8,9 @@ This document details the throughput benchmarks, bottleneck analyses, and operat
 
 ## ⏱️ Throughput Breakdown & Bottleneck Analysis
 
-| Communication Link | Raw Bitrate | Actual Time per 245 B Frame | Effective Throughput |
+| Communication Link | Raw Bitrate | Actual Time per 243 B Frame | Effective Throughput |
 |---|---|---|---|
-| **RF Air Link (2-GFSK)** | 250 kbps | $\sim 7.84$ ms | $\sim 140$ kbps (Link payload) |
+| **RF Air Link (2-GFSK)** | 250 kbps | $\sim 7.78$ ms | $\sim 140$ kbps (Link payload) |
 | **SPI Bus (Pico $\leftrightarrow$ CC1101)** | 4.0 Mbps | $\sim 0.49$ ms | $> 3.0$ Mbps |
 | **UART Bridge (Pi $\leftrightarrow$ Pico)** | **921.6 kbps binary (v0.3.0)** | **$\sim 42.5$ ms (stale hex@115200; re-measure)** | **$\sim 20 - 25$ kbps (was bottleneck; may now be air/TDD)** |
 

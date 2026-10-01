@@ -17,7 +17,7 @@
 | Payload ARQ útil | 138 B | `PAYLOAD_MAX_SIZE` |
 | Paquete máx CC1101 | 255 B | `MAX_PACKET_SIZE` |
 | Ventana ARQ | 8 frames | `ARQ_WINDOW_SIZE` |
-| Airtime/frame @250 kbps | ~7.84 ms (245 B) | benchmarks |
+| Airtime/frame @250 kbps | ~7.78 ms (243 B) | benchmarks |
 
 Punto de partida: **hoy 1 paquete físico = 1 codeword RS(240,178)**.
 
@@ -96,7 +96,7 @@ Propuesta multi-codeword (+3 B de header):
 
 - **BLK (2 B):** índice de bloque, modular (reutiliza `seq_before`/`seq_diff` existentes). Permite agrupar los 4 fragmentos y detectar bloques incompletos.
 - **POS (1 B):** bits 0-1 = posición 0..3; bits 2-7 = `D` efectivo, para el último bloque cuando el nº de codewords no es múltiplo de 4.
-- **Costo:** 245 → 248 B (< 255, cabe). Overhead +1.2%.
+- **Costo:** 243 → 246 B (< 255, cabe). Overhead +1.2%.
 - **Complicación real:** el ACK/retransmisión pasa a **dos niveles** (paquete y bloque). Un paquete con CRC OK no es "útil" hasta que su bloque está completo. Requiere rediseñar el contrato **capa 2 ↔ capa 3** (ACK por paquete vs. validación por bloque). **No es "liviano".**
 
 ---
