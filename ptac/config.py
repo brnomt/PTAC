@@ -66,6 +66,16 @@ ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout (RFC 6298)
 SESSION_ID_BYTES = 16               # Random session ID length (binary)
 ARQ_HEADER_BYTES = 6                # [type:1][seq:2][sid_len:1][payload_len:2]
 
+# Reactive gap NACK (card #72) — the RX asks for exactly the chunks it is
+# missing instead of waiting for the sender's per-frame RTO.  The idle timer
+# measures time since the last *contiguity* advance (a change of
+# _recv_expected), never since the last frame received: a burst of buffered
+# in-window frames that does not fill the hole must NOT keep resetting it.
+ARQ_RX_NACK_IDLE_MS = 1500          # no-contiguity-progress before a gap NACK
+ARQ_NACK_MIN_INTERVAL_MS = 1000     # rate-limit between successive gap NACKs
+ARQ_NACK_MAX_PER_SESSION = 64       # per-session budget; then fall back to the
+                                    # existing no-progress budget (no NACK storm)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Derived sizes (BUG-05 — single source of truth)
@@ -118,6 +128,12 @@ DEFAULT_DB_PATH = "ptac_sessions.db"
 
 RECEIVE_DIR = "./received"
 METRICS_DIR = "./metrics"
+
+# Staging for crash-safe reception (card #73): accepted chunks are written
+# to "{session_id}{STAGING_SUFFIX}" by seq offset, fsync'd, and only promoted
+# to the final name with os.replace() after SHA-256 verifies.  A power cut
+# mid-transfer leaves an inspectable .part, never a truncated final file.
+STAGING_SUFFIX = ".part"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -180,6 +196,9 @@ class TransferMetrics:
     frames_sent: int = 0
     frames_acked: int = 0
     frames_retransmitted: int = 0
+    nacks_sent: int = 0        # reactive gap NACKs emitted by RX (card #72)
+    nacks_received: int = 0    # reactive gap NACKs acted on by TX (card #72)
+    frames_foreign_dropped: int = 0  # frames from another session discarded (card #71)
     bytes_sent: int = 0
     bytes_payload: int = 0
     start_time: float = 0.0

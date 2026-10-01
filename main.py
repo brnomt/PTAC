@@ -473,6 +473,7 @@ class PTACNode:
         frames_sent = 0
         frames_acked = 0
         frames_retransmitted = 0
+        nacks_received = 0
         bytes_sent = len(meta_bytes)
 
         # Send chunks with ARQ
@@ -492,6 +493,8 @@ class PTACNode:
             frames_sent += arq_metrics["frames_sent"]
             frames_acked += arq_metrics["frames_acked"]
             frames_retransmitted += arq_metrics["frames_retransmitted"]
+            nacks_received = arq_metrics.get("nacks_received", 0)
+            foreign_dropped = arq_metrics.get("frames_foreign_dropped", 0)
         except ARQMaxRetriesError as e:
             logger.error("ARQ failure: %s", e)
             self.session_mgr.close_session(session_id, status="failed")
@@ -511,6 +514,8 @@ class PTACNode:
             frames_sent=frames_sent,
             frames_acked=frames_acked,
             frames_retransmitted=frames_retransmitted,
+            nacks_received=nacks_received,
+            frames_foreign_dropped=foreign_dropped,
             bytes_sent=bytes_sent,
             bytes_payload=len(original_data),
             start_time=start_time,
@@ -608,6 +613,7 @@ class PTACNode:
         # ── 2. Wait for FILE_META (canonical schema v1.1) ──
         metadata = None
         name = size = sha256 = None
+        foreign_pre = 0  # foreign frames dropped before the ARQ phase (card #71)
         while time.time() < deadline:
             try:
                 meta_frame = await self._receive_link_frame(timeout_ms=5000)
@@ -616,9 +622,31 @@ class PTACNode:
             except (LinkError, TransportError) as exc:
                 logger.debug("Corrupted frame dropped while waiting for META: %s", exc)
                 continue
+            # Card #71: a SYN in this phase means the SYN-ACK was lost (same id)
+            # or the TX restarted before sending META (new id).  Answer it either
+            # way; on a new id re-adopt — no data has been accepted yet, so there
+            # is no state to inherit.  Without this the RX stayed bound to a dead
+            # sender's id and dropped the live sender's SYN+META as foreign.
+            # Posture: "last SYN before FILE_META wins"; after META the id is
+            # locked.  A non-forgeable binding needs an RX nonce (card #71 opt. a).
+            if meta_frame.frame_type == FrameType.SESSION_OPEN and not self.skip_syn:
+                new_sid = meta_frame.session_id or meta_frame.payload.decode("utf-8", errors="replace")[:32]
+                if new_sid != session_id:
+                    logger.warning(
+                        "New SYN (session=%s…) before FILE_META — sender restarted; "
+                        "dropping session %s…", new_sid[:16], session_id[:16],
+                    )
+                    self.session_mgr.close_session(session_id, status="failed")
+                    session_id = new_sid
+                    self.session_mgr.create_session(session_id, "RF")
+                await self._send_link_frame(self._ARQFrame(
+                    frame_type=FrameType.ACK, seq=0, payload=b"SYN-ACK", session_id=session_id,
+                ))
+                continue
             # BUG-23: once a session is bound (via SYN), ignore any frame
             # that does not carry its id — two pairs may share the channel.
             if session_id and meta_frame.session_id != session_id:
+                foreign_pre += 1
                 logger.debug(
                     "Ignoring %s from foreign session while waiting for FILE_META",
                     meta_frame.frame_type.name,
@@ -723,34 +751,59 @@ class PTACNode:
         max_consecutive_timeouts = max(
             1, int(-(-remaining // timeout_per_frame))
         )
-        chunks = await arq.receive(
-            timeout_per_frame=timeout_per_frame,
-            max_consecutive_timeouts=max_consecutive_timeouts,
-            session_id=session_id,
-            expected_total=expected_chunks,
-            defer_file_ack=True,
-        )
-        logger.info("Received %d data chunks", len(chunks))
+        # ── 3b. Stage DATA to disk as it arrives (card #73) ──
+        # A chunk sink writes each accepted compressed chunk by seq offset into
+        # a {session_id}.part staging file, so (a) RX RAM is bounded by the
+        # window instead of the whole file, and (b) a crash mid-transfer leaves
+        # an inspectable .part, never a truncated final file.
+        from ptac.app.file_transfer import ChunkFileSink, decompress_file, promote_unique
+        os.makedirs(output_dir, exist_ok=True)
+        staging_path = os.path.join(output_dir, f"{session_id}{cfg.STAGING_SUFFIX}")
+        out_staging = staging_path + ".out"
+        sink = ChunkFileSink(staging_path, final_path="", chunk_size=cfg.PAYLOAD_MAX_SIZE)
+        try:
+            await arq.receive(
+                timeout_per_frame=timeout_per_frame,
+                max_consecutive_timeouts=max_consecutive_timeouts,
+                session_id=session_id,
+                expected_total=expected_chunks,
+                defer_file_ack=True,
+                on_chunk=sink.write_chunk,
+            )
+        except BaseException:
+            # RF cut / dead sender: the .part keeps every chunk accepted so far
+            # (at its seq offset) and the final name is never created.
+            self.session_mgr.close_session(session_id, status="failed")
+            logger.warning("Transfer interrupted — partial data kept in %s", staging_path)
+            raise
+        finally:
+            sink.abort()  # flush+fsync+close the compressed .part, keep it on disk
+        logger.info("Staged data chunks to %s", staging_path)
 
-        # ── 4. Reassemble ──
-        compressed = b"".join(chunks)
+        # ── 4-7. Stream-decompress the .part into a second staging file while
+        # hashing (SHA-256 + optional HMAC) in the same pass: RX RAM stays
+        # O(64 KiB) whatever the file size (card #73).  FILE_ACK is deferred
+        # until this succeeds (BUG-38).  On any failure the compressed .part
+        # is kept for inspection, the decompressed staging file is removed and
+        # the final name never appears.
+        sha_ctx = hashlib.sha256()
+        hmac_tag_hex = metadata.get("m", "") if self.hmac_key else ""
+        mac_ctx = hmac_module.new(self.hmac_key, digestmod=hashlib.sha256) if hmac_tag_hex else None
+        try:
+            n_out = decompress_file(
+                staging_path, out_staging, self.compression, max_size=size,
+                updaters=(sha_ctx, mac_ctx) if mac_ctx else (sha_ctx,),
+            )
+            logger.info("Decompressed: %d → %d bytes", os.path.getsize(staging_path), n_out)
 
-        # ── 5. Decompress ──
-        data = decompress_data(compressed, self.compression)
-        logger.info(
-            "Decompressed: %d → %d bytes", len(compressed), len(data),
-        )
-
-        # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
-        # Lab KPI: 100% SHA-256 match or the file is discarded (no ≥90%).
-        # FILE_ACK is deferred until this succeeds (BUG-38).
-        if sha256:
-            actual_hash = hashlib.sha256(data).hexdigest()
+            # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
+            # Lab KPI: 100% SHA-256 match or the file is discarded (no ≥90%).
+            actual_hash = sha_ctx.hexdigest()
             if not hmac_module.compare_digest(actual_hash, sha256):
-                self.session_mgr.close_session(session_id, status="failed")
                 logger.warning(
                     "SHA-256 mismatch — FILE_ACK withheld; TX will not "
-                    "record success (BUG-38). File discarded."
+                    "record success (BUG-38). File discarded; %s kept.",
+                    staging_path,
                 )
                 raise IntegrityError(
                     f"SHA-256 mismatch: expected {sha256[:16]}… "
@@ -758,32 +811,34 @@ class PTACNode:
                 )
             logger.info("SHA-256 verified ✓ (full 256-bit equality)")
 
-        # ── 7. HMAC verification (optional) ──
-        if self.hmac_key:
-            hmac_tag_hex = metadata.get("m", "")
-            if not hmac_tag_hex:
+            # ── 7. HMAC verification (optional) ──
+            if self.hmac_key and not hmac_tag_hex:
                 logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
-            else:
-                hmac_tag = bytes.fromhex(hmac_tag_hex)
-                if verify_hmac(data, hmac_tag, self.hmac_key):
+            elif mac_ctx is not None:
+                if hmac_module.compare_digest(mac_ctx.digest()[:8], bytes.fromhex(hmac_tag_hex)):
                     logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
                 else:
-                    self.session_mgr.close_session(session_id, status="failed")
                     logger.warning(
-                        "HMAC mismatch — FILE_ACK withheld; file discarded (BUG-38)"
+                        "HMAC mismatch — FILE_ACK withheld; file discarded; %s kept.",
+                        staging_path,
                     )
                     raise IntegrityError(
                         "HMAC-SHA256/64 verification FAILED — "
                         "sender authenticity cannot be confirmed (Error 0x06)"
                     )
+        except BaseException:
+            self.session_mgr.close_session(session_id, status="failed")
+            try:
+                os.remove(out_staging)
+            except OSError:
+                pass
+            raise
 
-        # ── 8. Write to disk (BUG-09: path traversal defence; BUG-27: the
-        # shared helper dedupes so a re-received file never overwrites) ──
-        from ptac.app.file_transfer import unique_output_path
-        outpath = unique_output_path(output_dir, name)
-
-        with open(outpath, "wb") as f:
-            f.write(data)
+        # ── 8. Promote atomically (BUG-09 traversal defence; BUG-27 never
+        # overwrite).  Only now — after integrity passed — does the final name
+        # appear, in one step, so it is never observed half-written. ──
+        outpath = promote_unique(out_staging, output_dir, name)
+        os.remove(staging_path)  # success consumed the compressed .part
         logger.info("File saved: %s", outpath)
 
         # ── 8b. FILE_ACK only after SHA-256 (+ HMAC) and disk write (BUG-38)
@@ -798,21 +853,24 @@ class PTACNode:
             frames_sent=arq_metrics.get("frames_sent", 0),
             frames_acked=arq_metrics.get("frames_acked", 0),
             frames_retransmitted=arq_metrics.get("frames_retransmitted", 0),
+            nacks_sent=arq_metrics.get("nacks_sent", 0),
+            nacks_received=arq_metrics.get("nacks_received", 0),
+            frames_foreign_dropped=foreign_pre + arq_metrics.get("frames_foreign_dropped", 0),
             bytes_sent=0,
-            bytes_payload=len(data),
+            bytes_payload=n_out,
             start_time=start_time,
             end_time=end_time,
             fer=0.0,
             pdr=1.0,
-            throughput_bps=(len(data) * 8) / duration,
-            latency_ms=duration * 1000 / max(len(chunks), 1),
+            throughput_bps=(n_out * 8) / duration,
+            latency_ms=duration * 1000 / max(expected_chunks, 1),
         )
         self.session_mgr.save_metrics(metrics)
         self.session_mgr.close_session(session_id, status="completed")
 
         logger.info(
             "RX COMPLETE: %s | %d bytes | %.1f kbps | %.1fs",
-            name, len(data),
+            name, n_out,
             metrics.throughput_bps / 1000, duration,
         )
 

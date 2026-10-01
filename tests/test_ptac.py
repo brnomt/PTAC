@@ -371,7 +371,7 @@ class TestSelectiveRepeatARQ(unittest.TestCase):
 
         async def run():
             send_task = asyncio.create_task(sender.send(payloads, session_id="test"))
-            received = await receiver.receive(timeout_per_frame=5.0)
+            received = await receiver.receive(timeout_per_frame=5.0, session_id="test")
             await send_task
             return received
 
@@ -1114,19 +1114,252 @@ class TestBug23SessionFiltering(unittest.TestCase):
                                             session_id=session,
                                             expected_total=len(payloads))
                 await asyncio.wait_for(send_task, timeout=20)
-                return received
+                return received, rx.frames_foreign_dropped
 
             pa = [f"A{i}".encode() * 3 for i in range(5)]
             pb = [f"B{i}".encode() * 3 for i in range(5)]
-            ra, rb = await asyncio.wait_for(
+            (ra, fa), (rb, fb) = await asyncio.wait_for(
                 asyncio.gather(transfer("sess-A", pa), transfer("sess-B", pb)),
                 timeout=60,
             )
-            return ra, pa, rb, pb
+            return ra, pa, rb, pb, fa + fb
 
-        ra, pa, rb, pb = asyncio.run(run())
+        ra, pa, rb, pb, foreign = asyncio.run(run())
         self.assertEqual(ra, pa)
         self.assertEqual(rb, pb)
+        # Card #71: the collision is now observable, not silent.
+        self.assertGreater(foreign, 0)
+
+
+class TestCard71SessionIdMatchesAfterTxRestart(unittest.TestCase):
+    """Card #71: a TX that dies after its SYN must not leave the RX bound to
+    the dead session id.  The restarted TX's SYN re-binds the RX, and TX and
+    RX end up recording the SAME session id for the transfer."""
+
+    # ── ARQ-level session boundary (card #71) ─────────────────────────────
+
+    @staticmethod
+    def _rx_pair():
+        """An RX ARQ fed from a queue, recording everything it transmits."""
+        from ptac.transport.arq import SelectiveRepeatARQ
+        q: asyncio.Queue = asyncio.Queue()
+        sent: list = []
+
+        async def send(b): sent.append(b)
+        async def recv(t): return await asyncio.wait_for(q.get(), timeout=t / 1000)
+
+        arq = SelectiveRepeatARQ(send, recv, window_size=8, ack_timeout=0.2, max_retries=3)
+        return arq, q, sent
+
+    def test_receive_requires_session_id(self):
+        """The fail-open default is gone: no id, or an empty one, is refused."""
+        arq, _, _ = self._rx_pair()
+        with self.assertRaises(TypeError):
+            asyncio.run(arq.receive(expected_total=1))
+        with self.assertRaises(ValueError):
+            asyncio.run(arq.receive(session_id="", expected_total=1))
+
+    def test_foreign_frames_not_buffered_not_acked_not_progress(self):
+        """A channel busy with someone else's traffic must not mask a dead
+        sender: foreign frames never reach the buffer, never get an ACK, never
+        reset the no-progress budget — and they are counted."""
+        from ptac.transport.arq import ARQFrame
+        from ptac.exceptions import TransportError as PTACTransportError
+
+        arq, q, sent = self._rx_pair()
+
+        async def run():
+            async def flood():
+                seq = 0
+                while True:
+                    await q.put(ARQFrame(FrameType.DATA, seq % 4, b"EVIL", "theirs").to_bytes())
+                    seq += 1
+                    await asyncio.sleep(0.02)
+
+            flooder = asyncio.create_task(flood())
+            try:
+                t0 = time.monotonic()
+                with self.assertRaises(PTACTransportError):
+                    # no-progress budget = 0.2 s × 3 = 0.6 s
+                    await arq.receive(timeout_per_frame=0.2, max_consecutive_timeouts=3,
+                                      session_id="ours", expected_total=4)
+                return time.monotonic() - t0
+            finally:
+                flooder.cancel()
+
+        elapsed = asyncio.run(run())
+        self.assertLess(elapsed, 3.0, "foreign traffic kept a dead session alive")
+        self.assertEqual(sent, [], "a foreign frame was ACKed/NACKed")
+        self.assertEqual(arq._recv_buffer, {})
+        self.assertGreater(arq.frames_foreign_dropped, 0)
+        self.assertEqual(arq.get_metrics()["frames_foreign_dropped"], arq.frames_foreign_dropped)
+
+    def test_foreign_frame_after_n_does_not_complete(self):
+        """N legit frames, then a foreign one with seq N: RX keeps waiting for
+        the same N-th frame, and only the real one completes the transfer."""
+        from ptac.transport.arq import ARQFrame
+
+        arq, q, _ = self._rx_pair()
+
+        async def run():
+            for s in range(3):
+                await q.put(ARQFrame(FrameType.DATA, s, f"ok{s}".encode(), "ours").to_bytes())
+            await q.put(ARQFrame(FrameType.DATA, 3, b"EVIL", "theirs").to_bytes())
+            task = asyncio.create_task(
+                arq.receive(timeout_per_frame=0.5, session_id="ours", expected_total=4)
+            )
+            await asyncio.sleep(0.3)
+            self.assertFalse(task.done(), "a foreign frame completed the transfer")
+            self.assertEqual(arq._recv_expected, 3)
+            await q.put(ARQFrame(FrameType.DATA, 3, b"ok3", "ours").to_bytes())
+            return await asyncio.wait_for(task, timeout=5)
+
+        self.assertEqual(asyncio.run(run()), [b"ok0", b"ok1", b"ok2", b"ok3"])
+        self.assertEqual(arq.frames_foreign_dropped, 1)
+
+    def test_reused_instance_inherits_nothing_after_tx_restart(self):
+        """TX dies mid-transfer (session A leaves out-of-order chunks and a
+        FILE_END id behind); the SAME ARQ instance then serves sessions B and
+        C.  Not one fragment or id of an earlier session may survive."""
+        from ptac.transport.arq import ARQFrame
+        from ptac.exceptions import TransportError as PTACTransportError
+
+        arq, q, sent = self._rx_pair()
+
+        async def session(sid, n, die_after=None):
+            frames = [ARQFrame(FrameType.DATA, s, f"{sid}{s}".encode(), sid) for s in range(n)]
+            if die_after is not None:
+                frames = [frames[0], frames[2]]  # seq 1 lost, seq 2 buffered OOO
+            for f in frames:
+                await q.put(f.to_bytes())
+            if die_after is None:
+                await q.put(ARQFrame(FrameType.FILE_END, n, b"", sid).to_bytes())
+            return await arq.receive(timeout_per_frame=0.2, max_consecutive_timeouts=2,
+                                     session_id=sid, expected_total=-1 if die_after is None else n)
+
+        async def run():
+            with self.assertRaises(PTACTransportError):
+                await session("A", 4, die_after=2)
+            self.assertIn(2, arq._recv_buffer)  # residue really exists here
+            arq._file_end_session_id = "A"     # as if A's FILE_END had landed
+            arq.reset_session()
+            self.assertEqual((arq._recv_buffer, arq._recv_expected, arq._rx_session_id,
+                              arq._file_end_session_id, arq.frames_foreign_dropped),
+                             ({}, 0, "", "", 0))
+            out = []
+            for sid in ("B", "C"):
+                got = await session(sid, 3)
+                out.append(got)
+                self.assertEqual(arq._rx_session_id, sid)
+                self.assertEqual(arq._file_end_session_id, sid)
+            return out
+
+        b, c = asyncio.run(run())
+        self.assertEqual(b, [b"B0", b"B1", b"B2"])
+        self.assertEqual(c, [b"C0", b"C1", b"C2"])
+
+    # ── End-to-end over one radio pair (card #71) ─────────────────────────
+
+    def test_three_successive_transfers_keep_one_id_end_to_end(self):
+        """3 transfers back-to-back on the same radio pair: each gets a fresh
+        id, and EVERY frame either side puts on air carries that transfer's id
+        — so TX and RX agree on it for all N frames."""
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import ARQFrame
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(radio=radio_tx, db_path=":memory:", receive_dir=tmpdir)
+            node_rx = ptac_main.PTACNode(radio=radio_rx, db_path=":memory:", receive_dir=tmpdir)
+            on_air: list = []
+
+            def tap(node, side):
+                link, raw = node._send_link_frame, node._radio_send
+
+                async def tap_link(frame):
+                    on_air.append((side, frame.session_id))
+                    await link(frame)
+
+                async def tap_raw(data):
+                    on_air.append((side, ARQFrame.from_bytes(data).session_id))
+                    await raw(data)
+
+                node._send_link_frame, node._radio_send = tap_link, tap_raw
+
+            tap(node_tx, "TX")
+            tap(node_rx, "RX")
+            src = os.path.join(tmpdir, "succ.bin")
+            with open(src, "wb") as f:
+                f.write(os.urandom(1500))
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                ids = []
+                for _ in range(3):
+                    on_air.clear()
+                    metrics, _ = await asyncio.gather(
+                        node_tx.send_file(src),
+                        node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0),
+                    )
+                    sides = {side for side, _ in on_air}
+                    self.assertEqual(sides, {"TX", "RX"})
+                    self.assertEqual({sid for _, sid in on_air}, {metrics.session_id},
+                                     "a frame carried a different session id")
+                    self.assertGreater(len(on_air), 5)
+                    ids.append(metrics.session_id)
+                return ids
+
+            try:
+                ids = asyncio.run(run())
+                self.assertEqual(len(set(ids)), 3)
+                rx_ids = {s.session_id for s in node_rx.session_mgr.list_sessions(status="completed")}
+                self.assertEqual(rx_ids, set(ids))
+                self.assertEqual(node_rx.session_mgr.get_metrics(ids[0]).frames_foreign_dropped, 0)
+            finally:
+                node_tx.close()
+                node_rx.close()
+
+    def test_new_syn_before_meta_rebinds_rx(self):
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import ARQFrame
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(radio=radio_tx, db_path=":memory:", receive_dir=tmpdir)
+            node_rx = ptac_main.PTACNode(radio=radio_rx, db_path=":memory:", receive_dir=tmpdir)
+            content = os.urandom(2048)
+            src = os.path.join(tmpdir, "restart.bin")
+            with open(src, "wb") as f:
+                f.write(content)
+            dead = "d" * 32
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                rx_task = asyncio.create_task(
+                    node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0)
+                )
+                # TX #1: one SYN, then dies.  Drain the SYN-ACK it never reads.
+                await node_tx._send_link_frame(
+                    ARQFrame(FrameType.SESSION_OPEN, 0, dead.encode(), dead)
+                )
+                await node_tx._receive_link_frame(timeout_ms=2000)
+                metrics = await node_tx.send_file(src)  # TX #2, fresh session
+                return metrics, await rx_task
+
+            try:
+                metrics, outpath = asyncio.run(run())
+                with open(outpath, "rb") as f:
+                    self.assertEqual(f.read(), content)
+                rx_ok = [s.session_id for s in node_rx.session_mgr.list_sessions(status="completed")]
+                self.assertEqual(rx_ok, [metrics.session_id])
+                self.assertNotEqual(metrics.session_id, dead)
+            finally:
+                node_tx.close()
+                node_rx.close()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1752,12 +1985,16 @@ class TestBug38FileAckWithheldOnHashMismatch(unittest.TestCase):
                 f.write(content)
 
             # Corrupt the payload after transport (simulates memory
-            # corruption / buggy sender): decompression returns extra bytes
+            # corruption / buggy sender): decompression yields extra bytes
             # so the SHA-256 comparison cannot match.
-            orig_decompress = ptac_main.decompress_data
+            import ptac.app.file_transfer as ft
+            orig_decompress = ft.decompress_file
 
-            def corrupting_decompress(data, algo="lz4"):
-                return orig_decompress(data, algo) + b"CORRUPTED"
+            def corrupting_decompress(src, dst, algo, max_size, updaters=(), **kw):
+                n = orig_decompress(src, dst, algo, max_size, updaters, **kw)
+                for u in updaters:
+                    u.update(b"CORRUPTED")
+                return n
 
             async def run():
                 await radio_tx.initialize()
@@ -1769,10 +2006,10 @@ class TestBug38FileAckWithheldOnHashMismatch(unittest.TestCase):
                 return await aio.gather(tx, rx, return_exceptions=True)
 
             try:
-                ptac_main.decompress_data = corrupting_decompress
+                ft.decompress_file = corrupting_decompress
                 tx_res, rx_res = aio.run(run())
             finally:
-                ptac_main.decompress_data = orig_decompress
+                ft.decompress_file = orig_decompress
                 node_tx.close()
                 node_rx.close()
 
@@ -1782,10 +2019,744 @@ class TestBug38FileAckWithheldOnHashMismatch(unittest.TestCase):
                 os.path.exists(os.path.join(out_dir, "corrupt.bin")),
                 "corrupted file must never be written to disk",
             )
+            # Card #73: only the compressed .part survives — no decompressed
+            # staging file, nothing under the final name.
+            left = os.listdir(out_dir)
+            self.assertEqual(len(left), 1, left)
+            self.assertTrue(left[0].endswith(".part"), left)
             # TX: no FILE_ACK arrives, so it must NOT record success.
             # _answer_file_end_retries exhausts file_end_max_retries → TransportError.
             self.assertIsInstance(tx_res, TransportError)
             self.assertIn("FILE_END", str(tx_res))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Card #73 — Crash-safe staging + chunk-to-disk receive
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCard73Staging(unittest.TestCase):
+    """Atomic staging, chunk sink, and block map (card #73)."""
+
+    def test_out_of_order_offsets_reassemble_correctly(self):
+        """Chunks delivered out of order land at the right seq offset."""
+        from ptac.app.file_transfer import ChunkFileSink
+        chunk = 138
+        payloads = {
+            0: b"A" * chunk,
+            1: b"B" * chunk,
+            2: b"C" * chunk,
+            3: b"D" * 50,  # short final chunk
+        }
+        with tempfile.TemporaryDirectory() as d:
+            part = os.path.join(d, "s.part")
+            final = os.path.join(d, "out.bin")
+            sink = ChunkFileSink(part, final, chunk_size=chunk)
+            for seq in (0, 2, 1, 3):  # deliberately scrambled
+                sink.write_chunk(seq, payloads[seq])
+            sink.promote()
+            with open(final, "rb") as f:
+                got = f.read()
+            expected = payloads[0] + payloads[1] + payloads[2] + payloads[3]
+            self.assertEqual(got, expected)
+            self.assertEqual(
+                hashlib.sha256(got).hexdigest(),
+                hashlib.sha256(expected).hexdigest(),
+            )
+            self.assertFalse(os.path.exists(part), ".part consumed by promote")
+
+    def test_promote_appears_only_after_write_and_is_atomic(self):
+        """The final name is created only by promote(), via os.replace."""
+        from ptac.app.file_transfer import ChunkFileSink
+        with tempfile.TemporaryDirectory() as d:
+            part = os.path.join(d, "s.part")
+            final = os.path.join(d, "out.bin")
+            sink = ChunkFileSink(part, final, chunk_size=10)
+            sink.write_chunk(0, b"0123456789")
+            sink.write_chunk(1, b"abcde")
+            # Before promote: only the .part exists, never the final name.
+            self.assertTrue(os.path.exists(part))
+            self.assertFalse(os.path.exists(final))
+            sink.promote()
+            self.assertTrue(os.path.exists(final))
+            with open(final, "rb") as f:
+                self.assertEqual(f.read(), b"0123456789abcde")
+
+    def test_abort_preserves_part_without_final(self):
+        """A simulated crash (abort before promote) leaves the .part, not the final."""
+        from ptac.app.file_transfer import ChunkFileSink
+        with tempfile.TemporaryDirectory() as d:
+            part = os.path.join(d, "s.part")
+            final = os.path.join(d, "out.bin")
+            sink = ChunkFileSink(part, final, chunk_size=10)
+            sink.write_chunk(0, b"0123456789")
+            sink.write_chunk(1, b"XY")
+            sink.abort()  # power-cut analogue: never promoted
+            self.assertFalse(os.path.exists(final), "final name must not appear")
+            self.assertTrue(os.path.exists(part), ".part must survive for inspection")
+            with open(part, "rb") as f:
+                # Bytes received so far are preserved at their offsets.
+                self.assertEqual(f.read()[:12], b"0123456789XY")
+
+    def test_promote_unique_never_clobbers_even_in_a_race(self):
+        """BUG-27 through the atomic promotion: an existing name is never
+        overwritten, even if it appears between the free-name check and the
+        rename (another RX on the same directory)."""
+        import ptac.app.file_transfer as ft
+        with tempfile.TemporaryDirectory() as d:
+            existing = os.path.join(d, "out.bin")
+            with open(existing, "wb") as f:
+                f.write(b"OLD")
+            staging = os.path.join(d, "s.part.out")
+            with open(staging, "wb") as f:
+                f.write(b"NEW")
+            real = ft.unique_output_path
+            calls = {"n": 0}
+
+            def racy(output_dir, name):  # 1st answer is stale: the name was just taken
+                calls["n"] += 1
+                return existing if calls["n"] == 1 else real(output_dir, name)
+
+            ft.unique_output_path = racy
+            try:
+                final = ft.promote_unique(staging, d, "out.bin")
+            finally:
+                ft.unique_output_path = real
+            self.assertEqual(final, os.path.join(d, "out_1.bin"))
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"OLD", "existing file was clobbered")
+            with open(final, "rb") as f:
+                self.assertEqual(f.read(), b"NEW")
+            self.assertFalse(os.path.exists(staging))
+
+    def test_cut_just_before_rename_leaves_no_final(self):
+        """Power cut at the very last step: the final name never appears and
+        the staging file still holds every byte."""
+        import ptac.app.file_transfer as ft
+        with tempfile.TemporaryDirectory() as d:
+            staging = os.path.join(d, "s.part.out")
+            with open(staging, "wb") as f:
+                f.write(b"all-the-bytes")
+
+            def cut(*a, **k):
+                raise KeyboardInterrupt("power cut")
+
+            orig_link, orig_replace = ft.os.link, ft.os.replace
+            ft.os.link = ft.os.replace = cut
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    ft.promote_unique(staging, d, "out.bin")
+            finally:
+                ft.os.link, ft.os.replace = orig_link, orig_replace
+            self.assertFalse(os.path.exists(os.path.join(d, "out.bin")))
+            with open(staging, "rb") as f:
+                self.assertEqual(f.read(), b"all-the-bytes")
+
+    def test_decompress_file_streams_with_bounded_ram(self):
+        """Streaming decompress+hash: peak Python allocation stays O(chunk),
+        not O(file) — the same bound for a 1 MiB and an 8 MiB file."""
+        import tracemalloc
+        from ptac.app.file_transfer import compress, decompress_file
+        peaks = []
+        with tempfile.TemporaryDirectory() as d:
+            for mib in (1, 8):
+                data = os.urandom(256 * 1024) * (4 * mib)  # compressible, mib MiB
+                src = os.path.join(d, f"{mib}.lz4")
+                with open(src, "wb") as f:
+                    f.write(compress(data))
+                del data
+                h = hashlib.sha256()
+                tracemalloc.start()
+                n = decompress_file(src, os.path.join(d, f"{mib}.out"), "lz4",
+                                    max_size=mib << 20, updaters=(h,))
+                peaks.append(tracemalloc.get_traced_memory()[1])
+                tracemalloc.stop()
+                self.assertEqual(n, mib << 20)
+                with open(os.path.join(d, f"{mib}.out"), "rb") as f:
+                    self.assertEqual(hashlib.sha256(f.read()).hexdigest(), h.hexdigest())
+        self.assertLess(peaks[1], 1 << 20, f"peak {peaks[1]} B scales with the file")
+        self.assertLess(peaks[1], peaks[0] * 2 + (256 << 10))
+
+    def test_decompress_file_rejects_bomb_and_truncation(self):
+        from ptac.app.file_transfer import compress, decompress_file
+        from ptac.exceptions import CompressionError
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "c.lz4")
+            blob = compress(b"Z" * 100_000)
+            with open(src, "wb") as f:
+                f.write(blob)
+            with self.assertRaises(IntegrityError):  # inflates past declared size
+                decompress_file(src, os.path.join(d, "o"), "lz4", max_size=1000)
+            with open(src, "wb") as f:
+                f.write(blob[: len(blob) // 2])
+            with self.assertRaises(CompressionError):
+                decompress_file(src, os.path.join(d, "o"), "lz4", max_size=100_000)
+
+    def test_block_map_and_part_after_cut(self):
+        """N chunks expected, cut after 0,1,2,4 arrive: the block map names
+        exactly those, and the .part holds them at their offsets."""
+        from ptac.app.file_transfer import ChunkFileSink
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+        from ptac.exceptions import TransportError as PTACTransportError
+
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def send(b): pass
+        async def recv(t): return await asyncio.wait_for(q.get(), timeout=t / 1000)
+
+        rx = SelectiveRepeatARQ(send, recv, window_size=8, ack_timeout=0.2)
+        chunk = 10
+        with tempfile.TemporaryDirectory() as d:
+            part = os.path.join(d, "sid.part")
+            sink = ChunkFileSink(part, "", chunk_size=chunk)
+
+            async def run():
+                for s in (0, 1, 2, 4):
+                    await q.put(ARQFrame(FrameType.DATA, s, bytes([65 + s]) * chunk, "sid").to_bytes())
+                with self.assertRaises(PTACTransportError):  # sender died
+                    await rx.receive(timeout_per_frame=0.2, max_consecutive_timeouts=2,
+                                     session_id="sid", expected_total=6, on_chunk=sink.write_chunk)
+
+            asyncio.run(run())
+            sink.abort()
+            bm = rx.received_block_map()
+            got = [s for s in range(6) if bm[s >> 3] & (1 << (s & 7))]
+            self.assertEqual(got, [0, 1, 2, 4])
+            self.assertEqual(rx._recv_buffer, {}, "sink path must not keep chunks in RAM")
+            with open(part, "rb") as f:
+                blob = f.read()
+            self.assertEqual(len(blob), 5 * chunk)
+            self.assertEqual(blob[:3 * chunk], b"A" * chunk + b"B" * chunk + b"C" * chunk)
+            self.assertEqual(blob[4 * chunk:], b"E" * chunk)
+
+    def _nodes(self, tmpdir, **kw):
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        a, b = create_loopback_pair()
+        tx = ptac_main.PTACNode(radio=a, db_path=":memory:", receive_dir=tmpdir, **kw)
+        rx = ptac_main.PTACNode(radio=b, db_path=":memory:", receive_dir=tmpdir, **kw)
+        return tx, rx, a, b
+
+    def test_rf_cut_keeps_part_and_never_creates_final(self):
+        """Integration: the sender goes off-air after K DATA frames.  The RX
+        fails, the .part holds exactly the first K chunks, no final name."""
+        K = 4
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            node_tx, node_rx, a, b = self._nodes(tmpdir, compression="none")
+            content = os.urandom(PAYLOAD_MAX_SIZE * 10)
+            src = os.path.join(tmpdir, "cut.bin")
+            with open(src, "wb") as f:
+                f.write(content)
+            from ptac.transport.arq import ARQFrame
+            raw = node_tx._radio_send
+
+            async def off_air_after_k(data):
+                f = ARQFrame.from_bytes(data)
+                if f.frame_type == FrameType.DATA and f.seq >= K:
+                    return  # RF cut
+                await raw(data)
+
+            node_tx._radio_send = off_air_after_k
+
+            async def run():
+                await a.initialize()
+                await b.initialize()
+                tx = asyncio.create_task(node_tx.send_file(src))
+                try:
+                    with self.assertRaises(Exception):
+                        await node_rx.receive_file(output_dir=out, timeout_s=4.0)
+                finally:
+                    tx.cancel()
+                    await asyncio.gather(tx, return_exceptions=True)
+
+            try:
+                asyncio.run(run())
+                left = os.listdir(out)
+                self.assertEqual(len(left), 1, left)
+                self.assertTrue(left[0].endswith(".part"))
+                with open(os.path.join(out, left[0]), "rb") as f:
+                    self.assertEqual(f.read(), content[: K * PAYLOAD_MAX_SIZE])
+                self.assertEqual([s.status for s in node_rx.session_mgr.list_sessions()], ["failed"])
+            finally:
+                node_tx.close()
+                node_rx.close()
+
+    def test_concurrent_same_name_sessions_and_no_residue(self):
+        """Two pairs deliver the same file name into one directory at the same
+        time: per-session staging keeps them apart, both arrive intact under
+        distinct names, and no .part/.out residue is left."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = os.path.join(tmpdir, "out")
+            pairs = [self._nodes(tmpdir) for _ in range(2)]
+            contents = [os.urandom(3000), os.urandom(3000)]
+            srcs = []
+            for i, c in enumerate(contents):
+                os.makedirs(os.path.join(tmpdir, str(i)))
+                srcs.append(os.path.join(tmpdir, str(i), "same.bin"))
+                with open(srcs[-1], "wb") as f:
+                    f.write(c)
+
+            async def run():
+                jobs = []
+                for (tx, rx, a, b), src in zip(pairs, srcs):
+                    await a.initialize()
+                    await b.initialize()
+                    jobs += [tx.send_file(src), rx.receive_file(output_dir=out, timeout_s=15.0)]
+                return await asyncio.gather(*jobs)
+
+            try:
+                res = asyncio.run(run())
+                paths = [res[1], res[3]]
+                self.assertNotEqual(paths[0], paths[1])
+                for p, c in zip(paths, contents):
+                    with open(p, "rb") as f:
+                        self.assertEqual(f.read(), c)
+                self.assertEqual(sorted(os.listdir(out)), ["same.bin", "same_1.bin"])
+            finally:
+                for tx, rx, _, _ in pairs:
+                    tx.close()
+                    rx.close()
+
+    def test_arq_sink_receives_out_of_order_and_tracks_block_map(self):
+        """arq.receive(on_chunk=...) streams chunks out of order and sets the bitmap."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+        from ptac.exceptions import ARQTimeoutError
+
+        tx_q, rx_q = asyncio.Queue(), asyncio.Queue()
+
+        async def send_rx(data):  # RX → TX (ACKs)
+            await rx_q.put(data)
+
+        async def recv_rx(timeout_ms):
+            try:
+                return await asyncio.wait_for(tx_q.get(), timeout=timeout_ms / 1000)
+            except asyncio.TimeoutError:
+                raise ARQTimeoutError("timeout")
+
+        rx = SelectiveRepeatARQ(
+            send_callback=send_rx, recv_callback=recv_rx,
+            window_size=8, ack_timeout=1.0,
+        )
+        written: dict[int, bytes] = {}
+
+        async def feed():
+            # Deliver 0,1,3,4 then 2 (gap filled late), out of contiguity order.
+            for seq in (0, 1, 3, 4, 2):
+                frame = ARQFrame(FrameType.DATA, seq, b"P%03d" % seq, session_id="s")
+                await tx_q.put(frame.to_bytes())
+            # Then FILE_END to complete.
+            await tx_q.put(ARQFrame(FrameType.FILE_END, 5, b"", session_id="s").to_bytes())
+
+        async def run():
+            feeder = asyncio.create_task(feed())
+            result = await rx.receive(
+                timeout_per_frame=2.0, session_id="s", expected_total=5,
+                on_chunk=lambda seq, payload: written.__setitem__(seq, payload),
+            )
+            await feeder
+            return result
+
+        result = asyncio.run(run())
+        self.assertEqual(result, [], "sink path returns no in-RAM list")
+        self.assertEqual(set(written), {0, 1, 2, 3, 4})
+        self.assertEqual(written[2], b"P002")
+        # Block map reports exactly the accepted seqs.
+        bm = rx.received_block_map()
+        for seq in range(5):
+            self.assertTrue(bm[seq >> 3] & (1 << (seq & 7)), f"seq {seq} missing from map")
+
+
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Card #72 — Reactive gap NACK
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCard72GapNack(unittest.TestCase):
+    """Reactive gap NACK: payload codec, RX idle timer, TX multi-gap repair."""
+
+    def test_gap_nack_payload_round_trip(self):
+        from ptac.transport.arq import encode_gap_nack, parse_gap_nack
+        self.assertEqual(parse_gap_nack(encode_gap_nack([2, 5, 7])), [2, 5, 7])
+        # Dedup preserved on encode.
+        self.assertEqual(parse_gap_nack(encode_gap_nack([3, 3, 3])), [3])
+
+    def test_gap_nack_parse_is_hardened(self):
+        """Malformed/legacy/truncated payloads yield [] — never raise."""
+        from ptac.transport.arq import parse_gap_nack, encode_gap_nack
+        self.assertEqual(parse_gap_nack(b""), [])
+        self.assertEqual(parse_gap_nack(b"OOO"), [])            # legacy window-NACK
+        self.assertEqual(parse_gap_nack(b"G\x05\x00\x02"), [])  # claims 5, has 1
+        self.assertEqual(parse_gap_nack(b"\xffnonsense"), [])
+        # A valid prefix with trailing junk still parses exactly `count` seqs.
+        self.assertEqual(parse_gap_nack(encode_gap_nack([9]) + b"junk"), [9])
+
+    def _make_rx(self):
+        """A receiver whose outbound frames are captured in a list."""
+        from ptac.transport.arq import SelectiveRepeatARQ
+        from ptac.exceptions import ARQTimeoutError
+        sent: list = []
+
+        async def send_rx(data):
+            sent.append(data)
+
+        async def recv_rx(timeout_ms):
+            raise ARQTimeoutError("idle")
+
+        rx = SelectiveRepeatARQ(
+            send_callback=send_rx, recv_callback=recv_rx,
+            window_size=8, ack_timeout=1.0,
+        )
+        # Make the idle timer fire fast in tests.
+        rx._rx_nack_idle = 0.05
+        rx._rx_nack_min_interval = 0.0
+        return rx, sent
+
+    def test_rx_emits_gap_nack_for_internal_hole(self):
+        """Hole at seq 2 (have 0,1,3,4): RX names 2 after idle."""
+        from ptac.transport.arq import ARQFrame, parse_gap_nack
+        rx, sent = self._make_rx()
+
+        async def run():
+            for seq in (0, 1, 3, 4):
+                await rx._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"x", session_id="s"), 1.0
+                )
+            await asyncio.sleep(0.06)
+            await rx._maybe_send_gap_nack("s")
+
+        asyncio.run(run())
+        nacks = [ARQFrame.from_bytes(d) for d in sent
+                 if ARQFrame.from_bytes(d).frame_type == FrameType.NACK]
+        self.assertTrue(nacks, "RX must emit a gap NACK for an internal hole")
+        self.assertIn(2, parse_gap_nack(nacks[-1].payload))
+        self.assertNotIn(0, parse_gap_nack(nacks[-1].payload))
+
+    def test_no_advance_invariant_timer_keyed_to_contiguity(self):
+        """The most important test: repeated in-window traffic that does NOT
+        fill the hole must still let the NACK fire — the idle timer keys off
+        contiguity advance, not frame arrival."""
+        from ptac.transport.arq import ARQFrame
+        rx, sent = self._make_rx()
+
+        async def run():
+            await rx._process_received_frame(
+                ARQFrame(FrameType.DATA, 0, b"x", session_id="s"), 1.0
+            )  # expected advances to 1 — hole at 1
+            fired = False
+            for _ in range(6):
+                for seq in (3, 4, 5, 6, 7):
+                    await rx._process_received_frame(
+                        ARQFrame(FrameType.DATA, seq, b"x", session_id="s"), 1.0
+                    )
+                await asyncio.sleep(0.02)
+                before = rx.nacks_sent
+                await rx._maybe_send_gap_nack("s")
+                if rx.nacks_sent > before:
+                    fired = True
+            return fired
+
+        self.assertTrue(asyncio.run(run()),
+                        "NACK must fire despite continuous non-advancing traffic")
+
+    def test_no_nack_when_progress_is_clean(self):
+        """A transfer advancing contiguously emits no gap NACK."""
+        from ptac.transport.arq import ARQFrame
+        rx, sent = self._make_rx()
+
+        async def run():
+            for seq in range(5):  # fully contiguous
+                await rx._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"x", session_id="s"), 1.0
+                )
+                await asyncio.sleep(0.02)
+                await rx._maybe_send_gap_nack("s")
+
+        asyncio.run(run())
+        self.assertEqual(rx.nacks_sent, 0, "no hole \u21d2 no reactive NACK")
+
+    def test_rx_nack_budget_bounds_storm(self):
+        """RX stops emitting once the per-session budget is spent."""
+        from ptac.transport.arq import ARQFrame
+        rx, sent = self._make_rx()
+        rx._rx_nack_budget = 2
+
+        async def run():
+            await rx._process_received_frame(
+                ARQFrame(FrameType.DATA, 0, b"x", session_id="s"), 1.0
+            )
+            await rx._process_received_frame(
+                ARQFrame(FrameType.DATA, 2, b"x", session_id="s"), 1.0
+            )  # hole at 1
+            for _ in range(6):
+                await asyncio.sleep(0.02)
+                await rx._maybe_send_gap_nack("s")
+
+        asyncio.run(run())
+        self.assertEqual(rx.nacks_sent, 2, "budget must cap reactive NACKs")
+
+    def test_rx_names_every_hole(self):
+        """Holes at 2 and 5 (have 0,1,3,4,6,7): one NACK names both."""
+        from ptac.transport.arq import ARQFrame, parse_gap_nack
+        rx, sent = self._make_rx()
+
+        async def run():
+            for seq in (0, 1, 3, 4, 6, 7):
+                await rx._process_received_frame(ARQFrame(FrameType.DATA, seq, b"x", "s"), 1.0)
+            await asyncio.sleep(0.06)
+            await rx._maybe_send_gap_nack("s")
+
+        asyncio.run(run())
+        nacks = [f for f in map(ARQFrame.from_bytes, sent) if f.frame_type == FrameType.NACK]
+        self.assertEqual(len(nacks), 1)
+        self.assertEqual(parse_gap_nack(nacks[0].payload), [2, 5])
+
+    def test_rx_nack_min_interval_rate_limit(self):
+        """Within the min interval a second NACK is suppressed."""
+        from ptac.transport.arq import ARQFrame
+        rx, _ = self._make_rx()
+        rx._rx_nack_min_interval = 10.0
+
+        async def run():
+            for seq in (0, 2):
+                await rx._process_received_frame(ARQFrame(FrameType.DATA, seq, b"x", "s"), 1.0)
+            for _ in range(4):
+                await asyncio.sleep(0.06)
+                await rx._maybe_send_gap_nack("s")
+
+        asyncio.run(run())
+        self.assertEqual(rx.nacks_sent, 1)
+
+    def test_budget_spent_falls_back_to_no_progress_budget(self):
+        """Hole, mute sender: RX spends its NACK budget, then the existing
+        no-progress budget ends the transfer — no infinite NACK loop."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+        q: asyncio.Queue = asyncio.Queue()
+        sent: list = []
+
+        async def send(b): sent.append(b)
+        async def recv(t): return await asyncio.wait_for(q.get(), timeout=t / 1000)
+
+        rx = SelectiveRepeatARQ(send, recv, window_size=8, ack_timeout=0.2)
+        rx._rx_nack_idle = 0.05
+        rx._rx_nack_min_interval = 0.0
+        orig_reset = rx.reset_session
+
+        def reset_with_small_budget():
+            orig_reset()
+            rx._rx_nack_budget = 2
+
+        rx.reset_session = reset_with_small_budget
+
+        async def run():
+            for seq in (0, 2):
+                await q.put(ARQFrame(FrameType.DATA, seq, b"x", "s").to_bytes())
+            with self.assertRaises(TransportError):
+                await rx.receive(timeout_per_frame=0.1, max_consecutive_timeouts=8,
+                                 session_id="s", expected_total=4)
+
+        asyncio.run(run())
+        self.assertEqual(rx.nacks_sent, 2)
+
+    def test_duplicate_seqs_in_nack_retransmit_once(self):
+        """A NACK listing the same seq many times must not burn its retry
+        budget: each outstanding seq is retransmitted at most once per NACK."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+
+        async def recv_tx(timeout_ms):
+            from ptac.exceptions import ARQTimeoutError
+            raise ARQTimeoutError("idle")
+
+        resent: list = []
+
+        async def send_tx(data):
+            resent.append(ARQFrame.from_bytes(data).seq)
+
+        tx = SelectiveRepeatARQ(send_callback=send_tx, recv_callback=recv_tx,
+                                window_size=8, ack_timeout=1.0, max_retries=3)
+        tx._outstanding[2] = (ARQFrame(FrameType.DATA, 2, b"d", "s"), 0, 0.0)
+        hostile = b"G\x05" + struct.pack(">H", 2) * 5
+        asyncio.run(tx._handle_nack(2, hostile))
+        self.assertEqual(resent, [2])
+        self.assertIsNone(tx._error)
+
+    def test_single_loss_repaired_by_nack_before_rto(self):
+        """End to end over a queue link: DATA seq 2 is lost once.  The RX's
+        gap NACK gets it back well before the sender's own RTO, and only seq 2
+        is retransmitted."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+        from ptac.exceptions import ARQTimeoutError
+
+        async def run():
+            to_rx: asyncio.Queue = asyncio.Queue()
+            to_tx: asyncio.Queue = asyncio.Queue()
+            seen = {}
+
+            async def tx_send(b):
+                f = ARQFrame.from_bytes(b)
+                if f.frame_type == FrameType.DATA:
+                    seen[f.seq] = seen.get(f.seq, 0) + 1
+                    if f.seq == 2 and seen[2] == 1:
+                        return  # lost on air
+                    if f.seq == 2:
+                        seen["repair_at"] = time.monotonic()
+                await to_rx.put(b)
+
+            async def rx_send(b): await to_tx.put(b)
+
+            def recv_from(q):
+                async def recv(t):
+                    try:
+                        return await asyncio.wait_for(q.get(), timeout=t / 1000)
+                    except asyncio.TimeoutError:
+                        raise ARQTimeoutError("idle")
+                return recv
+
+            tx = SelectiveRepeatARQ(tx_send, recv_from(to_tx), window_size=8, ack_timeout=3.0)
+            rx = SelectiveRepeatARQ(rx_send, recv_from(to_rx), window_size=8, ack_timeout=3.0)
+            rx._rx_nack_idle = 0.1
+            payloads = [b"p%d" % i for i in range(6)]
+            t0 = time.monotonic()
+            send = asyncio.create_task(tx.send(payloads, session_id="s"))
+            got = await rx.receive(timeout_per_frame=0.05, max_consecutive_timeouts=200,
+                                   session_id="s", expected_total=6)
+            await asyncio.wait_for(send, timeout=30)
+            elapsed = seen.pop("repair_at") - t0  # not receive(): it lingers for FILE_END
+            return got, payloads, seen, elapsed, tx.nacks_received
+
+        got, payloads, seen, elapsed, nacks = asyncio.run(run())
+        self.assertEqual(got, payloads)
+        self.assertEqual({s for s, n in seen.items() if n > 1}, {2}, seen)
+        self.assertGreaterEqual(nacks, 1)
+        self.assertLess(elapsed, 3.0, "repair waited for the RTO instead of the NACK")
+
+    def test_tx_handles_multi_gap_nack_in_one_pass(self):
+        """One NACK naming 2 and 5 repairs both without any RTO: 2 goes out at
+        once, 5 on the very next ACK (clocked, never a back-to-back burst)."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ, encode_gap_nack
+        from ptac.exceptions import ARQTimeoutError
+
+        inbox = [ARQFrame(FrameType.NACK, 2, encode_gap_nack([2, 5]), "s"),
+                 ARQFrame(FrameType.ACK, 0, b"OK", "s")]
+
+        async def recv_tx(timeout_ms):
+            if inbox:
+                return inbox.pop(0).to_bytes()
+            await asyncio.sleep(timeout_ms / 1000)
+            raise ARQTimeoutError("idle")
+
+        resent: list = []
+
+        async def send_tx(data):
+            resent.append(ARQFrame.from_bytes(data).seq)
+            if len(resent) == 1:
+                self.assertEqual(len(inbox), 1, "5 must wait for the ACK, not burst")
+
+        tx = SelectiveRepeatARQ(send_callback=send_tx, recv_callback=recv_tx,
+                                window_size=8, ack_timeout=10.0)
+        for seq in (0, 2, 5):
+            tx._outstanding[seq] = (ARQFrame(FrameType.DATA, seq, b"d", "s"), 0, time.monotonic())
+        tx._send_started_at = time.monotonic()
+
+        async def run():
+            listener = asyncio.create_task(tx._ack_listener(99, "s"))
+            await asyncio.sleep(0.3)  # ≪ the 10 s RTO
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+        asyncio.run(run())
+        self.assertEqual(resent, [2, 5], "both gaps repaired, lowest first, no RTO")
+        self.assertEqual(tx.nacks_received, 1)
+
+    def test_rx_idle_timer_not_quantised_by_timeout_per_frame(self):
+        """Production listens 10 s per receive call.  With a hole pending, the
+        RX must still NACK after ~ARQ_RX_NACK_IDLE_MS, not after 10 s."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ
+        from ptac.exceptions import ARQTimeoutError
+        q: asyncio.Queue = asyncio.Queue()
+        sent: list = []
+
+        async def send(b): sent.append(b)
+
+        async def recv(t):
+            try:
+                return await asyncio.wait_for(q.get(), timeout=t / 1000)
+            except asyncio.TimeoutError:
+                raise ARQTimeoutError("idle")
+
+        rx = SelectiveRepeatARQ(send, recv, window_size=8, ack_timeout=1.0)
+        rx._rx_nack_idle = 0.2
+
+        async def run():
+            for seq in (0, 2):
+                await q.put(ARQFrame(FrameType.DATA, seq, b"x", "s").to_bytes())
+            task = asyncio.create_task(rx.receive(timeout_per_frame=10.0, session_id="s",
+                                                  expected_total=4))
+            await asyncio.sleep(1.0)
+            n = rx.nacks_sent
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return n
+
+        self.assertGreaterEqual(asyncio.run(run()), 1)
+
+    def test_e2e_degraded_half_duplex_channel(self):
+        """Integration: 10% frame loss on a half-duplex shared medium.  The
+        transfer completes with SHA-256 verified and no max-retries death,
+        and the repairs come from gap NACKs."""
+        import random
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        random.seed(72)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            a, b = create_loopback_pair(error_rate=0.1, half_duplex=True, latency_ms=2)
+            tx = ptac_main.PTACNode(radio=a, db_path=":memory:", compression="none", receive_dir=tmpdir)
+            rx = ptac_main.PTACNode(radio=b, db_path=":memory:", compression="none", receive_dir=tmpdir)
+            content = os.urandom(3000)
+            src = os.path.join(tmpdir, "deg.bin")
+            with open(src, "wb") as f:
+                f.write(content)
+
+            async def run():
+                await a.initialize()
+                await b.initialize()
+                return await asyncio.gather(
+                    tx.send_file(src), rx.receive_file(output_dir=tmpdir, timeout_s=120.0)
+                )
+
+            try:
+                metrics, out = asyncio.run(run())
+                with open(out, "rb") as f:
+                    self.assertEqual(hashlib.sha256(f.read()).digest(), hashlib.sha256(content).digest())
+                self.assertGreater(metrics.nacks_received, 0)
+                self.assertGreater(rx.session_mgr.get_metrics(metrics.session_id).nacks_sent, 0)
+            finally:
+                tx.close()
+                rx.close()
+
+    def test_tx_ignores_nacked_seqs_not_outstanding(self):
+        """A NACK naming already-acked/bogus seqs retransmits nothing, no crash."""
+        from ptac.transport.arq import ARQFrame, SelectiveRepeatARQ, encode_gap_nack
+
+        async def recv_tx(timeout_ms):
+            from ptac.exceptions import ARQTimeoutError
+            raise ARQTimeoutError("idle")
+
+        resent: list = []
+
+        async def send_tx(data):
+            resent.append(data)
+
+        tx = SelectiveRepeatARQ(send_callback=send_tx, recv_callback=recv_tx,
+                                window_size=8, ack_timeout=1.0)
+
+        async def run():
+            await tx._handle_nack(0, encode_gap_nack([99, 100]))
+
+        asyncio.run(run())
+        self.assertEqual(resent, [], "no retransmission for unknown seqs")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

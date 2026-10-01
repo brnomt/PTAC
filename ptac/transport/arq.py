@@ -25,6 +25,9 @@ from ptac.config import (
     ARQ_FILE_END_MAX_RETRIES,
     ARQ_FLOW_EWMA_ALPHA,
     ARQ_MAX_RETRIES,
+    ARQ_NACK_MAX_PER_SESSION,
+    ARQ_NACK_MIN_INTERVAL_MS,
+    ARQ_RX_NACK_IDLE_MS,
     ARQ_SESSION_TIMEOUT_S,
     ARQ_WINDOW_SIZE,
     PAYLOAD_MAX_SIZE,
@@ -63,6 +66,57 @@ def seq_before(a: int, b: int) -> bool:
 def seq_diff(a: int, b: int) -> int:
     """Return (a - b) mod 65536."""
     return (a - b) & 0xFFFF
+
+
+# =====================================================================
+#  Gap-NACK payload codec (card #72)
+# =====================================================================
+#
+# A gap NACK names the exact seqs the receiver is still missing, so the
+# sender can retransmit all of them in one pass instead of paying one RTO
+# per hole.  Payload wire format (fits easily in PAYLOAD_MAX_SIZE):
+#
+#     b"G" [count:1] [seq:2 BE] × count
+#
+# The legacy window-violation NACK (payload b"OOO", seq=expected) is left
+# untouched; _parse_gap_nack simply returns [] for it, so an old peer keeps
+# the old behaviour.
+
+_NACK_GAP_TAG = b"G"
+_NACK_MAX_SEQS = 60  # 1 + 1 + 60*2 = 122 B ≤ PAYLOAD_MAX_SIZE (138)
+
+
+def encode_gap_nack(missing: list[int]) -> bytes:
+    """Encode a list of missing seqs as a gap-NACK payload (capped, deduped)."""
+    seen: list[int] = []
+    for s in missing:
+        s &= 0xFFFF
+        if s not in seen:
+            seen.append(s)
+        if len(seen) >= _NACK_MAX_SEQS:
+            break
+    return _NACK_GAP_TAG + struct.pack("B", len(seen)) + b"".join(
+        struct.pack(">H", s) for s in seen
+    )
+
+
+def parse_gap_nack(payload: bytes) -> list[int]:
+    """Parse a gap-NACK payload into a list of seqs; [] if not a gap NACK.
+
+    Hardened: a malformed/truncated/legacy payload yields an empty list rather
+    than raising, so a corrupt NACK can never crash the sender or inject
+    arbitrary retransmissions beyond what the bytes literally encode.
+    """
+    if len(payload) < 2 or payload[:1] != _NACK_GAP_TAG:
+        return []
+    count = payload[1]
+    body = payload[2:]
+    if len(body) < count * 2:
+        return []  # truncated — ignore rather than guess
+    out: list[int] = []
+    for i in range(count):
+        out.append(struct.unpack(">H", body[i * 2 : i * 2 + 2])[0])
+    return out
 
 
 # =====================================================================
@@ -222,22 +276,98 @@ class SelectiveRepeatARQ:
         self._acked: set[int] = set()
         self._send_done = asyncio.Event()
         self._error: Optional[Exception] = None
+        # Seqs the receiver explicitly asked for via a gap NACK (card #72).
+        # _retransmit_expired serves these first — fresher, more specific
+        # information than the sender's own local RTO timer.
+        self._nack_requested: set[int] = set()
 
         # Receiver state
         self._recv_expected = 0  # Next expected in-order seq
         self._recv_buffer: dict[int, ARQFrame] = {}  # out-of-order buffer
         self._recv_done = asyncio.Event()
         self._total_frames = -1  # Set when FILE_END received
+        # Chunk sink (card #73): when a sink is active, accepted DATA payloads
+        # are written out by seq offset instead of held in _recv_buffer, so RX
+        # RAM is bounded by the window, not the file size.  The bitmap records
+        # which seqs were accepted (one bit per seq) for partial preservation.
+        self._on_chunk: Optional[Callable[[int, bytes], None]] = None
+        self._recv_block_map = bytearray()  # bit seq set ⇒ chunk accepted
+        self._recv_count = 0                # set bits in the map (O(1) progress)
+        self._recv_max_seq = -1             # highest accepted seq (for .part len)
+        # Reactive gap-NACK state (card #72)
+        self._rx_nack_idle = ARQ_RX_NACK_IDLE_MS / 1000.0
+        self._rx_nack_min_interval = ARQ_NACK_MIN_INTERVAL_MS / 1000.0
+        self._rx_nack_budget = ARQ_NACK_MAX_PER_SESSION
+        self._last_contiguity_advance = 0.0  # monotonic time of last _recv_expected change
+        self._last_nack_sent = 0.0
 
         # Metrics
         self.frames_sent: int = 0
         self.frames_acked: int = 0
         self.frames_retransmitted: int = 0
+        self.nacks_sent: int = 0      # gap NACKs this RX emitted (card #72)
+        self.nacks_received: int = 0  # gap NACKs this TX acted on (card #72)
+        # Frames dropped because they carried another session's id (card #71).
+        # Non-zero means another pair is talking on our frequency.
+        self.frames_foreign_dropped: int = 0
+        self._foreign_logged = False
 
         # Session state machine
         self._session_state = SessionState.IDLE
         self._file_end_seq = 0  # seq of FILE_END / FILE_ACK (BUG-38)
         self._rx_session_id = ""  # last accepted RX session_id (BUG-38)
+        self._file_end_session_id = ""  # session of the accepted FILE_END
+
+    def reset_session(self) -> None:
+        """Session boundary hook (card #71): drop every piece of per-session state.
+
+        Called at the start of :meth:`send` and :meth:`receive`, so an instance
+        reused across transfers can never hand one session's buffered chunks,
+        outstanding frames, FILE_END id or counters to the next.
+        """
+        self._send_base = 0
+        self._next_seq = 0
+        self._outstanding.clear()
+        self._acked.clear()
+        self._nack_requested.clear()
+        self._send_done.clear()
+        self._error = None
+        self._recv_expected = 0
+        self._recv_buffer.clear()
+        self._recv_done.clear()
+        self._total_frames = -1
+        self._on_chunk = None
+        self._recv_block_map = bytearray()
+        self._recv_count = 0
+        self._recv_max_seq = -1
+        self._rx_nack_budget = ARQ_NACK_MAX_PER_SESSION
+        self._last_contiguity_advance = time.monotonic()
+        self._last_nack_sent = 0.0
+        self.frames_sent = 0
+        self.frames_acked = 0
+        self.frames_retransmitted = 0
+        self.nacks_sent = 0
+        self.nacks_received = 0
+        self.frames_foreign_dropped = 0
+        self._foreign_logged = False
+        self._session_state = SessionState.IDLE
+        self._file_end_seq = 0
+        self._rx_session_id = ""
+        self._file_end_session_id = ""
+
+    def _drop_foreign(self, frame: "ARQFrame", where: str) -> None:
+        """Count a frame from another session; INFO once per session, then DEBUG."""
+        self.frames_foreign_dropped += 1
+        if not self._foreign_logged:
+            self._foreign_logged = True
+            logger.info(
+                "Foreign session %s… on the channel (%s seq=%d dropped %s) — "
+                "another pair shares this frequency",
+                frame.session_id[:16], frame.frame_type.name, frame.seq, where,
+            )
+        else:
+            logger.debug("Dropping %s seq=%d from foreign session (%s)",
+                         frame.frame_type.name, frame.seq, where)
 
     # ── Sender ────────────────────────────────────────────────────────
 
@@ -270,16 +400,8 @@ class SelectiveRepeatARQ:
                 f"space (max 65535) — increase PAYLOAD_MAX_SIZE or split "
                 f"the file"
             )
+        self.reset_session()
         self._total_frames = total
-        self._send_base = 0
-        self._next_seq = 0
-        self._outstanding.clear()
-        self._acked.clear()
-        self.frames_sent = 0
-        self.frames_acked = 0
-        self.frames_retransmitted = 0
-        self._send_done.clear()
-        self._error = None
         self._session_state = SessionState.TX_DATA
         self._send_started_at = time.monotonic()
 
@@ -397,10 +519,7 @@ class SelectiveRepeatARQ:
                     continue
                 # BUG-23: never accept control frames from another session
                 if ack.session_id != session_id:
-                    logger.debug(
-                        "Ignoring %s from foreign session while awaiting FILE_ACK",
-                        ack.frame_type.name,
-                    )
+                    self._drop_foreign(ack, "awaiting FILE_ACK")
                     continue
                 if ack.frame_type == FrameType.FILE_ACK:
                     logger.debug("FILE_ACK received (FILE_END attempt %d)", attempt)
@@ -460,15 +579,16 @@ class SelectiveRepeatARQ:
                 # foreign ACK with a coincident seq would falsely retire an
                 # outstanding frame and leave a hole in the file.
                 if ack.session_id != session_id:
-                    logger.debug(
-                        "Ignoring %s seq=%d from foreign session",
-                        ack.frame_type.name, ack.seq,
-                    )
+                    self._drop_foreign(ack, "in ACK listener")
                     continue
                 if ack.frame_type in (FrameType.ACK, FrameType.FILE_ACK):
                     self._handle_ack(ack.seq, ack.payload)
+                    # The channel just went quiet for us: next pending repair.
+                    await self._serve_nack_requested()
+                    if self._error is not None:
+                        return
                 elif ack.frame_type == FrameType.NACK:
-                    await self._handle_nack(ack.seq)
+                    await self._handle_nack(ack.seq, ack.payload)
 
             if self.frames_acked >= total_frames:
                 self._send_done.set()
@@ -541,29 +661,71 @@ class SelectiveRepeatARQ:
             self._timeout_ceiling,
         )
 
-    async def _handle_nack(self, nack_seq: int) -> None:
-        """Process a received NACK — retransmit the frame immediately (BUG-26).
+    async def _handle_nack(self, nack_seq: int, payload: bytes = b"") -> None:
+        """Process a received NACK — retransmit immediately (BUG-26, card #72).
 
-        Previously this only zeroed the timestamp and waited for
-        :meth:`_retransmit_expired`, which runs solely on the ACK-listener
-        timeout branch — so under a steady stream of ACKs a NACKed frame
-        could wait up to 2×ack_timeout before going back on air.
+        Two payload shapes are honoured:
+
+        * **Gap NACK** (card #72): ``payload`` decodes to an explicit list of
+          missing seqs.  Every listed seq still outstanding goes into
+          ``_nack_requested``; the lowest is retransmitted now and the rest are
+          served one per incoming ACK (:meth:`_serve_nack_requested`), ahead of
+          any RTO pick.  K losses cost K round trips, not K RTOs — and the
+          repair is *not* sent as a back-to-back burst: on this half-duplex
+          link a burst collides with the receiver's own ACKs, the exact §2.6
+          livelock (measured in loopback half-duplex: bursting lost every
+          other repaired frame).
+        * **Legacy NACK** (``b"OOO"`` / empty): falls back to retransmitting the
+          single ``nack_seq`` from the header, preserving old-peer behaviour.
+
+        Parsing is hardened by :func:`parse_gap_nack`: a malformed, truncated or
+        out-of-window payload yields no retransmissions and never raises, so a
+        corrupt NACK cannot inject arbitrary traffic or crash the sender.
         """
-        if nack_seq not in self._outstanding:
+        gaps = parse_gap_nack(payload)
+        if gaps:
+            self.nacks_received += 1
+            # Only act on seqs we are actually still waiting to have ACKed —
+            # ignore anything outside _outstanding (dup, already-acked, bogus).
+            self._nack_requested.update(s for s in gaps if s in self._outstanding)
+            await self._serve_nack_requested()
             return
-        frame, retries, _ = self._outstanding[nack_seq]
+        # Legacy single-seq NACK
+        await self._retransmit_one(nack_seq)
+        if self._error is not None:
+            self._send_done.set()
+
+    async def _retransmit_one(self, seq: int) -> None:
+        """Retransmit a single outstanding frame now, honouring max_retries."""
+        if seq not in self._outstanding:
+            self._nack_requested.discard(seq)
+            return
+        frame, retries, _ = self._outstanding[seq]
         if retries >= self.max_retries:
             self._error = ARQMaxRetriesError(
-                f"Frame seq={nack_seq} exceeded max retries ({self.max_retries})"
+                f"Frame seq={seq} exceeded max retries ({self.max_retries})"
             )
-            self._send_done.set()
             return
-        self._outstanding[nack_seq] = (frame, retries + 1, time.monotonic())
+        self._outstanding[seq] = (frame, retries + 1, time.monotonic())
         self.frames_sent += 1
         self.frames_retransmitted += 1
-        logger.debug("NACK seq=%d — retransmitting now (attempt %d)",
-                     nack_seq, retries + 1)
+        self._nack_requested.discard(seq)
+        logger.debug("NACK/retransmit seq=%d (attempt %d)", seq, retries + 1)
         await self._send_frame_bytes(frame.to_bytes())
+
+    async def _serve_nack_requested(self) -> bool:
+        """Retransmit the lowest NACK-requested seq still outstanding, if any.
+
+        One frame per call, so repairs are clocked by the receiver's ACKs
+        instead of bursting into them.  Returns True if something was sent.
+        """
+        self._nack_requested &= set(self._outstanding)
+        if not self._nack_requested:
+            return False
+        await self._retransmit_one(min(self._nack_requested))
+        if self._error is not None:
+            self._send_done.set()
+        return True
 
     async def _retransmit_expired(self) -> None:
         """Retransmit the oldest frame whose timer expired — one per pass.
@@ -578,6 +740,10 @@ class SelectiveRepeatARQ:
         self-clocking rhythm that the healthy phase of a transfer runs at.
         """
         now = time.monotonic()
+        # Card #72: a frame the receiver explicitly NACKed is fresher, more
+        # specific information than our local RTO timer — serve it first.
+        if await self._serve_nack_requested():
+            return
         expired = sorted(
             (
                 (seq, frame, retries, sent_at)
@@ -612,19 +778,25 @@ class SelectiveRepeatARQ:
         self,
         timeout_per_frame: float = 5.0,
         max_consecutive_timeouts: int = 50,
-        session_id: str = "",
+        *,
+        session_id: str,
         expected_total: int = -1,
         defer_file_ack: bool = False,
+        on_chunk: Optional[Callable[[int, bytes], None]] = None,
     ) -> list[bytes]:
         """Receive frames using selective-repeat ARQ.
 
         Parameters
         ----------
         session_id : str
-            Active session to accept frames for (BUG-23).  Frames carrying
-            a different session id are dropped with a debug log, so two
-            TX/RX pairs sharing the frequency cannot contaminate each
-            other's reassembly buffer.  Empty string accepts any session.
+            Active session to accept frames for (BUG-23).  **Required and
+            non-empty** (card #71): frames carrying any other id are dropped
+            before they touch the buffer, generate an ACK or count as progress,
+            and are tallied in ``frames_foreign_dropped``.  There is no
+            "accept any session" mode — it used to be the default (``""``) and
+            was a configuration trap.  Every real caller already knows the id:
+            duplex RX adopts it from the SYN, simplex RX from FILE_META, both
+            before the data phase starts.
         expected_total : int
             Expected number of DATA chunks, derived by the caller from the
             FILE_META compressed size (``ceil(c / PAYLOAD_MAX_SIZE)``).
@@ -636,12 +808,21 @@ class SelectiveRepeatARQ:
             If True, do not send FILE_ACK (or linger) here.  The caller
             must invoke :meth:`acknowledge_file` after SHA-256 succeeds
             (BUG-38).  Default False keeps ARQ unit tests unchanged.
+        on_chunk : callable, optional
+            ``on_chunk(seq, payload)`` — when given (card #73), each accepted
+            DATA/FILE_DATA payload is handed to this sink the instant it is
+            accepted (even out of order) instead of being retained for the
+            ``list[bytes]`` return.  RX memory is then bounded by the window,
+            not the file size, and the sink (e.g. ``seek(seq*chunk)/write``)
+            keeps a crash-preservable partial on disk.  With a sink the return
+            value is an empty list — the data lives wherever the sink put it.
 
-        Returns in-order payloads as a list.
+        Returns in-order payloads as a list (empty when *on_chunk* is given).
         """
-        self._recv_expected = 0
-        self._recv_buffer.clear()
-        self._recv_done.clear()
+        if not session_id:
+            raise ValueError("receive() needs the bound session_id (card #71)")
+        self.reset_session()
+        self._on_chunk = on_chunk
         result: list[bytes] = []
         # Give progress reporting a real denominator from the start: the caller
         # derived it from FILE_META, so the receiver does not have to wait for
@@ -655,6 +836,7 @@ class SelectiveRepeatARQ:
         # and a dead sender would be masked indefinitely by a busy channel.
         progress_budget = timeout_per_frame * max_consecutive_timeouts
         last_progress = time.monotonic()
+        completed_without_end = False
 
         while True:
             # BUG-22 (RX defence): if every expected chunk is already
@@ -666,18 +848,34 @@ class SelectiveRepeatARQ:
                     "completing without waiting for FILE_END", expected_total,
                 )
                 self._file_end_seq = expected_total
+                completed_without_end = True
                 break
             if time.monotonic() - last_progress > progress_budget:
                 raise TransportError(
                     f"Receiver saw no progress for {progress_budget:.0f}s — "
                     f"sender may have died"
                 )
+            # Reactive gap NACK (card #72): if contiguity has not advanced for
+            # rx_nack_idle AND we are holding frames ahead of a hole, ask the
+            # sender for exactly the missing seqs — once per min-interval, up to
+            # the per-session budget.  The timer keys off _last_contiguity_advance
+            # (a change of _recv_expected), never off frame arrival, so a stream
+            # of buffered in-window frames that never fills the hole cannot keep
+            # resetting it (the invariant the card calls out).
+            await self._maybe_send_gap_nack(session_id)
             try:
                 # Do NOT wrap with wait_for(timeout=timeout_per_frame): that
                 # cancels the UART worker while the Pico is still in CMD_RX,
                 # releases the serial lock, and the next RX gets
                 # "No response for cmd=0x3" on both TX (ACK listen) and RX.
-                raw = await self._recv_async(int(timeout_per_frame * 1000))
+                # Card #72: while a gap NACK is pending, listen only until it is
+                # due — otherwise the idle timer has the resolution of one full
+                # timeout_per_frame (10 s in production), not ARQ_RX_NACK_IDLE_MS.
+                wait_s = timeout_per_frame
+                due = self._gap_nack_due()
+                if due is not None:
+                    wait_s = min(wait_s, max(0.05, due - time.monotonic()))
+                raw = await self._recv_async(int(wait_s * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 continue
             try:
@@ -690,11 +888,8 @@ class SelectiveRepeatARQ:
             # BUG-23: drop frames from other sessions sharing the channel.
             # Foreign traffic is NOT progress for this transfer — the
             # wall-clock budget above still bounds a dead sender.
-            if session_id and frame.session_id != session_id:
-                logger.debug(
-                    "Dropping %s seq=%d from foreign session",
-                    frame.frame_type.name, frame.seq,
-                )
+            if frame.session_id != session_id:
+                self._drop_foreign(frame, "in RX data loop")
                 continue
             last_progress = time.monotonic()
             self._rx_session_id = frame.session_id
@@ -784,10 +979,26 @@ class SelectiveRepeatARQ:
         # Without this, a single lost FILE_ACK would make the sender
         # exhaust its retries and fail a transfer the receiver has
         # already completed — the exact node-state desync BUG-22 reports.
+        if completed_without_end and expected_total > 0:
+            # The ACK for the frame that completed the file (often a gap-NACK
+            # repair, card #72) is the only one carrying the full cumulative
+            # mark.  If it is lost the sender waits a full adaptive RTO — which
+            # can outlast our linger — and dies on max retries with every byte
+            # already here (measured on SharedMedium).  Repeat it once, after a
+            # half-duplex turnaround so it does not collide with the sender.
+            await asyncio.sleep(self.FILE_ACK_TURNAROUND_S)
+            await self._send_frame_bytes(ARQFrame(
+                frame_type=FrameType.ACK, seq=(expected_total - 1) & 0xFFFF,
+                payload=self._ack_payload(), session_id=session_id,
+            ).to_bytes())
         if not defer_file_ack:
             await self._answer_file_end_retries(session_id)
 
-        # Assemble in-order payloads
+        # Assemble in-order payloads.  With a sink the data was already
+        # streamed out by seq (card #73) — nothing is retained in RAM, so the
+        # return is empty and the caller reads from wherever the sink wrote.
+        if self._on_chunk is not None:
+            return []
         seq = 0
         while seq in self._recv_buffer:
             result.append(self._recv_buffer[seq].payload)
@@ -812,7 +1023,7 @@ class SelectiveRepeatARQ:
         Then lingers to answer retransmitted FILE_ENDs, which is still the
         defence if this one is lost anyway.
         """
-        sid = session_id or getattr(self, "_file_end_session_id", "") or getattr(self, "_rx_session_id", "")
+        sid = session_id or self._file_end_session_id or self._rx_session_id
         await asyncio.sleep(self.FILE_ACK_TURNAROUND_S)
         await self._send_frame_bytes(
             ARQFrame(
@@ -852,6 +1063,22 @@ class SelectiveRepeatARQ:
             except TransportError:
                 continue
             if session_id and frame.session_id != session_id:
+                self._drop_foreign(frame, "in FILE_END linger")
+                continue
+            if frame.frame_type in (FrameType.DATA, FrameType.FILE_DATA):
+                # The sender lost our ACK for a late frame (typically the one a
+                # gap NACK just repaired) and is retransmitting it.  Re-ACK it,
+                # with the cumulative mark, or it never reaches FILE_END while
+                # we are still listening.
+                await self._send_frame_bytes(
+                    ARQFrame(
+                        frame_type=FrameType.ACK,
+                        seq=frame.seq,
+                        payload=self._ack_payload(),
+                        session_id=frame.session_id,
+                    ).to_bytes()
+                )
+                deadline = time.monotonic() + grace
                 continue
             if frame.frame_type != FrameType.FILE_END:
                 continue
@@ -884,18 +1111,69 @@ class SelectiveRepeatARQ:
         """
         return b"OK" + struct.pack("<H", self._recv_expected & 0xFFFF)
 
-    async def _process_received_frame(self, frame: ARQFrame, timeout: float) -> None:
-        """Process a received DATA/FILE_DATA frame, send ACK."""
-        # Buffer *before* acknowledging: the ACK reports how far we have got, so
-        # it has to account for this frame.  (It also means we never acknowledge
-        # a frame we have not stored.)
-        self._recv_buffer[frame.seq] = frame
-        logger.debug("RX seq=%d (expected=%d)", frame.seq, self._recv_expected)
-        self._report_progress(len(self._recv_buffer), self._total_frames)
+    def _mark_received(self, seq: int) -> None:
+        """Record *seq* as accepted in the block map (one bit per seq)."""
+        byte_i, bit_i = seq >> 3, seq & 7
+        if byte_i >= len(self._recv_block_map):
+            self._recv_block_map.extend(b"\x00" * (byte_i + 1 - len(self._recv_block_map)))
+        if not self._recv_block_map[byte_i] & (1 << bit_i):
+            self._recv_block_map[byte_i] |= 1 << bit_i
+            self._recv_count += 1
+        if seq > self._recv_max_seq:
+            self._recv_max_seq = seq
 
-        # Advance expected counter past any contiguous received frames
-        while self._recv_expected in self._recv_buffer:
+    def _is_received(self, seq: int) -> bool:
+        """True if *seq* has been accepted (works for both buffer and sink paths)."""
+        if self._on_chunk is not None:
+            byte_i, bit_i = seq >> 3, seq & 7
+            return byte_i < len(self._recv_block_map) and bool(
+                self._recv_block_map[byte_i] & (1 << bit_i)
+            )
+        return seq in self._recv_buffer
+
+    def received_block_map(self) -> bytearray:
+        """Return a copy of the received-chunk bitmap (card #73).
+
+        Bit *seq* is set when that chunk has been accepted.  Lets a caller
+        enumerate exactly which chunks a crash-interrupted ``.part`` contains.
+        """
+        return bytearray(self._recv_block_map)
+
+    async def _process_received_frame(self, frame: ARQFrame, timeout: float) -> None:
+        """Process a received DATA/FILE_DATA frame, send ACK.
+
+        With a chunk sink active (card #73) the payload is written out
+        immediately by seq — even out of order — and only a bitmap bit is kept,
+        so receiver RAM stays bounded by the window regardless of file size.
+        Without a sink the frame is buffered for the in-order ``list[bytes]``
+        return, exactly as before.
+        """
+        # Record acceptance *before* acknowledging: the ACK reports how far we
+        # have got, so it has to account for this frame.  (It also means we
+        # never acknowledge a frame we have not stored/written.)
+        if self._on_chunk is not None:
+            self._mark_received(frame.seq)
+            self._report_progress(self._recv_count, self._total_frames)
+            try:
+                self._on_chunk(frame.seq, frame.payload)
+            except Exception as exc:  # noqa: BLE001
+                # A sink write failure is a real data-loss risk, unlike a UI
+                # callback — surface it so the transfer fails loudly rather
+                # than silently ACKing a chunk that never reached disk.
+                raise TransportError(f"chunk sink failed at seq={frame.seq}: {exc}") from exc
+        else:
+            self._recv_buffer[frame.seq] = frame
+            self._report_progress(len(self._recv_buffer), self._total_frames)
+        logger.debug("RX seq=%d (expected=%d)", frame.seq, self._recv_expected)
+
+        # Advance expected counter past any contiguous accepted frames
+        advanced = False
+        while self._is_received(self._recv_expected):
             self._recv_expected += 1
+            advanced = True
+        if advanced:
+            # Contiguity moved — reset the gap-NACK idle timer (card #72).
+            self._last_contiguity_advance = time.monotonic()
 
         # Send ACK for this frame (even if out of order)
         ack = ARQFrame(
@@ -908,6 +1186,61 @@ class SelectiveRepeatARQ:
             await self._send(ack.to_bytes())
         else:
             self._send(ack.to_bytes())
+
+    def _missing_seqs(self) -> list[int]:
+        """Seqs the receiver is missing below its highest accepted seq.
+
+        A hole is any seq in ``[_recv_expected, highest_accepted)`` that has
+        not been accepted.  Only reported when something *ahead* of the hole
+        has arrived — otherwise the sender simply has not sent that far yet and
+        a NACK would be noise.  Works for both the buffer and the sink path.
+        """
+        if self._on_chunk is not None:
+            highest = self._recv_max_seq
+        else:
+            highest = max(self._recv_buffer) if self._recv_buffer else -1
+        if highest < self._recv_expected:
+            return []
+        return [s for s in range(self._recv_expected, highest) if not self._is_received(s)]
+
+    def _gap_nack_due(self) -> Optional[float]:
+        """Monotonic time the next gap NACK may fire, or None if none is pending."""
+        if self._rx_nack_budget <= 0 or not self._missing_seqs():
+            return None
+        return max(self._last_contiguity_advance + self._rx_nack_idle,
+                   self._last_nack_sent + self._rx_nack_min_interval)
+
+    async def _maybe_send_gap_nack(self, session_id: str) -> None:
+        """Emit a gap NACK if contiguity has stalled past the idle timeout.
+
+        Rate-limited (``_rx_nack_min_interval``) and bounded per session
+        (``_rx_nack_budget``) so the reactive NACK can never become the very
+        half-duplex NACK storm it exists to prevent — once the budget is spent
+        the receiver falls back on the existing no-progress budget.
+        """
+        now = time.monotonic()
+        due = self._gap_nack_due()
+        if due is None or now < due:
+            return
+        missing = self._missing_seqs()
+        nack = ARQFrame(
+            frame_type=FrameType.NACK,
+            seq=self._recv_expected,
+            payload=encode_gap_nack(missing),
+            session_id=session_id or self._rx_session_id,
+        )
+        await self._send_frame_bytes(nack.to_bytes())
+        # Jitter the next slot (interval × 1..1.5): two pairs sharing the
+        # frequency otherwise NACK in lockstep, their senders repair in lockstep
+        # and collide on every attempt until max retries (measured on
+        # SharedMedium) — the NACK twin of the BUG-23 RTO backoff.
+        self._last_nack_sent = now + random.uniform(0, 0.5) * self._rx_nack_min_interval
+        self._rx_nack_budget -= 1
+        self.nacks_sent += 1
+        logger.info(
+            "RX gap NACK: missing %s (budget left %d)",
+            missing[:8], self._rx_nack_budget,
+        )
 
     def _report_progress(self, done: int, total: int) -> None:
         """Fire the progress callback, never letting the UI break the transfer.
@@ -935,6 +1268,9 @@ class SelectiveRepeatARQ:
             "frames_sent": self.frames_sent,
             "frames_acked": self.frames_acked,
             "frames_retransmitted": self.frames_retransmitted,
+            "nacks_sent": self.nacks_sent,
+            "nacks_received": self.nacks_received,
+            "frames_foreign_dropped": self.frames_foreign_dropped,
             "window_size": self.window_size,
             "send_base": self._send_base,
             "next_seq": self._next_seq,
@@ -1076,7 +1412,7 @@ if __name__ == "__main__":
         )
 
         # Receiver collects frames and ACKs them
-        received = await receiver.receive(timeout_per_frame=5.0)
+        received = await receiver.receive(timeout_per_frame=5.0, session_id="test-session")
 
         await send_task
 

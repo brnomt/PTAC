@@ -119,6 +119,173 @@ def unique_output_path(output_dir: str, name: str) -> str:
 
 
 # =====================================================================
+#  Crash-safe staging sink (card #73)
+# =====================================================================
+
+
+class ChunkFileSink:
+    """Write ARQ chunks to a staging ``.part`` file by seq offset, then promote.
+
+    Card #73: a transfer used to be reassembled entirely in RAM and written to
+    the *final* name in one non-atomic ``open("wb").write()``.  A power cut at
+    95 % lost 100 % of the file and could leave a truncated file under the real
+    name.  This sink instead:
+
+    * writes each accepted chunk at ``seq * chunk_size`` (so out-of-order and
+      resumed-after-gap writes land in the right place) into a staging file;
+    * on :meth:`promote` ``flush()`` + ``os.fsync()`` the data and directory,
+      then ``os.replace`` the staging file onto the final path — atomic within
+      one POSIX filesystem;
+    * on :meth:`abort`/crash leaves the ``.part`` intact for inspection, never a
+      truncated final file.
+
+    The stream written here is the *compressed* payload (the wire format is
+    unchanged); the caller decompresses the promoted file.  ``chunk_size`` must
+    be the fixed fragment size the sender used for every chunk but the last
+    (``PAYLOAD_MAX_SIZE``), so seq→offset addressing is exact.
+    """
+
+    def __init__(self, staging_path: str, final_path: str, chunk_size: int) -> None:
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be >= 1")
+        self.staging_path = staging_path
+        self.final_path = final_path
+        self.chunk_size = chunk_size
+        self._f = open(staging_path, "wb")
+        self._max_end = 0  # highest byte offset written (logical length)
+
+    def write_chunk(self, seq: int, payload: bytes) -> None:
+        """Write *payload* at ``seq * chunk_size`` (idempotent per seq)."""
+        offset = seq * self.chunk_size
+        self._f.seek(offset)
+        self._f.write(payload)
+        self._max_end = max(self._max_end, offset + len(payload))
+
+    def promote(self) -> str:
+        """fsync the staged bytes and atomically rename onto the final path.
+
+        Truncates to the exact logical length first (a short final chunk after
+        a longer seek must not leave trailing garbage), then returns the final
+        path.  Call only after the caller has verified integrity (SHA-256).
+        """
+        self._f.flush()
+        self._f.truncate(self._max_end)
+        os.fsync(self._f.fileno())
+        self._f.close()
+        os.replace(self.staging_path, self.final_path)
+        # Durability of the rename itself: fsync the containing directory.
+        dir_fd = os.open(os.path.dirname(self.final_path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+        return self.final_path
+
+    def abort(self) -> None:
+        """Close the staging file, leaving the ``.part`` on disk for inspection."""
+        try:
+            self._f.flush()
+            os.fsync(self._f.fileno())
+        except (OSError, ValueError):
+            pass
+        try:
+            self._f.close()
+        except (OSError, ValueError):
+            pass
+
+    def __enter__(self) -> "ChunkFileSink":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        # On any exception leave the .part intact; on clean exit without an
+        # explicit promote(), also just close (caller decides promotion).
+        if not self._f.closed:
+            self.abort()
+
+
+def decompress_file(src_path: str, dst_path: str, algo: str, max_size: int,
+                    updaters: tuple = (), chunk: int = 65536) -> int:
+    """Stream-decompress *src_path* into *dst_path* with O(chunk) RAM (card #73).
+
+    Every output block is also fed to each object in *updaters* (``hashlib`` /
+    ``hmac``), so SHA-256 and HMAC are computed in the same single pass and the
+    file never has to be materialised in memory.  *max_size* is the size the
+    sender declared in FILE_META: a stream that inflates past it is rejected
+    before it can fill the disk (decompression bomb from an untrusted sender).
+    The output is fsync'd.  Returns the number of bytes written.
+    """
+    if algo not in ("lz4", "none"):
+        raise CompressionError(f"Unknown compression algorithm: {algo!r}")
+    if algo == "lz4" and lz4frame is None:
+        raise CompressionError("lz4 package not installed — run: pip install lz4")
+    written = 0
+    with open(src_path, "rb") as src, open(dst_path, "wb") as out:
+
+        def emit(block: bytes) -> None:
+            nonlocal written
+            written += len(block)
+            if written > max_size:
+                raise IntegrityError(
+                    f"Decompressed stream exceeds the declared size ({max_size} B)"
+                )
+            out.write(block)
+            for u in updaters:
+                u.update(block)
+
+        if algo == "none":
+            while block := src.read(chunk):
+                emit(block)
+        else:
+            d = lz4frame.LZ4FrameDecompressor()
+            try:
+                while not d.eof:
+                    data = b""
+                    if d.needs_input:
+                        data = src.read(chunk)
+                        if not data:
+                            raise CompressionError("LZ4 stream is truncated")
+                    emit(d.decompress(data, max_length=chunk))
+            except (CompressionError, IntegrityError):
+                raise
+            except Exception as exc:
+                raise CompressionError(f"LZ4 decompression failed: {exc}") from exc
+        out.flush()
+        os.fsync(out.fileno())
+    return written
+
+
+def promote_unique(staging_path: str, output_dir: str, name: str) -> str:
+    """Move a verified staging file to a free final name, atomically (card #73).
+
+    ``os.link`` creates the final name in one step and fails if it already
+    exists, so a file that appeared between :func:`unique_output_path` and the
+    rename (another RX on the same directory) is never overwritten (BUG-27) —
+    we just take the next free name.  The final name is therefore never
+    observable half-written, and never clobbers an existing file.
+    """
+    while True:
+        final = unique_output_path(output_dir, name)
+        try:
+            os.link(staging_path, final)
+        except FileExistsError:
+            continue
+        except OSError:
+            # ponytail: FS without hard links (FAT/exFAT) — os.replace is still
+            # atomic but could clobber a file created in the check→rename race.
+            os.replace(staging_path, final)
+            break
+        os.unlink(staging_path)
+        break
+    if os.name != "nt":  # Windows cannot open a directory for fsync
+        dir_fd = os.open(os.path.dirname(final) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    return final
+
+
+# =====================================================================
 #  SHA-256 Integrity
 # =====================================================================
 

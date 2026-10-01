@@ -23,6 +23,13 @@ Before transmission, files are compressed using **LZ4** in block-linked mode:
 3. **Post-reconstruction:** Receiving node decompresses data and recalculates SHA-256.
 4. **Validation:** Bit-exact string comparison. **Lab success = 100% SHA-256 match; otherwise the file is discarded** (no ≥90% integrity). Mismatch → **Error 0x05**, session `failed`, and `FILE_ACK` is withheld so TX does not log success (BUG-38).
 
+### Crash-safe reception (card #73)
+
+1. **Staging:** each accepted DATA chunk is written as it arrives, in compressed form, at offset `seq × 138` in `{session_id}.part` inside the output directory. Chunks that arrive out of order land at their correct offset. RX RAM is bounded by the ARQ window, and an in-memory bitmap records which chunks were accepted.
+2. **Verify:** after the DATA phase, the `.part` file is stream-decompressed into `{session_id}.part.out` in 64 KiB blocks. SHA-256 (and HMAC, if configured) are computed in the same pass. Output larger than the declared size `s` is rejected (decompression-bomb guard).
+3. **Promote:** only after integrity passes is the file moved to its final name, using `os.link` and then unlink. The final name appears in one step, never half-written. If the name already exists (BUG-27), the next free `name_N.ext` is used.
+4. **Failure / RF cut:** the session is marked `failed`. The `.part` file is kept, with every chunk received so far. The `.part.out` file is removed, and the final name is never created. Resuming a transfer across restarts is future work.
+
 ---
 
 ## 🔑 Sender Authentication: HMAC-SHA256/64 (Optional)

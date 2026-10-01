@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS metrics (
     frames_sent         INTEGER NOT NULL DEFAULT 0,
     frames_acked        INTEGER NOT NULL DEFAULT 0,
     frames_retransmitted INTEGER NOT NULL DEFAULT 0,
+    nacks_sent           INTEGER NOT NULL DEFAULT 0,
+    nacks_received       INTEGER NOT NULL DEFAULT 0,
+    frames_foreign_dropped INTEGER NOT NULL DEFAULT 0,
     bytes_sent           INTEGER NOT NULL DEFAULT 0,
     bytes_payload        INTEGER NOT NULL DEFAULT 0,
     start_time           REAL NOT NULL DEFAULT 0,
@@ -162,6 +165,15 @@ class SessionManager:
         cols = {r["name"] for r in self._query("PRAGMA table_info(sessions)")}
         if "ended_at" not in cols:
             self._execute("ALTER TABLE sessions ADD COLUMN ended_at REAL")
+        # card #72: reactive gap-NACK counters added to the metrics table.
+        mcols = {r["name"] for r in self._query("PRAGMA table_info(metrics)")}
+        if "nacks_sent" not in mcols:
+            self._execute("ALTER TABLE metrics ADD COLUMN nacks_sent INTEGER NOT NULL DEFAULT 0")
+        if "nacks_received" not in mcols:
+            self._execute("ALTER TABLE metrics ADD COLUMN nacks_received INTEGER NOT NULL DEFAULT 0")
+        # card #71: foreign-session drop counter.
+        if "frames_foreign_dropped" not in mcols:
+            self._execute("ALTER TABLE metrics ADD COLUMN frames_foreign_dropped INTEGER NOT NULL DEFAULT 0")
 
     # ── Session CRUD ─────────────────────────────────────────────
 
@@ -280,14 +292,18 @@ class SessionManager:
         self._execute(
             "INSERT OR REPLACE INTO metrics "
             "(session_id, frames_sent, frames_acked, frames_retransmitted, "
+            "nacks_sent, nacks_received, frames_foreign_dropped, "
             "bytes_sent, bytes_payload, start_time, end_time, "
             "fer, pdr, throughput_bps, latency_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 metrics.session_id,
                 metrics.frames_sent,
                 metrics.frames_acked,
                 metrics.frames_retransmitted,
+                metrics.nacks_sent,
+                metrics.nacks_received,
+                metrics.frames_foreign_dropped,
                 metrics.bytes_sent,
                 metrics.bytes_payload,
                 metrics.start_time,
@@ -310,6 +326,9 @@ class SessionManager:
             frames_sent=r["frames_sent"],
             frames_acked=r["frames_acked"],
             frames_retransmitted=r["frames_retransmitted"],
+            nacks_sent=r["nacks_sent"] if "nacks_sent" in r.keys() else 0,
+            nacks_received=r["nacks_received"] if "nacks_received" in r.keys() else 0,
+            frames_foreign_dropped=r["frames_foreign_dropped"] if "frames_foreign_dropped" in r.keys() else 0,
             bytes_sent=r["bytes_sent"],
             bytes_payload=r["bytes_payload"],
             start_time=r["start_time"],

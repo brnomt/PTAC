@@ -493,8 +493,8 @@ for side, steps, x0, flip in [
     ], Inches(0.3), False),
     ("📥  RECEPCIÓN (RX)", [
         ("FÍSICA", MAGENTA, ["1. Antena → CC1101 → SPI", "2. Demodulación 4-GFSK", "3. CRC-16 por hardware"]),
-        ("ENLACE", MUSTARD, ["4. Deinterleaving → RS decode", "5. Corrección hasta 31 B", "6. NACK si irreparable (0x04)", "7. CRC-16: verificar frame"]),
-        ("TRANSPORTE", CYAN, ["8. ACK/NACK según resultado", "9. Reensamblar chunks en orden", "10. Sesión SYN→DATA→END"]),
+        ("ENLACE", MUSTARD, ["4. Deinterleaving → RS decode", "5. Corrección hasta 31 B", "6. Irreparable → se descarta (pérdida)", "7. CRC-16: verificar frame"]),
+        ("TRANSPORTE", CYAN, ["8. ACK + NACK de huecos (lista seqs)", "9. Reensamblar chunks en orden", "10. Sesión SYN→DATA→END"]),
         ("APLICACIÓN", MAGENTA, ["11. Descompresión LZ4", "12. SHA-256 vs hash original", "13. Coincide → FILE_ACK + SQLite", "14. No coincide → Error 0x05"]),
     ], Inches(6.9), False),
 ]:
