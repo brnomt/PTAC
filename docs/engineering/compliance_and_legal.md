@@ -1,6 +1,6 @@
 # ⚖️ Regulatory Compliance & Legal Framework
 
-PTAC is an **experimental PoC**, and its legal posture is aligned with that framing: on the laboratory bench it transmits real RF and therefore operates strictly within the Chilean regulatory framework for short-range industrial/scientific communications (SRD), while any field testing would be channelled through SUBTEL's **Experimental** Limited-Services permit — the regime explicitly designed for verifying communications behaviour under adverse propagation. The "experimental PoC" framing does **not** waive RF obligations; it *matches* the correct legal lane (see `04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
+PTAC is an **experimental functional PoC** on a base hardware platform, and its legal posture is aligned with that framing: on the laboratory bench it transmits real RF and therefore operates strictly within the Chilean regulatory framework for short-range industrial/scientific communications (SRD), while any field testing would be channelled through SUBTEL's **Experimental** Limited-Services permit — the regime explicitly designed for verifying communications behaviour under adverse propagation. The "experimental PoC" framing does **not** waive RF obligations; it *matches* the correct legal lane (see `04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
 
 ---
 

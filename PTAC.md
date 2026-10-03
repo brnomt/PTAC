@@ -12,11 +12,11 @@
 
 ## 📌 RESUMEN EJECUTIVO
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) es un **PoC experimental**: un **stack de software + validación RF de laboratorio (≤100 m a 0 dBm)** para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **PoC experimental funcional** de un **sistema embebido hardware-software**: protocolo de 4 capas + plataforma de hardware base (Pi Zero 2W, Pico, CC1101), con validación RF de laboratorio (≤100 m a 0 dBm), para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es un **PoC experimental**, no un producto de campo ni un radio operacional desplegado. Lo que se **entrega y valida** es el *artefacto de software*: funcional y probado (~165 tests unitarios/de integración + suite E2E de 9 escenarios con inyección de errores en loopback). Las cifras de rendimiento *físico* de referencia de laboratorio (throughput ≈**14–15 kbps**, bitácora 2026-09-23) están medidas; alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Este encuadre es deliberado: acota el alcance del entregable de título y es coherente con el carril legal experimental (ver §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`).
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: ~165 tests + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
 
-La coordinación en catástrofes (mapas tácticos, planos, reportes médicos cuando colapsan las redes) es la **motivación y el trabajo futuro**, no el producto de esta entrega. No es un radio SENAPRED desplegado en campo.
+La coordinación en catástrofes es la **motivación y el trabajo futuro**, no el producto de esta entrega. No se atribuyen a PTAC resultados de rescate ni eficacia institucional.
 
 La PoC de laboratorio opera en **433.95 MHz** con **2-GFSK a 250 kbps**, stack de **4 capas**, hardware base propuesto < **USD 60**/nodo. Un archivo se **acepta solo si el SHA-256 coincide al 100%** con el original; si no, se **descarta**.
 
@@ -64,7 +64,7 @@ INTEGRIDAD  >  ROBUSTEZ  >  VELOCIDAD
    (crítica)     (alta)      (media)
 ```
 
-PTAC sacrifica velocidad a cambio de garantizar que cada archivo llegue **idéntico bit a bit** al original. En emergencias, un plano estructural corrupto puede costar vidas.
+PTAC sacrifica velocidad a cambio de que cada archivo aceptado llegue **idéntico bit a bit** al original (SHA-256: match o descarte). El valor demostrable es integridad y trazabilidad en laboratorio; no se afirma un impacto operacional directo.
 
 ### ¿Qué hace PTAC?
 

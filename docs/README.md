@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an **experimental PoC** — a **software protocol stack + laboratory RF validation (≤100 m at 0 dBm)** for UNAB Ingeniería en Computación e Informática. It is a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, not Telecommunications: the contribution is the **algorithmic and architectural design of the 4-layer protocol stack as software** (data structures, finite-field GF(2^8) algorithms such as Reed-Solomon, state machines, design patterns). The physical layer (2-GFSK, RF, antennas, propagation) is an **abstraction/interface (`IPhysicalLayer`) characterized empirically, not designed**. The hardware is a **proposed base / minimal functional test bench** for lab validation; the **operator final** handles antennas and RF deployment (future work). The software artefact is functional and tested (125 unit/integration tests + 9-scenario E2E suite); the physical performance figures (throughput, range, FER/PDR) are **experimental hypotheses to be validated on the lab bench**, not product guarantees. Disaster coordination is motivation / future work, not this term's delivered product.
+PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: ~165 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
 
 ---
 

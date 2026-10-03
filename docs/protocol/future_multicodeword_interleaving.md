@@ -1,6 +1,6 @@
 # 🔮 Trabajo Futuro (v2.0) — Interleaving Multi-Codeword: Análisis de Viabilidad
 
-> **Estado:** propuesta evaluada y **descartada para el PoC experimental de esta entrega**. Se documenta como trabajo futuro guiado por medición de canal. Ver Fizzy card #60 (BUG-39).
+> **Estado:** propuesta evaluada y **descartada para la PoC experimental funcional de esta entrega**. Se documenta como trabajo futuro guiado por medición de canal. Ver Fizzy card #60 (BUG-39).
 >
 > **Contexto:** el interleaver actual (depth=16) opera **intra-codeword** (1 codeword RS por paquete físico) y, por tanto, **no añade protección anti-ráfaga** — Reed-Solomon corrige `t=31` símbolos sin importar su posición dentro del bloque. Este documento evalúa rigurosamente la mejora propuesta: un **Matrix Interleaver por bloques de D=4 codewords**.
 
@@ -103,7 +103,7 @@ Propuesta multi-codeword (+3 B de header):
 
 ## 7. Veredicto y recomendación
 
-**Mantener D=1 en el PoC experimental de esta entrega.** No implementar el interleaver multi-codeword como entregable. Razones, en orden de peso:
+**Mantener D=1 en la PoC experimental funcional de esta entrega.** No implementar el interleaver multi-codeword como entregable. Razones, en orden de peso:
 
 1. **Modo de falla adverso para el caso de uso (§4):** en fading severo, D=4 amplifica el daño (1 paquete perdido → 4 codewords muertos).
 2. **El ARQ ya resuelve mejor el problema:** Selective-Repeat retransmite solo el paquete afectado — granularidad óptima, sin acoplar codewords. FEC intra-paquete (RS t=31) + ARQ cubren el espacio: RS absorbe ruido de bits, ARQ absorbe pérdidas de paquete.
