@@ -1,6 +1,6 @@
 # 🔍 Análisis Completo de PTAC — Código vs Especificación
 
-> **Instantánea histórica (mayo/junio 2026).** Varios hallazgos de este documento (CRC fuera del FEC, RS(255,193) como código de cable, SHA-256 truncado, UART hex @ 115200 / firmware v0.2.0) **ya están corregidos en el código vigente**. Ver `PTAC.md` y `BRAIN.md` para el estado actual (firmware **0.3.0**, UART binario @ 921600, alcance de lab ≤100 m).
+> **Instantánea histórica (mayo/junio 2026).** Varios hallazgos de este documento (CRC fuera del FEC, RS(255,193) como código de cable, SHA-256 truncado, UART hex @ 115200 / firmware v0.2.0) **ya están corregidos en el código vigente**. Ver `PTAC.md` y `BRAIN.md` para el estado actual (firmware **0.4.2**, UART binario @ 921600, alcance de lab ≤100 m).
 
 > **Análisis realizado**: 30 de mayo de 2026  
 > **Archivos analizados**: 19 archivos fuente, 2 archivos de pruebas, firmware, YAML  

@@ -71,7 +71,7 @@ Comandos:
 | 0x06| RESET   | —                                      | `RESET`                         |
 | 0x07| SLEEP   | —                                      | `SLEEP`                         |
 | 0x08| WAKE    | —                                      | `WAKE`                          |
-| 0x09| VER     | —                                      | versión (p.ej. `0.3.0`)         |
+| 0x09| VER     | —                                      | versión (p.ej. `0.4.2`)         |
 | 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
 | 0x0B| REPL    | —                                      | `REPL` (sale del loop al `>>>`) |
 

@@ -63,7 +63,7 @@ The unencoded payload before Link Layer processing:
 
 ## 4. Host ↔ MCU UART Bridge Protocol
 
-Firmware **v0.3.0** uses a **binary** command protocol over serial at **921600 8N1** (text/hex @ 115200 retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]` (0x00 OK, 0x01 ERR, 0x02 TIMEOUT). Historical hex table below is obsolete; commands are now 0x01 INIT … 0x0A MORSE, VER returns `0.3.0`.
+Firmware **v0.4.2** uses a **binary** command protocol over serial at **921600 8N1** (text/hex @ 115200 retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]` (0x00 OK, 0x01 ERR, 0x02 TIMEOUT). Historical hex table below is obsolete; commands are now 0x01 INIT … 0x0A MORSE, VER returns `0.4.2`.
 
 | Command | Arguments | MCU Response | Description |
 |---|---|---|---|
@@ -73,7 +73,7 @@ Firmware **v0.3.0** uses a **binary** command protocol over serial at **921600 8
 | `RSSI` | None | `RSSI <dBm>` | Returns latest Received Signal Strength Indicator in dBm. |
 | `STATUS` | None | `STATE <IDLE/TX/RX>` | Returns current radio state machine state. |
 | `MORSE` | `<callsign> <wpm>` | `OK` | Transmits CW station identification in Morse code. |
-| `VER` | None | `0.3.0` (binary protocol) | Queries firmware version string. |
+| `VER` | None | `0.4.2` (binary protocol) | Queries firmware version string. |
 | `RESET`| None | `OK` | Performs hardware reset of CC1101. |
 | `SLEEP`| None | `OK` | Puts radio into low-power sleep state. |
 | `WAKE` | None | `OK` | Wakes radio from sleep state. |

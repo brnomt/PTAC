@@ -1,6 +1,6 @@
 # 💾 Microcontroller Firmware Guide (RP2040)
 
-The Raspberry Pi Pico executes dedicated MicroPython firmware (**v0.3.0**, binary UART @ **921600**) located in `firmware/`. It acts as an asynchronous bridge between the host computer's serial port and the CC1101's SPI bus.
+The Raspberry Pi Pico executes dedicated MicroPython firmware (**v0.4.2**, binary UART @ **921600**) located in `firmware/`. It acts as an asynchronous bridge between the host computer's serial port and the CC1101's SPI bus.
 
 ---
 

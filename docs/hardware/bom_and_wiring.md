@@ -1,8 +1,8 @@
 # 🔩 Hardware Architecture, BOM & Pinout
 
-This document details the hardware components, physical pin connections, and power distribution for assembling a standard PTAC node under $60 USD.
+This document details the hardware components, physical pin connections, and power distribution for assembling a standard PTAC node under USD 60 (radio stack alone ≈ USD 30).
 
-> **Scope note.** This is the **proposed base hardware / minimum functional bench** for laboratory validation of the software protocol stack. It is not a field-hardened RF product: antenna optimization, RF front-end tuning, and real-world deployment are the responsibility of the final operator (future work). The BOM below is a reference build; unit prices are approximate and vary with market conditions.
+> **Scope note.** This is the **proposed base hardware / minimum functional bench** for laboratory validation of the software protocol stack. It is not a field-hardened RF product: antenna optimization, RF front-end tuning, and real-world deployment are the responsibility of the final operator (future work). The BOM below is a reference build; unit prices are approximate and vary with market conditions. Cap. III lists the radio stack (&lt; USD 30); this table is the **full node** including storage and power (&lt; USD 60).
 
 ---
 
@@ -17,7 +17,7 @@ This document details the hardware components, physical pin connections, and pow
 | **Storage** | 16 GB MicroSD Card Class 10 | OS and session database storage | $5.00 |
 | **Power Supply** | 5V / 2.5A USB Battery / LiPo | System power supply | $10.00 |
 | **Cabling & Passives** | Dupont jumpers & Micro-USB cable | Serial & SPI interconnects | $2.50 |
-| **Total Cost per Node** | — | — | **< $60.00 USD** |
+| **Total Cost per Node** | — | Full node (radio + SD + power + cabling) | **&lt; USD 60** |
 
 ---
 
@@ -36,7 +36,7 @@ This document details the hardware components, physical pin connections, and pow
 | `GND` | Pin 38 | `GND` | Ground | Common Ground Reference |
 
 ### 2. Raspberry Pi Zero 2W $\leftrightarrow$ Raspberry Pi Pico (Serial UART)
-Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.3.0)**.
+Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.4.2)**.
 
 ```
 ┌─────────────────────────────────────────────────────────┐

@@ -1,10 +1,10 @@
 # 🎯 PTAC - Protocolo de Transmisión de Archivos Críticos
 
-> **Prototipo experimental** (experimental research prototype): a software protocol stack + laboratory RF validation (≤100 m at 0 dBm) for UNAB Ingeniería en Computación e Informática.
+> **PoC experimental** (experimental PoC): a software protocol stack + laboratory RF validation (≤100 m at 0 dBm) for UNAB Ingeniería en Computación e Informática.
 >
 > **Encuadre disciplinar:** PTAC es un proyecto de **Ingeniería en Computación e Informática (ciencias de la computación / ingeniería de software)**, no de Ingeniería en Telecomunicaciones. El aporte central es el **diseño algorítmico y arquitectónico** del stack de protocolo de 4 capas *como software*: estructuras de datos, algoritmos sobre campos finitos GF(2^8) (Reed-Solomon), máquinas de estado, control de flujo y patrones de diseño. La capa física (2-GFSK, RF, antenas, propagación) se trata como una **abstracción/interfaz (`IPhysicalLayer`) caracterizada empíricamente, no diseñada**.
 >
-> **Naturaleza del proyecto:** PTAC es un **prototipo experimental de investigación**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (125 tests unitarios/de integración + suite E2E de 9 escenarios en loopback); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
+> **Naturaleza del proyecto:** PTAC es un **PoC experimental**, no un producto de campo ni un radio operacional desplegado. El artefacto de software es funcional y está probado (~165 tests unitarios/de integración + suite E2E de 9 escenarios en loopback); las cifras de rendimiento físico (throughput, alcance, FER/PDR) son **hipótesis experimentales a validar en laboratorio**, no garantías de producto. La coordinación en catástrofes es la **motivación / trabajo futuro**, no el entregable de este período (noviembre / principios de diciembre 2026).
 >
 > **Alcance (software + hardware base propuesto):** el alcance del estudiante es (a) el stack de protocolo (software) y (b) una **propuesta de hardware base barato y portátil (mínimo funcional)** suficiente como banco de pruebas de laboratorio. El estudiante propone y arma ese banco, pero **no caracteriza RF** (antenas, alcance real de campo, patrones de radiación, propagación): el **operador final** se encarga del apartado de antenas y despliegue RF (trabajo futuro).
 >
@@ -31,13 +31,13 @@
 
 ## 🌋 Overview
 
-**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an **experimental research prototype**: a 4-layer RF file-transfer software stack with laboratory validation **up to 100 m at 0 dBm**. As a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, its core contribution is the **algorithmic and architectural design of the protocol stack as software** — data structures, finite-field GF(2^8) algorithms, state machines and design patterns — while the physical layer (2-GFSK, RF, antennas) is treated as an **empirically characterized interface (`IPhysicalLayer`), not a designed RF system**. It is **not** a fielded SENAPRED radio nor a deployed operational product — it is a functional artefact built to **test a hypothesis** about integrity-first file transfer over noisy RF. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
+**PTAC** (Protocolo de Transmisión de Archivos Críticos) is an **experimental PoC**: a 4-layer RF file-transfer software stack with laboratory validation **up to 100 m at 0 dBm**. As a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, its core contribution is the **algorithmic and architectural design of the protocol stack as software** — data structures, finite-field GF(2^8) algorithms, state machines and design patterns — while the physical layer (2-GFSK, RF, antennas) is treated as an **empirically characterized interface (`IPhysicalLayer`), not a designed RF system**. It is **not** a fielded SENAPRED radio nor a deployed operational product — it is a functional artefact built to **test a hypothesis** about integrity-first file transfer over noisy RF. Sharing tactical maps, structural plans and medical reports after a disaster remains the **motivation and future work**.
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded** (no ≥90% integrity KPI). Reed-Solomon FEC and Selective-Repeat ARQ protect the link. LoRa at SF12 is ~300 bps; **SF7 is ~5.5 kbps and can send files**, just slowly — PTAC does not claim LoRa cannot carry files.
 
 > 🔬 **What is validated vs. hypothesised.** The *software* is validated: 125 unit/integration tests + a 9-scenario end-to-end suite (including error-injection) pass in loopback. The *physical* figures — throughput, range, FER/PDR, coding gain — are **experimental hypotheses to be measured on the lab bench**, not product guarantees. This experimental framing is deliberate and bounds the scope of the thesis deliverable.
 
-> ⚡ Firmware **v0.3.0** (commit `78a5a24`) uses a **binary UART protocol at 921600 baud** (no hex ASCII). Older write-ups quoted ~20-25 kbps assuming hex@115200; those kbps are **stale estimates until measured**. The bottleneck may now be airtime / TDD, not the UART. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
+> ⚡ Firmware **v0.4.2** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF (2026-09-23) measured ≈**14–15 kbps** with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
 ---
 
@@ -48,7 +48,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 | Component | Role | Specifications |
 |---|---|---|
 | **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
-| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (**v0.3.0**) to manage real-time SPI communication with the radio. |
+| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (**v0.4.2**) to manage real-time SPI communication with the radio. |
 | **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm (lab mode). |
 
 ### Wiring Diagram (Pico ↔ CC1101)
@@ -63,7 +63,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 | `3V3(OUT)` (Pin 36)| `VCC` | Power (3.3V, **DO NOT USE 5V!**) |
 | `GND` (Pin 38)    | `GND`  | Common Ground |
 
-*The Pi Zero 2W connects to the Pi Pico via USB (binary Serial/UART at **921600** bps, firmware v0.3.0).*
+*The Pi Zero 2W connects to the Pi Pico via USB (binary Serial/UART at **921600** bps, firmware v0.4.2).*
 
 ---
 
@@ -86,7 +86,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 
 ### Firmware Setup (Raspberry Pi Pico)
 
-The Pico runs a custom MicroPython firmware (**v0.3.0**, binary UART @ 921600) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
+The Pico runs a custom MicroPython firmware (**v0.4.2**, binary UART @ 921600) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
 
 1. **Install MicroPython on the Pico**:
    - Hold the `BOOTSEL` button on the Pico while plugging it into your computer via USB.
