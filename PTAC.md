@@ -224,7 +224,7 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 | **Modulación** | 2-GFSK | 1 bit por símbolo; el pulso gaussiano reduce la ocupación espectral |
 | **Deviation** | ±127 kHz | DEVIATN=0x62 → (8+2)·2⁶·f_xtal/2¹⁷ ≈ 126,95 kHz; h = 2·f_dev/250 kbps ≈ 1,02 |
 | **Raw bitrate** | 250 kbps | Máximo práctico para CC1101 en 2-GFSK |
-| **Ancho de canal** | 200 kHz | Canalización estándar |
+| **Ancho de canal (filtro RX)** | ≈542 kHz | `MDMCFG4=0x2D` → ≈541,7 kHz (SWRS061); acorde a ±127 kHz @ 250 kbps |
 | **Potencia TX** | 0 dBm (lab) | Modo laboratorio, licencia Aspirant CD3ILE |
 | **Sync Word** | 0xD391 | 16 bits, robusta contra falsos positivos |
 | **CRC hardware** | CRC-16 | Verificación automática en el CC1101 |
@@ -241,7 +241,7 @@ PTAC implementa un stack de 4 capas inspirado en el modelo OSI pero simplificado
 
 ### Canalización
 
-Canales de 200 kHz dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo operado en semi-dúplex TDD.
+Filtro de canal RX ≈542 kHz (`MDMCFG4=0x2D`) dentro de la banda 430-440 MHz. PTAC usa un solo canal fijo operado en semi-dúplex TDD.
 
 ### Estructura del paquete físico (hardware)
 
@@ -272,7 +272,7 @@ El CC1101 utiliza un cristal de **26 MHz** como referencia de frecuencia. Los cr
 | Intermedio | ±15 ppm | ±6.5 kHz |
 | TCXO (compensado) | ±2.5 ppm | ±1.1 kHz |
 
-**Impacto en PTAC:** Con un cristal de ±30 ppm, la frecuencia real puede estar hasta **±13 kHz** lejos de los 433.95 MHz teóricos. Esto es aceptable para operación en la banda ISM de 430-440 MHz (10 MHz de ancho), pero ambos nodos deben estar dentro del ancho de canal del receptor (200 kHz) para comunicarse.
+**Impacto en PTAC:** Con un cristal de ±30 ppm, la frecuencia real puede estar hasta **±13 kHz** lejos de los 433.95 MHz teóricos. Esto es aceptable para operación en la banda ISM de 430-440 MHz (10 MHz de ancho), pero ambos nodos deben estar dentro del ancho de canal del receptor (≈542 kHz) para comunicarse.
 
 #### Offset de frecuencia observado
 
@@ -339,21 +339,21 @@ La frecuencia del cristal varía con la temperatura. Los cristales AT-cut (los m
 
 El punto de inflexión (turnover temperature) suele estar entre **+25 °C y +35 °C**, donde la deriva es mínima.
 
-**Impacto en PTAC:** En operación de campo post-desastre, las temperaturas pueden variar significativamente (día/noche, interior/exterior). Sin embargo, la deriva térmica es **lenta** (minutos a horas) y el ancho de canal de 200 kHz absorbe fácilmente offsets de ±13 kHz. El **autocal del CC1101** (habilitado por defecto en MCSM0=0x18) recalibra el VCO en cada transición IDLE→TX/RX, compensando parcialmente la deriva.
+**Impacto en PTAC:** En operación de campo post-desastre, las temperaturas pueden variar significativamente (día/noche, interior/exterior). Sin embargo, la deriva térmica es **lenta** (minutos a horas) y el ancho de canal de ≈542 kHz absorbe fácilmente offsets de ±13 kHz. El **autocal del CC1101** (habilitado por defecto en MCSM0=0x18) recalibra el VCO en cada transición IDLE→TX/RX, compensando parcialmente la deriva.
 
-**Escenario crítico:** Si dos nodos están a temperaturas muy diferentes (ej: uno en interior a 20 °C y otro en exterior a -10 °C), el offset diferencial puede ser de hasta **±20 kHz**. Esto sigue siendo muy inferior al ancho de canal de 200 kHz y no debería causar pérdida de comunicación.
+**Escenario crítico:** Si dos nodos están a temperaturas muy diferentes (ej: uno en interior a 20 °C y otro en exterior a -10 °C), el offset diferencial puede ser de hasta **±20 kHz**. Esto sigue siendo muy inferior al ancho de canal de ≈542 kHz y no debería causar pérdida de comunicación.
 
 #### Resumen de márgenes de seguridad
 
 | Parámetro | Valor teórico | Margen real | Dentro de spec |
 |---|---|---|---|
 | Frecuencia central | 433.95 MHz | 433.95 ± 0.04 MHz | ✅ ±0.01% |
-| Ancho de canal | 200 kHz | Offset máx ~40 kHz | ✅ 20% del canal |
+| Ancho de canal (RX) | ≈542 kHz | Offset máx ~40 kHz | ✅ ~7% del canal |
 | Armónicos | 0 (ideal) | -40 a -50 dBc | ✅ ISM compliant |
 | PLL lock | 0 (ideal) | ~150 µs | ✅ <0.3% del punto CW |
 | Deriva térmica | 0 (ideal) | ±13 kHz (-40 a +85 °C) | ✅ <7% del canal |
 
-**Conclusión:** Las imperfecciones físicas del hardware están **dentro de los márgenes operativos** del diseño PTAC. El ancho de canal de 200 kHz y el autocal del CC1101 proporcionan suficiente margen para absorber tolerancias de cristal, deriva térmica y offsets de registro sin pérdida de comunicación.
+**Conclusión:** Las imperfecciones físicas del hardware están **dentro de los márgenes operativos** del diseño PTAC. El ancho de canal de ≈542 kHz y el autocal del CC1101 proporcionan suficiente margen para absorber tolerancias de cristal, deriva térmica y offsets de registro sin pérdida de comunicación.
 
 ---
 

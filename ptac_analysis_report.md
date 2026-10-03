@@ -259,7 +259,7 @@ except Exception:
 | Frecuencia | 433.95 MHz | 433.95 | ✅ |
 | Modulación | 2-GFSK | 2-GFSK | ✅ |
 | Data Rate | 250 kbps | 250 | ✅ |
-| Channel BW | 200 kHz | 200 | ✅ |
+| Channel BW | ≈542 kHz (`MDMCFG4=0x2D`) | ≈542 | ✅ |
 | TX Power | 0 dBm | 0 | ✅ |
 | Packet Length | 255 bytes | 255 | ✅ |
 | UART Baud | 115200 | 115200 | ✅ |

@@ -24,7 +24,7 @@ RF_MODULATION = "2-GFSK"
 RF_DATA_RATE_BPS = 250_000          # 250 kbps
 RF_DEVIATION_HZ = 127_000           # ±127 kHz deviation (2-GFSK, DEVIATN=0x62 per SWRS061)
 RF_TX_POWER_DBM = 0                 # 0 dBm (lab mode, Aspirant CD3ILE)
-RF_CHANNEL_BW_KHZ = 200             # 200 kHz channel bandwidth
+RF_CHANNEL_BW_KHZ = 542             # ≈541.7 kHz RX filter (MDMCFG4=0x2D, SWRS061)
 RF_SYNC_WORD = 0xD391               # Sync word
 
 # Pico UART connection (hardware-only)

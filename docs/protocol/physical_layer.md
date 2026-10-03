@@ -12,7 +12,7 @@ The Physical Layer manages radio frequency modulation, frequency synthesis, fram
 | **Modulation Format** | 2-GFSK | Gaussian FSK shapes phase transitions, reducing adjacent channel spectral splatter. |
 | **Raw Bitrate** | 250 kbps | Maximum reliable rate on CC1101 for 2-GFSK modulation. |
 | **Frequency Deviation** | $\pm 127$ kHz | DEVIATN=0x62: $(8+2)\cdot 2^6 \cdot f_{xtal}/2^{17} \approx 126.95$ kHz (SWRS061). Modulation index $h = 2 f_{dev}/250\,\text{kbps} \approx 1.02$. |
-| **Channel Bandwidth** | 200 kHz | Absorbs crystal frequency offsets while isolating adjacent channels. |
+| **Channel Bandwidth (RX filter)** | ≈542 kHz | `MDMCFG4=0x2D`: $f_{xosc}/(8\cdot(4+M)\cdot 2^{E}) = 26\,\text{MHz}/48 \approx 541.7$ kHz (SWRS061). Matches ±127 kHz deviation @ 250 kbps. |
 | **Sync Word** | `0xD391` (16-bit) | High auto-correlation metric; prevents false packet triggers from thermal noise. |
 | **Output Power** | 0 dBm (Lab default) | Up to +12 dBm supported; configured for short-range compliance in testing. |
 | **Duplexing Mode** | Semi-duplex TDD | Single-channel Time-Division Duplexing. |
@@ -26,7 +26,7 @@ The CC1101 module relies on a standard **26.0 MHz reference crystal**. Commercia
 
 $$\text{Maximum Offset at 433.95 MHz} = 433.95\text{ MHz} \times 30\times 10^{-6} = \pm 13.0\text{ kHz}$$
 
-- **RTL-SDR Observations:** Empirical lab measurements with RTL-SDR revealed an offset of $\sim 40$ kHz ($\sim 92$ ppm), absorbed safely by the 200 kHz receiver channel filter.
+- **RTL-SDR Observations:** Empirical lab measurements with RTL-SDR revealed an offset of $\sim 40$ kHz ($\sim 92$ ppm), absorbed safely by the ≈542 kHz receiver channel filter.
 - **Register Calculation:**
   $$\text{FREQ} = \frac{f_{\text{target}}}{f_{\text{crystal}}} \times 2^{24} = \frac{433.95\times 10^6}{26\times 10^6} \times 16777216 = \text{0x10B14D}$$
   `FREQ2 = 0x10`, `FREQ1 = 0xB1`, `FREQ0 = 0x4D`.

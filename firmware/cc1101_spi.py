@@ -209,7 +209,7 @@ class CC1101:
         (CC1101_FREQ2,    0x10),   # Base frequency = 433.95 MHz
         (CC1101_FREQ1,    0xB1),
         (CC1101_FREQ0,    0x4D),
-        (CC1101_MDMCFG4,  0x2D),   # DRATE_E = 13, DRATE_M = 45 → 250 kbps
+        (CC1101_MDMCFG4,  0x2D),   # CHANBW≈541.7 kHz (E=0,M=2); DRATE_E=13 → 250 kbps
         (CC1101_MDMCFG3,  0x3B),   # DRATE_M[7:0]
         (CC1101_MDMCFG2,  0x13),   # 2-GFSK, 30/32 sync bits
         (CC1101_MDMCFG1,  0x22),   # FEC disabled, 4 preamble bytes
