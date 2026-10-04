@@ -94,7 +94,8 @@ ARQ_NACK_MAX_PER_SESSION = 64       # per-session budget; then fall back to the
 #   RS information bytes (RS_NDATA)
 #     = CRC-16 in-block trailer (2)
 #     + ARQ header (6)
-#     + session ID as hex text (2 × SESSION_ID_BYTES)
+#     + session ID as raw bytes (SESSION_ID_BYTES; ARQFrame sends the canonical
+#       hex ID in binary, card #69)
 #     + payload  ← PAYLOAD_MAX_SIZE
 #
 # Everything the link layer emits must additionally fit the CC1101
@@ -104,10 +105,10 @@ ARQ_NACK_MAX_PER_SESSION = 64       # per-session budget; then fall back to the
 
 def _derive_payload_max_size() -> int:
     """Max application payload per ARQ frame, derived from RS parameters."""
-    return RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES - (SESSION_ID_BYTES * 2)
+    return RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES - SESSION_ID_BYTES
 
 
-PAYLOAD_MAX_SIZE = _derive_payload_max_size()  # 178 - 2 - 6 - 32 = 138
+PAYLOAD_MAX_SIZE = _derive_payload_max_size()  # 178 - 2 - 6 - 16 = 154
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -215,9 +216,45 @@ class TransferMetrics:
     pdr: float = 0.0       # Packet Delivery Ratio
     throughput_bps: float = 0.0
     latency_ms: float = 0.0
+    # Quality of the frames this node *heard* (card #69): from CC1101 LQI/RSSI/
+    # FREQEST of each received frame.  rx_quality_frames == 0 means "no telemetry"
+    # (loopback, old firmware) — the averages are then meaningless zeros.
+    rx_quality_frames: int = 0
+    lqi_avg: float = 0.0       # 0..127, lower is better
+    lqi_max: int = 0           # worst frame of the transfer
+    rssi_avg_dbm: float = 0.0
+    foff_avg_hz: float = 0.0   # signed carrier offset, FREQEST * 1587 Hz
 
     def to_dict(self) -> dict:
         return self.__dict__
+
+
+@dataclass
+class RxQualityStats:
+    """Running aggregate of per-frame radio quality (card #69 phase 1)."""
+    frames: int = 0
+    lqi_sum: int = 0
+    lqi_max: int = 0
+    rssi_sum: float = 0.0
+    foff_sum: int = 0
+
+    def add(self, q: dict) -> None:
+        """Fold in one frame's ``{"lqi", "rssi_dbm", "foff_hz"}`` reading."""
+        self.frames += 1
+        self.lqi_sum += q["lqi"]
+        self.lqi_max = max(self.lqi_max, q["lqi"])
+        self.rssi_sum += q["rssi_dbm"]
+        self.foff_sum += q["foff_hz"]
+
+    def fill(self, metrics: "TransferMetrics") -> "TransferMetrics":
+        n = self.frames
+        metrics.rx_quality_frames = n
+        if n:
+            metrics.lqi_avg = self.lqi_sum / n
+            metrics.lqi_max = self.lqi_max
+            metrics.rssi_avg_dbm = self.rssi_sum / n
+            metrics.foff_avg_hz = self.foff_sum / n
+        return metrics
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

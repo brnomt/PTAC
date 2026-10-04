@@ -40,6 +40,7 @@ from ptac import config as cfg
 from ptac.config import (
     ErrorCode,
     FrameType,
+    RxQualityStats,
     SessionInfo,
     TransferMetrics,
     generate_default_config,
@@ -234,6 +235,7 @@ class PTACNode:
                                else reply_guard_ms) / 1000.0
         self._last_rx_at = float("-inf")
         self._replying = False
+        self._rxq = RxQualityStats()  # LQI/RSSI/FREQEST of frames heard (card #69)
         self.compression = compression
         self.hmac_key = hmac_key
         self.receive_dir = receive_dir if receive_dir is not None else cfg.RECEIVE_DIR
@@ -327,6 +329,7 @@ class PTACNode:
         """
         start_time = time.time()
         self._replying = False  # TX role: our frames are not replies
+        self._rxq = RxQualityStats()
 
         # ── 1. Validate & read (once) ──
         if data is None:
@@ -538,7 +541,7 @@ class PTACNode:
         # ── 10. Metrics ──
         end_time = time.time()
         duration = end_time - start_time or 1e-6
-        metrics = TransferMetrics(
+        metrics = self._rxq.fill(TransferMetrics(
             session_id=session_id,
             frames_sent=frames_sent,
             frames_acked=frames_acked,
@@ -553,7 +556,7 @@ class PTACNode:
             pdr=frames_acked / max(frames_sent, 1),
             throughput_bps=(len(original_data) * 8) / duration,
             latency_ms=duration * 1000 / max(total_chunks, 1),
-        )
+        ))
         self.session_mgr.save_metrics(metrics)
         self.session_mgr.close_session(session_id, status="completed")
 
@@ -604,6 +607,7 @@ class PTACNode:
         start_time = time.time()
 
         self._replying = True  # RX role: every frame we send answers one we heard
+        self._rxq = RxQualityStats()
         from ptac.app.file_transfer import ChunkFileSink, decompress_file, promote_unique
         from ptac.transport.arq import meta_ack_payload
         logger.info("RX WAITING for incoming transfer...")
@@ -912,7 +916,7 @@ class PTACNode:
         end_time = time.time()
         duration = end_time - start_time or 1e-6
         arq_metrics = arq.get_metrics()
-        metrics = TransferMetrics(
+        metrics = self._rxq.fill(TransferMetrics(
             session_id=session_id,
             frames_sent=arq_metrics.get("frames_sent", 0),
             frames_acked=arq_metrics.get("frames_acked", 0),
@@ -928,7 +932,7 @@ class PTACNode:
             pdr=1.0,
             throughput_bps=(n_out * 8) / duration,
             latency_ms=duration * 1000 / max(expected_chunks, 1),
-        )
+        ))
         self.session_mgr.save_metrics(metrics)
         self.session_mgr.close_session(session_id, status="completed")
 
@@ -1020,6 +1024,14 @@ class PTACNode:
         """Receive one wire frame and remember when (for the reply guard)."""
         raw = await self.radio.receive(timeout_ms=timeout_ms)
         self._last_rx_at = time.monotonic()
+        # Stamped first: the probe's host<->Pico round trip then overlaps the
+        # reply guard instead of delaying the ACK.  Radios without telemetry
+        # (loopback) simply lack get_rx_quality.
+        probe = getattr(self.radio, "get_rx_quality", None)
+        if probe is not None:
+            quality = await probe()
+            if quality:
+                self._rxq.add(quality)
         return raw
 
     async def _receive_link_frame(self, timeout_ms: int = 2000):

@@ -98,6 +98,30 @@ class FakeCDC:
         return out
 
 
+class FakeUART(FakeCDC):
+    """machine.UART as the firmware sees it (card #68).
+
+    Unlike stdin.buffer, it has ``any()`` and ``read(n)`` returns *up to* n
+    bytes without blocking.  No interrupt char: a UART carries raw bytes.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.interrupt_char = -1
+        self.reads = []  # every n the firmware passed to read()
+
+    def any(self):
+        return len(self.rx)
+
+    def read(self, n=None):
+        self.reads.append(n)
+        if not self.rx:
+            return None
+        out = bytes(self.rx[:n])
+        del self.rx[:n]
+        return out
+
+
 def _feed_next(cdc) -> bool:
     """Hand the firmware the next scripted chunk, if it has earned it."""
     script = _H["script"]
@@ -319,6 +343,89 @@ class FirmwareFramingTest(unittest.TestCase):
         self.assertIsNone(self.fw.read_command(timeout_ms=50))
         self.assertEqual(self.cdc.frames(), [])
         self.assertEqual(len(self.cdc.rx), 0, "partial frame left to desync the next")
+
+    def test_echo_returns_payload_verbatim(self):
+        """CMD_ECHO is the host<->Pico BER probe: every byte must come back."""
+        self.cdc.interrupt_char = -1
+        data = bytes(range(256)) * 2  # every byte value, 0x03 and 0x04 included
+        _H["script"] = [[_frame(self.fw.CMD_ECHO, data)]]
+
+        cmd, payload = self.fw.read_command(timeout_ms=50)
+        self.fw.dispatch(cmd, payload)
+
+        self.assertEqual(self.cdc.frames(), [(self.fw.ST_OK, data)])
+
+    # ── Hardware-UART host link (card #68) ──────────────────────────────────
+
+    def _use_uart(self):
+        """Point the firmware at a FakeUART, as main() does when a baud is set."""
+        uart = FakeUART()
+        _H["cdc"] = uart
+        self.fw._uart = uart
+        self.addCleanup(setattr, self.fw, "_uart", None)
+        return uart
+
+    def test_uart_reads_whole_chunks_never_byte_by_byte(self):
+        """DoD #68: no read(1) in the data path — one read per header, one per payload."""
+        uart = self._use_uart()
+        tx_payload = bytes([0x01, 0x03, 0x02, 0x03, 0xFF]) * 49  # 245 B, 0x03 inside
+        _H["script"] = [
+            [_frame(self.fw.CMD_TX, tx_payload)],
+            [_frame(self.fw.CMD_VER)],
+            [_frame(self.fw.CMD_REPL)],
+        ]
+        self.fw.HOST_UART_BAUD = 921600
+        self.fw._open_uart = lambda: uart
+        self.addCleanup(setattr, self.fw, "HOST_UART_BAUD", 0)
+
+        self.fw.main()
+
+        self.assertEqual(
+            uart.frames(),
+            [
+                (self.fw.ST_OK, b"TX 245 bytes"),
+                (self.fw.ST_OK, self.fw.FIRMWARE_VERSION.encode()),
+                (self.fw.ST_OK, b"REPL"),
+            ],
+        )
+        self.assertEqual(self.fw.radio.sent, [tx_payload])
+        self.assertEqual(uart.reads, [3, 245, 3, 3])  # hdr+payload, hdr, hdr
+        self.assertNotIn(1, uart.reads)
+        # USB stdin is not the protocol channel in this mode: Ctrl-C stays alive
+        # for mpremote, and is only "handed back" on the way out.
+        self.assertEqual(self.fw.micropython.kbd_intr_calls, [3])
+
+    def test_uart_frame_split_across_chunks_is_reassembled(self):
+        """A frame arriving in pieces must still come out intact and in order."""
+        uart = self._use_uart()
+        payload = bytes([0x01, 0x03, 0x02, 0x03, 0xFF])
+        frame = _frame(self.fw.CMD_ECHO, payload)
+        _H["script"] = [[frame[:4], frame[4:7], frame[7:]]]
+
+        cmd, body = self.fw.read_command(timeout_ms=50)
+        self.fw.dispatch(cmd, body)
+
+        self.assertEqual(uart.frames(), [(self.fw.ST_OK, payload)])
+
+    def test_uart_bogus_length_resyncs_instead_of_blocking(self):
+        uart = self._use_uart()
+        _H["script"] = [[b"\x02\x00\xd0"]]  # CMD_TX, length = 0xD000
+
+        self.assertIsNone(self.fw.read_command(timeout_ms=50))
+        status, payload = uart.frames()[0]
+        self.assertEqual(status, self.fw.ST_ERR)
+        self.assertIn(b"out of range", payload)
+        self.assertEqual(len(uart.rx), 0)
+
+    def test_uart_stalled_frame_times_out_and_is_dropped(self):
+        """Header with no payload behind it: the deadline fires, the link drains."""
+        uart = self._use_uart()
+        _H["script"] = [[_frame(self.fw.CMD_TX, b"xyz")[:3]]]  # header only
+
+        self.assertIsNone(self.fw.read_command(timeout_ms=50))
+        self.assertEqual(uart.frames(), [])
+        self.assertGreaterEqual(_H["ms"], self.fw.FRAME_TIMEOUT_MS)
+        self.assertEqual(len(uart.rx), 0)
 
 
 if __name__ == "__main__":

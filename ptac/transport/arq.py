@@ -83,7 +83,7 @@ def seq_diff(a: int, b: int) -> int:
 # the old behaviour.
 
 _NACK_GAP_TAG = b"G"
-_NACK_MAX_SEQS = 60  # 1 + 1 + 60*2 = 122 B ≤ PAYLOAD_MAX_SIZE (138)
+_NACK_MAX_SEQS = 60  # 1 + 1 + 60*2 = 122 B ≤ PAYLOAD_MAX_SIZE (154)
 
 
 def encode_gap_nack(missing: list[int]) -> bytes:
@@ -164,6 +164,9 @@ class SessionState(IntEnum):
 # =====================================================================
 
 
+_SID_BINARY = 0x80  # session_len flag: the ID is raw bytes, not UTF-8 text
+
+
 @dataclass
 class ARQFrame:
     """Lightweight ARQ frame with sequence number and optional session ID.
@@ -173,6 +176,12 @@ class ARQFrame:
         [type:1][seq:2][session_len:1][session_id:N][payload_len:2][payload:M]
 
     Minimum header size = 6 bytes (no session ID).
+
+    ``session_len`` bit 7 (``_SID_BINARY``) says the ID travels as raw bytes
+    instead of UTF-8 text.  The canonical ID is 32 lowercase hex characters, so
+    sending its 16 bytes saves 16 B of every frame — ACKs included — which is
+    ~12% more payload per RS block (card #69).  Any other string (tests, foreign
+    peers) still goes as text, unchanged.
     """
 
     frame_type: FrameType
@@ -182,12 +191,22 @@ class ARQFrame:
 
     def to_bytes(self) -> bytes:
         """Serialise the ARQ frame to bytes."""
-        sid_bytes = self.session_id.encode("utf-8")
+        sid = self.session_id
+        try:
+            # Only when the round trip is lossless (lowercase, even-length hex);
+            # the empty ID stays the plain 0 byte it always was.
+            sid_bytes, flag = bytes.fromhex(sid), _SID_BINARY
+            if not sid or sid_bytes.hex() != sid:
+                raise ValueError
+        except ValueError:
+            sid_bytes, flag = sid.encode("utf-8"), 0
+        if len(sid_bytes) >= _SID_BINARY:
+            raise TransportError(f"session id too long for the ARQ header: {len(sid_bytes)} B")
         header = struct.pack(
             ">B H B H",
             self.frame_type,
             self.seq & 0xFFFF,
-            len(sid_bytes),
+            flag | len(sid_bytes),
             len(self.payload),
         )
         return header + sid_bytes + self.payload
@@ -198,8 +217,11 @@ class ARQFrame:
         if len(data) < 6:
             raise TransportError(f"ARQ frame too short: {len(data)} bytes")
         frame_type, seq, sid_len, payload_len = struct.unpack(">B H B H", data[:6])
+        binary = bool(sid_len & _SID_BINARY)
+        sid_len &= ~_SID_BINARY
         offset = 6
-        sid = data[offset : offset + sid_len].decode("utf-8") if sid_len else ""
+        raw_sid = data[offset : offset + sid_len]
+        sid = (raw_sid.hex() if binary else raw_sid.decode("utf-8")) if sid_len else ""
         offset += sid_len
         if offset + payload_len > len(data):
             raise TransportError(
@@ -1403,8 +1425,8 @@ if __name__ == "__main__":
     # --- FlowController ---
     fc = FlowController()
     data = b"A" * 500
-    chunks = fc.fragment(data)  # default max_payload = PAYLOAD_MAX_SIZE (138)
-    assert len(chunks) == 4  # 138 + 138 + 138 + 86
+    chunks = fc.fragment(data)  # default max_payload = PAYLOAD_MAX_SIZE (154)
+    assert len(chunks) == 4  # 154 + 154 + 154 + 38
     assert chunks[0] == b"A" * PAYLOAD_MAX_SIZE
     assert chunks[-1] == b"A" * (500 - 3 * PAYLOAD_MAX_SIZE)
     print(f"\n[FlowCtrl]  Fragmented {len(data)} bytes → {len(chunks)} chunks")

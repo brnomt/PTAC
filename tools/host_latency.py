@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import os
 import platform
+import random
 import statistics
 import sys
 import time
@@ -29,6 +30,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ptac.radio.cc1101 import (  # noqa: E402
+    CMD_ECHO,
     CMD_INIT,
     CMD_RX,
     CMD_STATUS,
@@ -44,6 +46,39 @@ def _report(name: str, samples: list, note: str = "") -> float:
     print(f"  {name:<34} median {med:7.2f} ms   min {min(samples):7.2f}   "
           f"max {max(samples):7.2f}  {note}")
     return med
+
+
+async def link_integrity(t, frames: int) -> int:
+    """Echo random frames through the Pico and diff them (card #68 risk battery).
+
+    The hardware-UART host link has no flow control; one lost or flipped byte
+    is corruption the throughput gain would be paid for with.  Returns the
+    number of bad frames (mismatch, timeout or firmware error).
+    """
+    rng = random.Random(0xC0FFEE)  # same frames every run: comparable across baud rates
+    bad = sent_bytes = 0
+    for i in range(frames):
+        size = 255 if i % 2 == 0 else rng.randint(1, 255)  # half at max frame size
+        data = rng.randbytes(size)
+        sent_bytes += size
+        try:
+            status, back = await t.send_command(CMD_ECHO, data, timeout=2.0)
+        except asyncio.TimeoutError:
+            bad += 1
+            continue
+        if status != ST_OK:
+            print(f"  [!] firmware answered {back!r} — needs firmware >= 0.4.3 (CMD_ECHO)")
+            return frames
+        bad += back != data
+    print(f"  link integrity: {frames} echo frames, {sent_bytes} B each way, {bad} bad")
+    if bad == 0:
+        # Rule of three: zero errors in N trials bounds the rate below 3/N (95%).
+        print(f"  BER < {3 / (8 * sent_bytes * 2):.1e} at 95% confidence "
+              f"({sent_bytes * 2} B crossed the link)")
+    else:
+        print("  [!!!] the host<->Pico link is NOT transparent at this baud rate — "
+              "do not use it; fall back to USB-CDC or lower uart_baudrate.")
+    return bad
 
 
 async def run(args) -> int:
@@ -93,6 +128,11 @@ async def run(args) -> int:
         pair_ms.append((time.perf_counter() - t0) * 1000 / 2)
     _report("STATUS, per command in a pair", pair_ms)
 
+    bad = 0
+    if args.echo:
+        print()
+        bad = await link_integrity(t, args.echo)
+
     print()
     if turn > 25:
         print(f"  [!!!] turnaround {turn:.0f} ms — the peer ACKs about 30 ms after a\n"
@@ -101,13 +141,15 @@ async def run(args) -> int:
     else:
         print(f"  turnaround {turn:.0f} ms — inside the ~30 ms the peer takes to ACK.")
     await t.close()
-    return 0
+    return 1 if bad else 0
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     p.add_argument("--port", help="serial port (default: auto-detect)")
     p.add_argument("--count", type=int, default=20, help="samples per measurement")
+    p.add_argument("--echo", type=int, default=500,
+                   help="echo frames for the link-integrity check (0 = skip)")
     args = p.parse_args()
     try:
         return asyncio.run(run(args))

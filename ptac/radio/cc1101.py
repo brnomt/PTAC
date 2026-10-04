@@ -50,6 +50,7 @@ CMD_MORSE = 0x0A
 CMD_REPL = 0x0B  # firmware leaves its loop so the REPL is usable
 CMD_RXINFO = 0x0C  # RSSI/LQI/CRC/FREQEST of the last packet heard
 CMD_FREQOFF = 0x0D  # static carrier correction (FSCTRL0), signed byte
+CMD_ECHO = 0x0E  # firmware replies with the payload (host<->Pico link BER test)
 
 ST_OK = 0x00
 ST_ERR = 0x01
@@ -58,6 +59,28 @@ ST_TIMEOUT = 0x02
 # RS(240,178) to repair it and its own CRC-16 to verify the repair, so the
 # radio's CRC is advisory and the link layer is authoritative.
 ST_CRCFAIL = 0x03
+
+
+def parse_rxinfo(payload: bytes):
+    """Parse the firmware's ``RXINFO rssi_raw=.. lqi=.. foff_hz=..`` reply.
+
+    Returns ``{"lqi", "rssi_dbm", "crc_ok", "freqest", "foff_hz"}`` or ``None``
+    if the text is not a well-formed RXINFO (telemetry must never be fatal).
+    """
+    try:
+        kv = dict(p.split("=", 1) for p in payload.decode("ascii").split() if "=" in p)
+        raw = int(kv["rssi_raw"])
+        # CC1101 datasheet §17.3, same formula as the firmware's get_rssi().
+        rssi_dbm = (raw - 256 if raw >= 128 else raw) / 2.0 - 74.0
+        return {
+            "lqi": int(kv["lqi"]),
+            "rssi_dbm": rssi_dbm,
+            "crc_ok": kv["crc_ok"] == "1",
+            "freqest": int(kv["freqest"]),
+            "foff_hz": int(kv["foff_hz"]),
+        }
+    except (KeyError, ValueError, UnicodeDecodeError):
+        return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -559,6 +582,22 @@ class PicoCC1101Radio(CC1101RadioBase):
                             break
         logger.warning("Could not parse RSSI from firmware response %r", payload)
         return None
+
+    async def get_rx_quality(self):
+        """LQI/RSSI/FREQEST of the frame :meth:`receive` just returned, or ``None``.
+
+        Must be awaited right after ``receive()``: CMD_RXINFO reports the *last*
+        packet the Pico heard.  Never raises — a failed probe loses one sample,
+        it must not lose the frame (BITACORA §3.1: RSSI alone said -55 dBm on a
+        dead link, so this is the LQI/FREQEST the live-register get_rssi() isn't).
+        """
+        try:
+            status, payload = await self._transport.send_command(
+                CMD_RXINFO, timeout=1.0
+            )
+        except (asyncio.TimeoutError, RadioError):
+            return None
+        return parse_rxinfo(payload) if status == ST_OK else None
 
     async def get_stats(self):
         """Get radio statistics."""

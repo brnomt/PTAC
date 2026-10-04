@@ -24,6 +24,7 @@ Commands:
     0x0C RXINFO  — Quality of the last packet heard: RSSI, LQI, CRC, FREQEST
     0x0D FREQOFF — Static carrier correction (FSCTRL0): [offset:1 signed]
                    [save:1 optional] — save=1 persists it to freqoff.txt
+    0x0E ECHO    — Reply with the payload verbatim (host<->Pico link BER test)
 
 Response format (Pico -> host):
     [STATUS:1][LEN:2][PAYLOAD:LEN]
@@ -47,7 +48,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.4.2"
+FIRMWARE_VERSION = "0.4.3"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -68,6 +69,7 @@ CMD_MORSE = 0x0A
 CMD_REPL = 0x0B  # drop to >>> so mpremote/flash.sh can copy files
 CMD_RXINFO = 0x0C  # quality of the last packet heard (RSSI/LQI/CRC/FREQEST)
 CMD_FREQOFF = 0x0D  # static carrier correction, FSCTRL0 (signed byte)
+CMD_ECHO = 0x0E  # reply with the payload: measures host<->Pico link BER (card #68)
 
 ST_OK = 0x00
 ST_ERR = 0x01
@@ -142,6 +144,25 @@ radio = None
 
 _stdin_poll = None
 
+# Host link (card #68).  0 = USB-CDC through stdin/stdout (default).  Set to a
+# baud rate (921600) to talk to the host over hardware UART0 instead: GP0 = TX,
+# GP1 = RX, crossed to the Pi Zero's GPIO15/GPIO14 (/dev/serial0), common GND.
+#
+# Why: stdin.buffer has no "bytes available" and no partial read.  MicroPython's
+# stdio_buffer_read() loops mp_hal_stdin_rx_chr() `size` times, so read(n) AND
+# readinto(buf) both block until all n arrive — the deadline-less hang of BUG-40.
+# On USB-CDC the only safe read is read(1) after a poll, 0.084 ms/byte measured
+# (~20 ms per 245 B frame, 70% of the frame cost).  machine.UART.any() does give
+# the count, so UART reads whole chunks bounded by what is already there and can
+# never block.  No flow control on the wire: run tools/host_latency.py --echo
+# (CMD_ECHO) and confirm zero errors before leaving this on.  The REPL stays on
+# USB, so mpremote / flash.sh still work in UART mode.
+HOST_UART_BAUD = 0
+HOST_UART_ID = 0
+HOST_UART_TX = 0
+HOST_UART_RX = 1
+_uart = None
+
 # Largest legal payload: TX caps at 255 bytes, so anything past this is a
 # desynced stream, not a frame.  Bounding it is what keeps a bogus length from
 # parking the firmware in a read that never completes (BUG-40).
@@ -151,11 +172,19 @@ MAX_PAYLOAD = 512
 FRAME_TIMEOUT_MS = 1000
 
 
+def _open_uart():
+    from machine import UART
+    # rxbuf 1024: the default 256 is smaller than one max frame (3 + 512).
+    return UART(HOST_UART_ID, baudrate=HOST_UART_BAUD, tx=Pin(HOST_UART_TX),
+                rx=Pin(HOST_UART_RX), rxbuf=1024)
+
+
 def _poll_stdin():
     global _stdin_poll
     if _stdin_poll is None:
         _stdin_poll = uselect.poll()
-        _stdin_poll.register(sys.stdin, uselect.POLLIN)
+        _stdin_poll.register(_uart if _uart is not None else sys.stdin,
+                             uselect.POLLIN)
     return _stdin_poll
 
 
@@ -169,11 +198,36 @@ def _drain_stdin(quiet_ms: int = 20) -> None:
     for _ in range(4096):  # hard cap: never loop forever on a chatty host
         if not poll.poll(quiet_ms):
             return
-        sys.stdin.buffer.read(1)
+        if _uart is not None:
+            waiting = _uart.any()
+            if waiting:
+                _uart.read(waiting)
+        else:
+            sys.stdin.buffer.read(1)
+
+
+def _read_exact_uart(n: int, timeout_ms: int) -> bytes:
+    """UART twin of read_exact(): whole chunks, each bounded by any()."""
+    deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
+    buf = bytearray()
+    poll = _poll_stdin()
+    while len(buf) < n:
+        waiting = _uart.any()
+        if waiting:
+            # Never asks for more than is already buffered, so it cannot block
+            # — the property USB-CDC's stdin lacks.
+            buf += _uart.read(min(waiting, n - len(buf))) or b""
+        elif time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            raise TimeoutError("frame read timeout")
+        else:
+            poll.poll(5)  # sleeps until a byte lands
+    return bytes(buf)
 
 
 def read_exact(n: int, timeout_ms: int) -> bytes:
-    """Read exactly *n* bytes from stdin with a deadline, or raise TimeoutError."""
+    """Read exactly *n* bytes from the host link with a deadline, or raise TimeoutError."""
+    if _uart is not None:
+        return _read_exact_uart(n, timeout_ms)
     deadline = time.ticks_add(time.ticks_ms(), timeout_ms)
     buf = bytearray()
     poll = _poll_stdin()
@@ -237,7 +291,11 @@ def read_command(timeout_ms: int = 200):
 
 def send_response(status: int, payload: bytes) -> None:
     """Send a binary response frame."""
-    sys.stdout.buffer.write(struct.pack("<BH", status, len(payload)) + payload)
+    frame = struct.pack("<BH", status, len(payload)) + payload
+    if _uart is not None:
+        _uart.write(frame)
+        return
+    sys.stdout.buffer.write(frame)
     # MicroPython 1.29 FileIO buffer has no flush(); TextIOWrapper does.
     # Bare buffer.flush() crashed boot → REPL, empty VER replies.
     flush = getattr(sys.stdout, "flush", None)
@@ -445,6 +503,11 @@ def cmd_freqoff(payload: bytes):
     send_ok(f"FREQOFF {value} ({int(value * 1587)} Hz){saved}".encode("utf-8"))
 
 
+def cmd_echo(payload: bytes):
+    """Return the payload unchanged — the host diffs it to measure link BER."""
+    send_ok(payload)
+
+
 def cmd_repl(_payload=b""):
     """Leave the binary loop so host tools can use raw REPL (flash.sh)."""
     status("repl")
@@ -466,6 +529,7 @@ HANDLERS = {
     CMD_REPL: cmd_repl,
     CMD_RXINFO: cmd_rxinfo,
     CMD_FREQOFF: cmd_freqoff,
+    CMD_ECHO: cmd_echo,
 }
 
 
@@ -496,10 +560,13 @@ def main():
     CMD_REPL (GoRepl), which restores Ctrl-C handling on the way out so
     mpremote / flash.sh can drive the REPL.
     """
-    global radio
+    global radio, _uart, _stdin_poll
     # USB CDC write before the host opens the port blocks forever and wedges
     # the whole CDC stack (mpremote: "could not enter raw repl", empty VER).
     time.sleep_ms(800)
+
+    _uart = _open_uart() if HOST_UART_BAUD else None
+    _stdin_poll = None  # re-register against whichever link is live
 
     # The command stream is binary: 0x03 is a legal byte (CRC, length, payload),
     # not Ctrl-C.  By default MicroPython intercepts the interrupt char on
@@ -507,7 +574,10 @@ def main():
     # frame containing 0x03 lost that byte, the remainder was parsed one byte
     # off, and the next bogus length parked the firmware in a read that never
     # returned: "No response from Pico for cmd=0x2" (BUG-40).
-    micropython.kbd_intr(-1)
+    # Not in UART mode: USB stdin carries no protocol bytes there, and leaving
+    # Ctrl-C alive is what lets mpremote interrupt the loop.
+    if _uart is None:
+        micropython.kbd_intr(-1)
 
     status_init()
     status("boot")

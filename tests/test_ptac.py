@@ -303,6 +303,39 @@ class TestARQFrame(unittest.TestCase):
         with self.assertRaises(TransportError):
             ARQFrame.from_bytes(b"\x01\x00")
 
+    def test_canonical_session_id_travels_as_16_bytes(self):
+        """Card #69: a 32-hex ID costs 16 B on air, not 32, and round-trips exactly."""
+        import os
+        from ptac.transport.arq import ARQFrame
+        sid = os.urandom(16).hex()
+        raw = ARQFrame(FrameType.DATA, 7, b"HELLO", sid).to_bytes()
+        self.assertEqual(len(raw), 6 + 16 + 5)
+        self.assertEqual(raw[3], 0x80 | 16)
+        self.assertIn(bytes.fromhex(sid), raw)
+        self.assertEqual(ARQFrame.from_bytes(raw).session_id, sid)
+
+    def test_non_canonical_session_ids_stay_text(self):
+        """Uppercase / odd-length / non-hex IDs would not survive .hex(): keep them as UTF-8."""
+        from ptac.transport.arq import ARQFrame
+        for sid in ("ABCDEF", "abc", "sess-1", "ñandú", "0" * 31):
+            raw = ARQFrame(FrameType.ACK, 1, b"", sid).to_bytes()
+            self.assertEqual(raw[3], len(sid.encode()), sid)  # no binary flag
+            self.assertEqual(ARQFrame.from_bytes(raw).session_id, sid)
+
+    def test_session_id_too_long_for_header_is_refused(self):
+        from ptac.transport.arq import ARQFrame
+        with self.assertRaises(TransportError):
+            ARQFrame(FrameType.ACK, 1, b"", "x" * 128).to_bytes()
+
+    def test_worst_case_frame_fits_the_rs_block(self):
+        """PAYLOAD_MAX_SIZE is derived assuming the compact ID: a full DATA frame + CRC = RS_NDATA."""
+        import os
+        from ptac import config
+        from ptac.transport.arq import ARQFrame
+        raw = ARQFrame(FrameType.DATA, 0, b"x" * config.PAYLOAD_MAX_SIZE,
+                       os.urandom(16).hex()).to_bytes()
+        self.assertEqual(len(raw) + config.CRC_BYTES, config.RS_NDATA)
+
 
 class TestFlowController(unittest.TestCase):
     """FlowController fragmentation and EWMA tests."""
@@ -746,10 +779,10 @@ class TestConfig(unittest.TestCase):
             config.RS_NDATA
             - config.CRC_BYTES
             - config.ARQ_HEADER_BYTES
-            - config.SESSION_ID_BYTES * 2
+            - config.SESSION_ID_BYTES
         )
         self.assertEqual(config.PAYLOAD_MAX_SIZE, expected)
-        self.assertEqual(config.PAYLOAD_MAX_SIZE, 138)
+        self.assertEqual(config.PAYLOAD_MAX_SIZE, 154)
         # The worst-case wire packet must fit the CC1101 packet limit
         worst = config.LINK_ENVELOPE_BYTES + config.RS_NSymbols  # 243
         self.assertLessEqual(worst, config.MAX_PACKET_SIZE)
@@ -1897,7 +1930,7 @@ class TestBug33NonAsciiFilename(unittest.TestCase):
 
     def test_long_enye_name(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            # 41 'ñ' used to blow the 138 B budget (342 B) and crash mid-send.
+            # 41 'ñ' used to blow the PAYLOAD_MAX_SIZE budget (342 B) and crash mid-send.
             self._transfer(tmpdir, "ñ" * 41 + ".bin")
 
     def test_accented_and_emoji_name(self):

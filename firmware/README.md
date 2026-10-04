@@ -71,9 +71,12 @@ Comandos:
 | 0x06| RESET   | —                                      | `RESET`                         |
 | 0x07| SLEEP   | —                                      | `SLEEP`                         |
 | 0x08| WAKE    | —                                      | `WAKE`                          |
-| 0x09| VER     | —                                      | versión (p.ej. `0.4.2`)         |
+| 0x09| VER     | —                                      | versión (p.ej. `0.4.3`)         |
 | 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
 | 0x0B| REPL    | —                                      | `REPL` (sale del loop al `>>>`) |
+| 0x0C| RXINFO  | —                                      | `RXINFO rssi_raw=.. lqi=.. crc_ok=.. freqest=.. foff_hz=..` (último paquete oído) |
+| 0x0D| FREQOFF | `[offset:1 signed][save:1]`            | `FREQOFF n (Hz)`                |
+| 0x0E| ECHO    | bytes cualquiera (≤512)                | el mismo payload (prueba de BER del enlace host↔Pico) |
 
 `RX` es `0x13` y no `0x03` a propósito: el firmware corre con
 `micropython.kbd_intr(-1)` porque MicroPython intercepta `0x03` (Ctrl-C) en
@@ -84,6 +87,27 @@ de la trama y desincronizaba el stream (BUG-40). La única puerta al `>>>` es
 El host `PicoCC1101Radio` (ptac/radio/cc1101.py) implementa este protocolo
 automáticamente. El baudrate se configura en `ptac_config.yaml`
 (`hardware.uart_baudrate`, default 921600).
+
+### Enlace host↔Pico: USB-CDC (default) o UART de hardware (card #68)
+
+Por defecto el firmware habla por **USB-CDC** (`stdin`/`stdout`), donde el baudrate
+es irrelevante. Ese canal tiene un techo: `sys.stdin.buffer` no expone cuántos
+bytes hay disponibles y no tiene lectura parcial (`read(n)` y `readinto()` bloquean
+hasta recibir los n bytes; ver `stdio_buffer_read` en MicroPython), así que la única
+lectura segura es `read(1)` tras un poll: 0,084 ms/byte, ~20 ms por trama de 245 B.
+No hay forma de leer "por chunks" sobre USB-CDC sin reintroducir el cuelgue de BUG-40.
+
+La UART de hardware sí entrega `uart.any()`, y el firmware lee chunks acotados por
+lo ya recibido (nunca bloquea). Para activarla:
+
+1. Cablear Pico GP0 (TX) → Pi Zero GPIO15 (RX), Pico GP1 (RX) ← Pi Zero GPIO14 (TX), GND común.
+   En el Pi: habilitar el UART de hardware (`enable_uart=1`, consola serie desactivada);
+   `hardware.uart_port: /dev/serial0` en `ptac_config.yaml`.
+2. En `firmware/main.py` poner `HOST_UART_BAUD = 921600` y volver a flashear.
+   El REPL sigue en USB, así que `mpremote` / `flash.sh` siguen funcionando.
+3. **Antes de usarlo**, medir el BER del enlace (sin control de flujo, un byte perdido
+   es corrupción): `python3 tools/host_latency.py --echo 2000`. Debe dar `0 bad`;
+   si no, volver a `HOST_UART_BAUD = 0` o bajar el baudrate.
 
 ## Calibración de frecuencia por placa (obligatoria con módulos nuevos)
 

@@ -63,9 +63,22 @@ CREATE TABLE IF NOT EXISTS metrics (
     pdr                  REAL NOT NULL DEFAULT 0.0,
     throughput_bps       REAL NOT NULL DEFAULT 0.0,
     latency_ms           REAL NOT NULL DEFAULT 0.0,
+    rx_quality_frames    INTEGER NOT NULL DEFAULT 0,
+    lqi_avg              REAL NOT NULL DEFAULT 0.0,
+    lqi_max              INTEGER NOT NULL DEFAULT 0,
+    rssi_avg_dbm         REAL NOT NULL DEFAULT 0.0,
+    foff_avg_hz          REAL NOT NULL DEFAULT 0.0,
     FOREIGN KEY (session_id) REFERENCES sessions(session_id)
 );
 """
+
+_QUALITY_COLUMNS = (
+    ("rx_quality_frames", "INTEGER"),
+    ("lqi_avg", "REAL"),
+    ("lqi_max", "INTEGER"),
+    ("rssi_avg_dbm", "REAL"),
+    ("foff_avg_hz", "REAL"),
+)
 
 _CREATE_INDICES = """
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
@@ -174,6 +187,10 @@ class SessionManager:
         # card #71: foreign-session drop counter.
         if "frames_foreign_dropped" not in mcols:
             self._execute("ALTER TABLE metrics ADD COLUMN frames_foreign_dropped INTEGER NOT NULL DEFAULT 0")
+        # card #69: per-transfer radio quality (LQI/RSSI/FREQEST of frames heard).
+        for col, decl in _QUALITY_COLUMNS:
+            if col not in mcols:
+                self._execute(f"ALTER TABLE metrics ADD COLUMN {col} {decl} NOT NULL DEFAULT 0")
 
     # ── Session CRUD ─────────────────────────────────────────────
 
@@ -294,8 +311,9 @@ class SessionManager:
             "(session_id, frames_sent, frames_acked, frames_retransmitted, "
             "nacks_sent, nacks_received, frames_foreign_dropped, "
             "bytes_sent, bytes_payload, start_time, end_time, "
-            "fer, pdr, throughput_bps, latency_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "fer, pdr, throughput_bps, latency_ms, "
+            "rx_quality_frames, lqi_avg, lqi_max, rssi_avg_dbm, foff_avg_hz) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 metrics.session_id,
                 metrics.frames_sent,
@@ -312,6 +330,11 @@ class SessionManager:
                 metrics.pdr,
                 metrics.throughput_bps,
                 metrics.latency_ms,
+                metrics.rx_quality_frames,
+                metrics.lqi_avg,
+                metrics.lqi_max,
+                metrics.rssi_avg_dbm,
+                metrics.foff_avg_hz,
             ),
         )
 
@@ -337,6 +360,7 @@ class SessionManager:
             pdr=r["pdr"],
             throughput_bps=r["throughput_bps"],
             latency_ms=r["latency_ms"],
+            **{col: r[col] for col, _ in _QUALITY_COLUMNS},
         )
 
     # ── Cleanup ──────────────────────────────────────────────────

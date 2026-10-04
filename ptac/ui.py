@@ -728,6 +728,15 @@ class TransferDisplayFallback:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _quality_text(d: dict) -> str:
+    """LQI/RSSI/carrier offset averaged over the frames this node heard."""
+    return (
+        f"LQI {d['lqi_avg']:.1f} (worst {d['lqi_max']}) · "
+        f"RSSI {d['rssi_avg_dbm']:.1f} dBm · "
+        f"Δf {d['foff_avg_hz'] / 1000:+.1f} kHz · {d['rx_quality_frames']} frames"
+    )
+
+
 def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
     """Genera un resumen formateado al finalizar la transferencia.
 
@@ -783,6 +792,8 @@ def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
             f"{d.get('latency_ms', 0):.1f} ms",
         )
         table.add_row("Duration", _format_time(duration))
+        if d.get("rx_quality_frames", 0):
+            table.add_row("Link quality (heard)", _quality_text(d))
 
         console = Console(record=True)
         panel = Panel(
@@ -811,8 +822,10 @@ def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
         f"  Throughput:      {throughput / 1000:.2f} kbps",
         f"  Latency (avg):   {d.get('latency_ms', 0):.1f} ms",
         f"  Duration:        {_format_time(duration)}",
-        "=" * 50,
     ]
+    if d.get("rx_quality_frames", 0):
+        lines.append(f"  Link quality:    {_quality_text(d)}")
+    lines.append("=" * 50)
     return "\n".join(lines)
 
 
