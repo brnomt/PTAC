@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Flash PTAC firmware onto a Pico running MicroPython — Linux, macOS and Windows.
+Flash PTAC firmware onto a Pico running MicroPython — Linux (Ubuntu, Raspberry Pi OS) and Windows.
 
 One implementation for every OS: the host stack already requires Python,
 pyserial and mpremote, so there is nothing to install and no second script in a
@@ -18,7 +18,7 @@ machine.reset() so main.py runs, then verify CMD_VER answers.
 
 --bootsel path: for a board whose filesystem or MicroPython build is broken.
 Hold BOOTSEL while plugging the USB in, release, and the RPI-RP2 drive appears
-(a drive letter on Windows, /run/media or /media on Linux, /Volumes on macOS).
+(a drive letter on Windows, /run/media or /media on Linux).
 It then nukes the flash and reinstalls MicroPython before copying the firmware.
 """
 
@@ -156,8 +156,6 @@ def find_rp2_volume():
     system = platform.system()
     if system == "Windows":
         candidates = [Path(f"{letter}:/") for letter in "DEFGHIJKLMNOPQRSTUVWXYZ"]
-    elif system == "Darwin":
-        candidates = [Path("/Volumes/RPI-RP2")]
     else:
         user = os.environ.get("USER", "")
         candidates = [Path(p) for p in (

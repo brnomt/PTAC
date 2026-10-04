@@ -97,7 +97,7 @@ The Pico runs a custom MicroPython firmware (**v0.4.2**, binary UART @ 921600) t
    cd firmware/
    ./flash.sh
    ```
-   *On Windows (or macOS) run the same flasher directly — `flash.sh` is just a
+   *On Windows run the same flasher directly — `flash.sh` is just a
    wrapper around it, so there is one implementation for every OS:*
    ```powershell
    python .\firmware\flash.py

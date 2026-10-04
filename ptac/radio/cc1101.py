@@ -13,7 +13,7 @@ bottleneck; the binary framing is:
 
 Implements CC1101RadioBase abstract interface for the protocol stack.
 
-Cross-platform: works on Linux, Windows, and macOS.
+Cross-platform: works on Linux (Ubuntu, Raspberry Pi OS) and Windows.
 Uses synchronous pyserial + asyncio.to_thread() for maximum compatibility.
 """
 
@@ -96,7 +96,6 @@ def detect_pico_port() -> str:
     Falls back to platform-appropriate defaults if no Pico is found:
       - Linux:   /dev/ttyACM0
       - Windows: COM3
-      - macOS:   /dev/cu.usbmodem*
 
     Returns
     -------
@@ -129,8 +128,6 @@ def detect_pico_port() -> str:
     # Platform-based fallback
     if sys.platform == "win32":
         return "COM3"
-    elif sys.platform == "darwin":
-        return "/dev/cu.usbmodem1101"
     else:
         return "/dev/ttyACM0"
 
