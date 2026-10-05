@@ -22,6 +22,8 @@ received/
 test_received/
 *.bin
 premortem/
+# Telemetría en vivo (JSON Lines) — artefacto de ejecución, no se versiona.
+ptac_telemetry.jsonl
 
 # NOTE: *.json is intentionally ignored because current JSON files are
 # generated metrics/output. If you ever add a JSON that must be versioned

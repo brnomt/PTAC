@@ -1140,6 +1140,56 @@ def _live_link_stats(node, radio) -> dict:
     }
 
 
+def _start_telemetry(node, args, path: Optional[str] = None, console: bool = False):
+    """Start the local telemetry sampler for *node*.  Returns it, or None.
+
+    Purely local and read-only: it samples counters the node already keeps in
+    memory and writes a JSON Lines log (default ``ptac_telemetry.jsonl``).  It
+    never transmits, never touches the wire protocol, and never does radio I/O
+    inside the sampling loop, so it cannot alter the communication.
+
+    In the CLI the panel is off (``console=False``): the rich dashboard already
+    owns the terminal, and two writers would fight over the screen.  The log
+    file is what matters here; the standalone ``tools/telemetry_demo.py`` shows
+    the console panel.
+    """
+    if getattr(args, "no_telemetry", False):
+        return None
+    from ptac.app.telemetry import NodeTelemetrySource, TelemetryRecorder
+
+    path = path or getattr(args, "telemetry_file", "ptac_telemetry.jsonl")
+    interval = int(getattr(args, "telemetry_interval_ms", 250))
+    try:
+        recorder = TelemetryRecorder(
+            source=NodeTelemetrySource(node),
+            path=path,
+            interval_ms=interval,
+            console=console,
+        )
+        recorder.start()
+        logger.info("Telemetry → %s (every %d ms)", path, interval)
+        return recorder
+    except Exception as exc:  # noqa: BLE001 — telemetry must never sink a transfer
+        logger.warning("Telemetry disabled: %s", exc)
+        return None
+
+
+def _telemetry_rx_path(path: str) -> str:
+    """Sidecar path for the RX node so TX and RX do not interleave one file."""
+    base, ext = os.path.splitext(path)
+    return f"{base}.rx{ext or '.jsonl'}"
+
+
+def _add_telemetry_args(p) -> None:
+    """Shared CLI flags for the live telemetry log (send/receive/test)."""
+    p.add_argument("--telemetry-file", type=str, default="ptac_telemetry.jsonl",
+                   help="Live telemetry log (JSON Lines) written locally.")
+    p.add_argument("--telemetry-interval-ms", type=int, default=250,
+                   help="Telemetry sampling interval in ms (default: 250).")
+    p.add_argument("--no-telemetry", action="store_true",
+                   help="Disable the live telemetry log for this run.")
+
+
 async def cmd_send(args) -> int:
     """Handle the 'send' subcommand."""
     from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
@@ -1158,6 +1208,7 @@ async def cmd_send(args) -> int:
     node: Optional[PTACNode] = None
     display = None
     log_panel = None
+    telemetry = None
     try:
         await radio.initialize()
 
@@ -1169,6 +1220,10 @@ async def cmd_send(args) -> int:
             skip_syn=args.skip_syn,
             enforce_size_limit=not args.no_size_limit,
         )
+
+        # Telemetría local (sólo lectura): escribe ptac_telemetry.jsonl sin tocar
+        # el radio ni el protocolo.  Se detiene y hace fsync en el finally.
+        telemetry = _start_telemetry(node, args)
 
         # BUG-21: read the file exactly ONCE.  The same bytes drive the UI
         # estimate AND the transfer (no TOCTOU window, half the memory churn).
@@ -1319,6 +1374,8 @@ async def cmd_send(args) -> int:
         detach_log_panel(log_panel)
         if log_panel is not None:
             log_panel.replay_warnings()
+        if telemetry is not None:
+            await telemetry.stop()
         if node is not None:
             node.close()
         await radio.close()
@@ -1342,6 +1399,7 @@ async def cmd_receive(args) -> int:
     node: Optional[PTACNode] = None
     display = None
     log_panel = None
+    telemetry = None
     try:
         await radio.initialize()
 
@@ -1354,6 +1412,9 @@ async def cmd_receive(args) -> int:
             skip_syn=args.skip_syn,
             reply_guard_ms=getattr(args, "reply_guard_ms", None),  # absent on older CLIs
         )
+
+        # Telemetría local (sólo lectura) del extremo receptor.
+        telemetry = _start_telemetry(node, args)
 
         # RX display — we don't know file details yet, so start with placeholders
         DisplayClass = TransferDisplay if RICH_AVAILABLE else TransferDisplayFallback
@@ -1503,6 +1564,8 @@ async def cmd_receive(args) -> int:
         detach_log_panel(log_panel)
         if log_panel is not None:
             log_panel.replay_warnings()
+        if telemetry is not None:
+            await telemetry.stop()
         if node is not None:
             node.close()
         await radio.close()
@@ -1636,6 +1699,10 @@ async def cmd_test(args) -> int:
 
     node_tx = PTACNode(radio=radio_a, compression=args.compression, db_path=":memory:")
     node_rx = PTACNode(radio=radio_b, compression=args.compression, db_path=":memory:")
+    # Telemetría de ambos extremos en archivos separados (sólo lectura).
+    tel_file = getattr(args, "telemetry_file", "ptac_telemetry.jsonl")
+    tel_tx = _start_telemetry(node_tx, args, path=tel_file)
+    tel_rx = _start_telemetry(node_rx, args, path=_telemetry_rx_path(tel_file))
 
     try:
         # Run sender and receiver concurrently
@@ -1678,6 +1745,9 @@ async def cmd_test(args) -> int:
         return 0
 
     finally:
+        for _tel in (tel_tx, tel_rx):
+            if _tel is not None:
+                await _tel.stop()
         node_tx.close()
         node_rx.close()
         os.unlink(src_path)
@@ -1795,6 +1865,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--no-size-limit", action="store_true",
                         help="Lab/debug: disable the 7.5 MB file size limit "
                              "(RAM and 16-bit seq warnings apply)")
+    _add_telemetry_args(send_p)
 
     # ── identify ──
     id_p = subparsers.add_parser("identify", help="Send Morse code ID only")
@@ -1820,6 +1891,7 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--reply-guard-ms", type=float, default=cfg.ARQ_REPLY_GUARD_MS,
                         help="Wait this long after hearing a frame before replying, so a "
                              "slow sender host has re-armed RX (half-duplex turnaround)")
+    _add_telemetry_args(recv_p)
 
     # ── status ──
     stat_p = subparsers.add_parser("status", help="Show transfer sessions")
@@ -1847,6 +1919,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "(BUG-25). Default is full-duplex (no collisions)")
     test_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
+    _add_telemetry_args(test_p)
 
     # ── info ──
     subparsers.add_parser("info", help="Show PTAC system information")

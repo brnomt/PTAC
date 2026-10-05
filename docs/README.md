@@ -37,7 +37,8 @@ docs/
 ├── engineering/                    # Standards, verification and performance evaluation
 │   ├── compliance_and_legal.md     # Chilean RF regulatory framework & "Authenticity without Obfuscation"
 │   ├── testing_and_qa.md           # 4-level test strategy, LoopbackRadio simulator, Pytest suite
-│   └── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
+│   ├── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
+│   └── telemetry.md                # Live telemetry: JSONL schema, ANSI panel, non-invasive integration
 │
 └── assets/
     └── slides/                     # Technical presentation decks (PPTX/PDF) and generation scripts
