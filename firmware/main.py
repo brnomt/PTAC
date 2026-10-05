@@ -51,7 +51,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.5.1"
+FIRMWARE_VERSION = "0.5.2"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -80,6 +80,11 @@ ST_TIMEOUT = 0x02
 # Payload arrived but the CC1101 CRC failed.  Sent up anyway: the host's link
 # layer carries RS(240,178) to repair it and a CRC-16 to verify the repair.
 ST_CRCFAIL = 0x03
+# Flag on ST_OK / ST_CRCFAIL (0.5.2): the payload ends with 3 quality bytes —
+# [RSSI raw][LQI | CRC_OK<<7][FREQEST] — of the packet it carries.  Fetching
+# them with a separate CMD_RXINFO after every frame was a second host<->Pico
+# round trip that, measured on hardware, cut throughput from 14.5 to 4.7 kbps.
+ST_QUALITY = 0x80
 
 # ── LED for status indication ───────────────────────────────────────────────
 led = Pin("LED", Pin.OUT)
@@ -361,7 +366,7 @@ def cmd_rx(payload: bytes):
     try:
         packet = radio.receive(timeout_ms=timeout_ms)
         status("idle")
-        send_ok(packet)
+        send_response(ST_OK | ST_QUALITY, packet + radio.quality_bytes())
     except TimeoutError as e:
         # Report WHICH timeout: receive() raises both "no sync word detected"
         # (nothing recognisable on the air) and "packet stream stalled" (sync
@@ -381,7 +386,7 @@ def cmd_rx(payload: bytes):
         # discarded exactly the ones the FEC was bought for.  Must be caught
         # before ValueError — it is a subclass.
         status("loss")
-        send_response(ST_CRCFAIL, e.payload)
+        send_response(ST_CRCFAIL | ST_QUALITY, e.payload + radio.quality_bytes())
     except ValueError as e:
         # Loss-class failure (FIFO overflow, truncated packet): report as
         # TIMEOUT so the host's ARQ treats the frame as lost and retransmits,

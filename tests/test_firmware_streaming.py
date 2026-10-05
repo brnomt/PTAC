@@ -415,19 +415,21 @@ class TestContinuousRX(unittest.TestCase):
             drv.receive(timeout_ms=0)
         self.assertFalse(drv.last_crc_ok)
 
-    def test_tx_skips_idle_and_calibration_three_times_in_four(self):
-        """Point 5: RX→TX direct; every CAL_EVERY-th TX recalibrates via IDLE."""
+    def test_tx_always_starts_from_idle(self):
+        """STX straight from RX was tried (0.5.0) and wedged on hardware.
+
+        A packet starting to land between the check and the strobe made the
+        radio ignore STX and overflow in RX: "FIFO stalled (RXFIFO_OVERFLOW)".
+        """
         sim = _SimulatedCC1101(self.fw)
         drv = _make_driver(self.fw, sim)
         drv._listen = drv._armed = True
 
-        idles = []
-        for _ in range(2 * drv.CAL_EVERY):
+        for _ in range(4):
             sim.strobes.clear()
             drv.send(os.urandom(100))
-            idles.append(self.fw.CC1101_SIDLE in sim.strobes)
-
-        self.assertEqual(idles, [False, False, False, True] * 2)
+            stx = sim.strobes.index(self.fw.CC1101_STX)
+            self.assertIn(self.fw.CC1101_SIDLE, sim.strobes[:stx])
         self.assertTrue(drv._armed, "a listening radio must be back in RX after TX")
 
     def test_tx_takes_the_idle_path_while_a_packet_is_landing(self):

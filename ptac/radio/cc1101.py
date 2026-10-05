@@ -59,6 +59,29 @@ ST_TIMEOUT = 0x02
 # RS(240,178) to repair it and its own CRC-16 to verify the repair, so the
 # radio's CRC is advisory and the link layer is authoritative.
 ST_CRCFAIL = 0x03
+# Flag on ST_OK / ST_CRCFAIL from CMD_RX (firmware >= 0.5.2): the payload ends
+# with [RSSI raw][LQI | CRC_OK<<7][FREQEST] of that packet, so link quality no
+# longer needs a CMD_RXINFO round trip per frame (it cut throughput ~3x).
+ST_QUALITY = 0x80
+
+
+def _rssi_dbm(raw: int) -> float:
+    # CC1101 datasheet §17.3, same formula as the firmware's get_rssi().
+    return (raw - 256 if raw >= 128 else raw) / 2.0 - 74.0
+
+
+def parse_quality_tail(tail: bytes) -> dict:
+    """Decode the 3 quality bytes an ST_QUALITY reply carries (same keys as
+    :func:`parse_rxinfo`)."""
+    rssi_raw, lqi_crc, freqest = tail[0], tail[1], tail[2]
+    freqest = freqest - 256 if freqest > 127 else freqest
+    return {
+        "lqi": lqi_crc & 0x7F,
+        "rssi_dbm": _rssi_dbm(rssi_raw),
+        "crc_ok": bool(lqi_crc & 0x80),
+        "freqest": freqest,
+        "foff_hz": int(freqest * 1587),
+    }
 
 
 def parse_rxinfo(payload: bytes):
@@ -150,6 +173,7 @@ class PicoSerialTransport:
         self._port = port
         self._baudrate = baudrate
         self._serial = None
+        self.version = ""  # firmware version reported at connect()
         self._lock = None
 
     def _get_lock(self):
@@ -298,6 +322,7 @@ class PicoSerialTransport:
 
         try:
             self._serial, line = await asyncio.to_thread(self._blocking_connect)
+            self.version = line
             logger.info("Pico connected: %s", line)
         except RadioInitError:
             raise
@@ -342,7 +367,7 @@ class PicoSerialTransport:
             length = struct.unpack("<H", header[1:3])[0]
             # REPL ASCII (e.g. \\r\\n after Tab on \\x09) looks like a huge
             # length and burned the full timeout → empty Last response.
-            if status not in (ST_OK, ST_ERR, ST_TIMEOUT, ST_CRCFAIL) or length > 512:
+            if (status & ~ST_QUALITY) not in (ST_OK, ST_ERR, ST_TIMEOUT, ST_CRCFAIL) or length > 512:
                 return None
             payload = b""
             if length:
@@ -467,10 +492,20 @@ class PicoCC1101Radio(CC1101RadioBase):
         self._tx_errors = 0
         self._rx_errors = 0
         self._rx_crc_repairs = 0   # frames handed to the FEC despite a bad CRC
+        self.last_rx_quality = None  # quality of the frame receive() returned (>= 0.5.2)
+        self.continuous_rx = False   # firmware >= 0.5.2, set by initialize()
 
     async def initialize(self):
         """Initialize Pico connection and CC1101 configuration."""
         await self._transport.connect()
+        # Firmware >= 0.5.2 keeps the radio in RX between commands, so a reply
+        # can land the instant this node stops transmitting: the host-side
+        # reply guard (sized for re-arming RX over USB) is then pure dead time.
+        try:
+            ver = tuple(int(x) for x in str(getattr(self._transport, "version", "")).split(".")[:3])
+        except ValueError:
+            ver = ()
+        self.continuous_rx = ver >= (0, 5, 2)
         status, payload = await self._transport.send_command(CMD_INIT, timeout=5.0)
         if status == ST_OK:
             self._initialized = True
@@ -513,7 +548,10 @@ class PicoCC1101Radio(CC1101RadioBase):
             text = payload.decode("utf-8", errors="replace")
             # Best-effort radio recover so the next frame is not wedged
             try:
-                await self._transport.send_command(CMD_RESET, timeout=2.0)
+                # INIT, not RESET: firmware RESET is a bare SRES that leaves the
+                # CC1101 unconfigured ("not initialized") — every command after
+                # the "recovery" failed, so one TX error killed the session.
+                await self._transport.send_command(CMD_INIT, timeout=5.0)
             except Exception:
                 pass
             raise RadioPicoError(text or f"TX failed (status={status})")
@@ -526,6 +564,11 @@ class PicoCC1101Radio(CC1101RadioBase):
         status, payload = await self._transport.send_command(
             CMD_RX, cmd_payload, timeout=(timeout_ms / 1000.0) + 2.5
         )
+        self.last_rx_quality = None
+        if status & ST_QUALITY and len(payload) >= 3:
+            self.last_rx_quality = parse_quality_tail(payload[-3:])
+            payload = payload[:-3]
+            status &= ~ST_QUALITY
         if status == ST_OK:
             self._rx_count += 1
             logger.debug("RX %d bytes OK", len(payload))
@@ -546,14 +589,20 @@ class PicoCC1101Radio(CC1101RadioBase):
             # Loss-class: CRC fail, FIFO overflow, truncation, or no sync.
             # Report as timeout so ARQ treats the frame as lost (BUG-37).
             self._rx_errors += 1
-            raise RadioTimeoutError(
-                payload.decode("utf-8", errors="replace") or "RX timeout"
-            )
+            reason = payload.decode("utf-8", errors="replace") or "RX timeout"
+            if "no sync" not in reason:
+                # Heard something and lost it (overflow, truncation, stall) —
+                # the case that looks like silence to every caller above.
+                logger.debug("RX loss: %s", reason)
+            raise RadioTimeoutError(reason)
         else:
             self._rx_errors += 1
             text = payload.decode("utf-8", errors="replace")
             try:
-                await self._transport.send_command(CMD_RESET, timeout=2.0)
+                # INIT, not RESET: firmware RESET is a bare SRES that leaves the
+                # CC1101 unconfigured ("not initialized") — every command after
+                # the "recovery" failed, so one TX error killed the session.
+                await self._transport.send_command(CMD_INIT, timeout=5.0)
             except Exception:
                 pass
             raise RadioPicoError(text or f"RX failed (status={status})")

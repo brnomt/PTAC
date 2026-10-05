@@ -323,3 +323,38 @@ class LogPanelBridgeTest(unittest.TestCase):
             logging.getLogger("ptac.test").warning("must not propagate")
         finally:
             self._detach(handler)
+
+
+
+class ARQTaskDeathTest(unittest.TestCase):
+    """A radio error inside an ARQ task must fail send(), never hang it.
+
+    Observed on hardware: a CMD_TX error raised from _retransmit_expired killed
+    the ACK listener; _send_done was never set and the session timeout lived in
+    the dead task, so send() waited forever with nothing in the log.
+    """
+
+    def test_send_raises_when_the_radio_fails_mid_transfer(self):
+        from ptac.exceptions import ARQTimeoutError, TransportError
+
+        calls = {"n": 0}
+
+        async def _send(_data):
+            calls["n"] += 1
+            if calls["n"] > 2:  # first frames fine, then the radio breaks
+                raise RuntimeError("TX timeout: FIFO stalled while streaming")
+
+        async def _recv(_timeout_ms):
+            await asyncio.sleep(0.01)
+            raise ARQTimeoutError("nothing heard")
+
+        arq = SelectiveRepeatARQ(send_callback=_send, recv_callback=_recv,
+                                 ack_timeout=0.05)
+
+        async def drive():
+            await asyncio.wait_for(
+                arq.send([b"x"] * 4, session_id="s" * 16), timeout=10)
+
+        with self.assertRaises(TransportError) as caught:
+            asyncio.run(drive())
+        self.assertIn("FIFO stalled", str(caught.exception))

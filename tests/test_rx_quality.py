@@ -170,3 +170,31 @@ class NodeDataPathTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+
+class QualityInRxReplyTest(unittest.TestCase):
+    """Firmware >= 0.5.2 appends quality to the CMD_RX reply (ST_QUALITY).
+
+    A separate CMD_RXINFO after every frame cut hardware throughput from
+    14.5 to 4.7 kbps, so the frame and its quality now travel together.
+    """
+
+    def test_tail_is_stripped_and_decoded(self):
+        from ptac.radio import cc1101 as c
+
+        class _T:
+            async def send_command(self, cmd, payload=b"", timeout=0):
+                # RSSI raw 0x40, LQI 47 + CRC ok, FREQEST -48
+                return c.ST_OK | c.ST_QUALITY, b"FRAME" + bytes([0x40, 0x80 | 47, 256 - 48])
+
+        radio = c.PicoCC1101Radio.__new__(c.PicoCC1101Radio)
+        radio.__init__(port="unused")
+        radio._transport = _T()
+        radio._initialized = True
+
+        self.assertEqual(asyncio.run(radio.receive(100)), b"FRAME")
+        q = radio.last_rx_quality
+        self.assertEqual((q["lqi"], q["crc_ok"], q["freqest"]), (47, True, -48))
+        self.assertEqual(q["foff_hz"], -48 * 1587)
+        self.assertEqual(q["rssi_dbm"], 0x40 / 2.0 - 74.0)

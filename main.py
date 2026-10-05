@@ -231,9 +231,18 @@ class PTACNode:
         # sooner than this after having just received a frame, so the peer — which needs a host↔Pico
         # turnaround to re-arm RX after transmitting — is listening when our
         # reply (ACK, SYN-ACK, META-ACK, NACK) lands.  See cfg.ARQ_REPLY_GUARD_MS.
-        self._reply_guard_s = (cfg.ARQ_REPLY_GUARD_MS if reply_guard_ms is None
-                               else reply_guard_ms) / 1000.0
+        # A peer on continuous-RX firmware (>= 0.5.2) is already listening, so
+        # the guard only needs to cover the radio's own TX/RX switch: measured
+        # on hardware 2 ms vs 20 ms = 18.3 vs 14.4 kbps, 0 retransmissions both.
+        # ponytail: keyed off *our* firmware — both nodes must run the same
+        # release anyway (frame size changed in 0.5.0).
+        if reply_guard_ms is None:
+            reply_guard_ms = (cfg.ARQ_REPLY_GUARD_CONTINUOUS_MS
+                              if getattr(radio, "continuous_rx", False)
+                              else cfg.ARQ_REPLY_GUARD_MS)
+        self._reply_guard_s = reply_guard_ms / 1000.0
         self._last_rx_at = float("-inf")
+        self._last_probe_at = float("-inf")  # link-quality probe, 1/s (see _rx)
         self._replying = False
         self._rxq = RxQualityStats()  # LQI/RSSI/FREQEST of frames heard (card #69)
         self.active_arq = None  # TX data-phase ARQ, set by send_file (live UI counters)
@@ -1052,14 +1061,22 @@ class PTACNode:
         """Receive one wire frame and remember when (for the reply guard)."""
         raw = await self.radio.receive(timeout_ms=timeout_ms)
         self._last_rx_at = time.monotonic()
-        # Stamped first: the probe's host<->Pico round trip then overlaps the
-        # reply guard instead of delaying the ACK.  Radios without telemetry
-        # (loopback) simply lack get_rx_quality.
+        # Link quality of this frame.  Firmware >= 0.5.2 appends it to the RX
+        # reply itself (radio.last_rx_quality).  Older firmware needs a
+        # separate CMD_RXINFO round trip, and doing that after every frame cost
+        # 70-80% of the throughput on hardware (14.5 kbps / 0 retransmissions
+        # without it vs 3.5-4.7 kbps / ~35% with it): the extra exchange shifts
+        # the half-duplex turn-taking until replies collide with the next frame.
+        # So for old firmware it is time-sampled, 1/s.  Radios without
+        # telemetry (loopback) have neither.
+        quality = getattr(self.radio, "last_rx_quality", None)
         probe = getattr(self.radio, "get_rx_quality", None)
-        if probe is not None:
+        if quality is None and probe is not None \
+                and self._last_rx_at - self._last_probe_at >= 1.0:
+            self._last_probe_at = self._last_rx_at
             quality = await probe()
-            if quality:
-                self._rxq.add(quality)
+        if quality:
+            self._rxq.add(quality)
         return raw
 
     async def _receive_link_frame(self, timeout_ms: int = 2000):
@@ -1900,9 +1917,11 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
     recv_p.add_argument("--skip-syn", action="store_true",
                         help="Simplex mode: listen directly for FILE_META, no SYN handshake")
-    recv_p.add_argument("--reply-guard-ms", type=float, default=cfg.ARQ_REPLY_GUARD_MS,
+    recv_p.add_argument("--reply-guard-ms", type=float, default=None,
                         help="Wait this long after hearing a frame before replying, so a "
-                             "slow sender host has re-armed RX (half-duplex turnaround)")
+                             "slow sender host has re-armed RX (half-duplex turnaround). "
+                             f"Default: {cfg.ARQ_REPLY_GUARD_CONTINUOUS_MS:g} ms with "
+                             f"continuous-RX firmware (>= 0.5.2), else {cfg.ARQ_REPLY_GUARD_MS:g} ms")
     _add_telemetry_args(recv_p)
 
     # ── status ──

@@ -219,8 +219,7 @@ class CC1101:
         # CCA_MODE=0 (always clear), RXOFF_MODE=RX, TXOFF_MODE=RX: the radio
         # stays listening after a packet and drops straight back into RX after
         # a TX — no host round trip in which the node is deaf (continuous RX).
-        # CCA must be 0 because send() may strobe STX from RX, where CCA_MODE
-        # 3 (the old value) would refuse TX while a packet is being heard.
+        # send() always strobes STX from IDLE, so CCA never gates it anyway.
         (CC1101_MCSM1,    0x0F),
         (CC1101_MCSM0,    0x18),   # Autocal on IDLE->TX/RX, PO_TIMEOUT=2
         (CC1101_FOCCFG,   0x16),   # Frequency offset comp
@@ -274,6 +273,10 @@ class CC1101:
         # which fed the GC mid-packet and overflowed the 64-byte RX FIFO.
         self._alloc_rx()
         self._rdcmd = bytes([CC1101_FIFO_RD | 0xC0])
+        # Pre-built SPI buffers for the hot paths: status reads and strobes.
+        self._sw = bytearray(2)
+        self._sr = bytearray(2)
+        self._st = bytearray(1)
         # Quality of the last packet heard — see receive().
         self.last_rssi_raw = None
         self.last_lqi = None
@@ -313,6 +316,22 @@ class CC1101:
         self._spi.write(bytes([addr | 0x40]) + data)
         self._deselect()
 
+    def _status_once(self, addr):
+        """One status-register read, allocation-free (pre-built 2-byte buffers).
+
+        Measured on the PTAC boards: the old per-call ``bytes([...])`` +
+        ``bytearray(2)`` (+ a closure) cost 287 µs a read, and the drain loop
+        does several per pass — at 250 kbps the 64-byte RX FIFO fills in 2 ms.
+        No CS settle sleep: CHIP_RDYn is only slow out of SLEEP/XOFF, and the
+        TX hot path has run without it since BUG-37.
+        """
+        w = self._sw
+        w[0] = addr | 0xC0
+        self._cs.value(0)
+        self._spi.write_readinto(w, self._sr)
+        self._cs.value(1)
+        return self._sr[1]
+
     def _spi_read_status(self, addr, stable=True):
         """Read a status register (0x30-0x3D). Requires read+burst bit (0xC0).
 
@@ -324,20 +343,11 @@ class CC1101:
         hot path), return a single read — the errata loop was so slow the TX
         FIFO underflowed mid-frame and RX starved the host (cmd=0x3 silence).
         """
-        def _once():
-            self._select()
-            time.sleep_us(1)
-            wbuf = bytes([addr | 0xC0, 0x00])
-            rbuf = bytearray(2)
-            self._spi.write_readinto(wbuf, rbuf)
-            self._deselect()
-            return rbuf[1]
-
-        res1 = _once()
+        res1 = self._status_once(addr)
         if not stable:
             return res1
         for _ in range(8):
-            res2 = _once()
+            res2 = self._status_once(addr)
             if res1 == res2:
                 return res1
             res1 = res2
@@ -353,10 +363,11 @@ class CC1101:
         return result
 
     def _command_strobe(self, strobe):
-        """Send a command strobe."""
-        self._select()
-        self._spi.write(bytes([strobe]))
-        self._deselect()
+        """Send a command strobe (allocation-free)."""
+        self._st[0] = strobe
+        self._cs.value(0)
+        self._spi.write(self._st)
+        self._cs.value(1)
 
     # ── Public API ───────────────────────────────────────────────────────
 
@@ -470,16 +481,15 @@ class CC1101:
     # they land, so the radio never has to wait for the host's next CMD_RX to
     # be listening.  Pre-allocated — the drain loop must not allocate (GC).
     RXQ_SLOTS = 8
-    # ponytail: fixed recalibration cadence.  3 of every 4 TXs go RX→TX
-    # without passing through IDLE, skipping the ~0.8 ms FS calibration; the
-    # 4th recalibrates.  A temperature-tracking cadence is the upgrade if drift
-    # ever shows up as LQI creeping up over a long transfer.
-    CAL_EVERY = 4
-    # Collect only when the heap is actually getting short, instead of a
-    # gc.collect() before every packet (1–2 ms each, twice per frame cycle).
-    # Headroom ≫ what one packet allocates, so the automatic collection —
-    # the one that used to land mid-packet — never has to run.
-    GC_HEADROOM = 16384
+    # GC policy (measured on the PTAC boards, heap ~200 KB): gc.collect()
+    # takes 6.6 ms and gc.mem_free() 7.2 ms — both longer than the 2 ms the
+    # 64-byte FIFOs last at 250 kbps, so neither may run while a packet is on
+    # the air.  Collect right before every TX: half duplex, so the radio is not
+    # receiving then, and a fresh heap keeps the automatic collection out of
+    # the refill loop.  0.5.0 called mem_free() on every idle pass (RX FIFO
+    # overflows); 0.5.1 collected every 32 TXs (TX FIFO underflow mid-frame).
+    # ponytail: 6.6 ms per TX.  Making the refill/drain loops allocation-free
+    # (no memoryview slices) and raising gc.threshold() is the upgrade path.
 
     def _alloc_rx(self):
         """Frame buffers + RX queue + listen state (called from __init__)."""
@@ -492,12 +502,9 @@ class CC1101:
         self._rxq_count = 0
         self._listen = False  # host asked to receive at least once
         self._armed = False   # radio known to be in RX with a clean FIFO
-        self._tx_since_cal = 0
 
-    def _gc_if_low(self):
-        mem_free = getattr(gc, "mem_free", None)  # absent under CPython tests
-        if mem_free is not None and mem_free() < self.GC_HEADROOM:
-            gc.collect()
+    def _gc_before_tx(self):
+        gc.collect()
 
     def abort_to_idle(self):
         """Flush FIFOs and force IDLE — recover after underflow / Ctrl-C."""
@@ -511,13 +518,8 @@ class CC1101:
             pass
 
     def _txbytes_fast(self):
-        """Single-shot TXBYTES read (no errata loop, no CS settle delay)."""
-        self._cs.value(0)
-        wbuf = bytes([CC1101_TXBYTES | 0xC0, 0x00])
-        rbuf = bytearray(2)
-        self._spi.write_readinto(wbuf, rbuf)
-        self._cs.value(1)
-        return rbuf[1]
+        """Single-shot TXBYTES read (no errata loop, no allocation)."""
+        return self._status_once(CC1101_TXBYTES)
 
     def _fifo_read_into(self, dest):
         """Burst-read the RX FIFO straight into *dest* without allocating.
@@ -568,26 +570,21 @@ class CC1101:
         frame = bytes([len(payload)]) + payload
         view = memoryview(frame)  # slice without copying on the refill path
 
-        # Fast path: straight RX→TX — no IDLE, so no synthesiser calibration
-        # (~0.8 ms a frame).  Only when the FIFOs are known clean (SFTX/SFRX
-        # are only legal in IDLE) and nothing is being received (STX from RX
-        # would cut that packet in half).  Every CAL_EVERY-th TX takes the IDLE
-        # path anyway, which recalibrates (FS_AUTOCAL on IDLE→TX).
-        if (self._armed and self._tx_since_cal < self.CAL_EVERY - 1
-                and not self._packet_pending() and self._txbytes_fast() == 0):
-            self._tx_since_cal += 1
-        else:
-            self._command_strobe(CC1101_SIDLE)
-            self._command_strobe(CC1101_SFTX)
-            # Half duplex: a packet half-heard when the host decided to talk is
-            # lost either way; flushing it keeps it out of the next RX.
-            self._command_strobe(CC1101_SFRX)
-            self._tx_since_cal = 0
+        # Always via IDLE: SFTX/SFRX are only legal there, and IDLE→TX
+        # recalibrates.  0.5.0/0.5.1 tried STX straight from RX on 3 of 4 TXs
+        # to skip the ~0.8 ms calibration; on hardware a packet starting to land
+        # between the "nothing pending" check and the strobe made the radio
+        # ignore STX, sit in RX and overflow — "TX timeout: FIFO stalled
+        # (MARCSTATE=0x11 RXFIFO_OVERFLOW, fast=True)" killed the transfer.
+        # Half duplex: a packet half-heard when the host decided to talk is lost
+        # either way; flushing it keeps it out of the next RX.
+        self._command_strobe(CC1101_SIDLE)
+        self._command_strobe(CC1101_SFTX)
+        self._command_strobe(CC1101_SFRX)
 
         # A GC pass that lands mid-packet stalls the refill loop past the ~2 ms
-        # the FIFO buys us at 250 kbps.  Collecting here, when short, means the
-        # automatic collection never has to run inside the loop below.
-        self._gc_if_low()
+        # the FIFO buys us at 250 kbps; see the GC policy note above.
+        self._gc_before_tx()
 
         # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))
@@ -598,8 +595,11 @@ class CC1101:
         start = time.ticks_ms()
         while offset < len(frame):
             if time.ticks_diff(time.ticks_ms(), start) > 500:
+                state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
                 self.abort_to_idle()
-                raise TimeoutError("TX timeout: FIFO stalled while streaming")
+                raise TimeoutError(
+                    "TX timeout: FIFO stalled while streaming "
+                    f"(MARCSTATE=0x{state:02X} {MARCSTATE_NAMES.get(state, '?')})")
             txbytes = self._txbytes_fast()
             if txbytes & 0x80:
                 self.abort_to_idle()
@@ -677,8 +677,6 @@ class CC1101:
                 self._drain_to_queue()
             except (ValueError, TimeoutError):
                 pass
-        else:
-            self._gc_if_low()  # quiet channel: the safe moment to collect
         return True
 
     def receive(self, timeout_ms: int = 2000) -> bytes:
@@ -735,6 +733,12 @@ class CC1101:
             raise CRCError(payload)
         return payload
 
+    def quality_bytes(self) -> bytes:
+        """[RSSI raw][LQI | CRC_OK<<7][FREQEST] of the packet last handed out."""
+        return bytes((self.last_rssi_raw & 0xFF,
+                      (self.last_lqi & 0x7F) | (0x80 if self.last_crc_ok else 0),
+                      self.last_freqest & 0xFF))
+
     def _drain_to_queue(self):
         """Read one packet out of the RX FIFO as it lands, into the queue.
 
@@ -770,19 +774,28 @@ class CC1101:
                 raise ValueError("RX FIFO overflow during reception")
             n = rxbytes & 0x7F
             if n:
-                # The length byte alone first, then never more than this
-                # packet still owes — which also bounds a garbage RXBYTES to
-                # the frame buffer (expected ≤ 258 = len(buf)).
-                n = min(n, 1 if expected is None else expected - total)
-                self._fifo_read_into(mv[total:total + n])
-                total += n
                 if expected is None:
+                    # Length byte first, then — in the same pass, no extra
+                    # RXBYTES poll (each SPI call costs ~130 µs in MicroPython
+                    # and the FIFO lasts 2 ms) — the rest of what is already
+                    # there, never more than this packet owes: in continuous RX
+                    # the next packet can be landing right behind it.
+                    self._fifo_read_into(mv[0:1])
+                    total = 1
                     expected = 1 + buf[0] + 2
-                    # FREQEST *now*, mid-packet, while the FOC is locked on this
-                    # packet's carrier.  After the packet the radio stays in RX
-                    # and the estimator drifts on noise, so a read at the end
-                    # reports the noise, not the sender.
-                    freqest = self._read_volatile(CC1101_FREQEST)
+                    n -= 1
+                    # FREQEST now, mid-packet, while the FOC is locked on this
+                    # sender: after the packet the radio stays in RX and the
+                    # estimator wanders on noise (measured: −135..+17 kHz
+                    # scatter read at the end).  One plain read — the errata
+                    # double-read never settles on a moving register.
+                    freqest = self._spi_read_status(CC1101_FREQEST, stable=False)
+                # Never more than this packet still owes — which also bounds a
+                # garbage RXBYTES to the frame buffer (expected ≤ 258 = len(buf)).
+                n = min(n, expected - total)
+                if n:
+                    self._fifo_read_into(mv[total:total + n])
+                    total += n
                 if total >= expected:
                     break
                 eop_since = None
@@ -805,7 +818,7 @@ class CC1101:
             )
         if slot < 0:
             return  # dropped: the host is not draining the queue
-        self._rxq_freqest[slot] = freqest & 0xFF
+        self._rxq_freqest[slot] = freqest
         self._rxq_count += 1
 
     def set_freq_offset(self, freqoff: int) -> int:

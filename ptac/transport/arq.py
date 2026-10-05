@@ -464,20 +464,37 @@ class SelectiveRepeatARQ:
             ack_task = asyncio.create_task(self._ack_listener(total, session_id))
 
             try:
-                await self._send_done.wait()
+                # Wait for completion *or* for either task to die.  An exception
+                # inside a task (e.g. a CMD_TX error raised from
+                # _retransmit_expired) used to kill it silently: _send_done was
+                # never set, and since the session timeout lives in the dead
+                # listener, send() hung forever with nothing logged — observed
+                # on hardware as "the transmission dies after 2-3 min".
+                done_wait = asyncio.create_task(self._send_done.wait())
+                pending = {done_wait, send_task, ack_task}
+                try:
+                    while done_wait in pending:
+                        finished, pending = await asyncio.wait(
+                            pending, return_when=asyncio.FIRST_COMPLETED)
+                        for task in finished & {send_task, ack_task}:
+                            exc = None if task.cancelled() else task.exception()
+                            if exc is not None and self._error is None:
+                                logger.error("ARQ %s task failed: %s",
+                                             "sender" if task is send_task else "ACK listener", exc)
+                                self._error = (exc if isinstance(exc, TransportError)
+                                               else TransportError(f"ARQ task failed: {exc}"))
+                            if exc is not None or task is ack_task:
+                                self._send_done.set()  # listener gone: nothing can finish
+                finally:
+                    done_wait.cancel()
                 if self._error is not None:
                     raise self._error
             finally:
                 send_task.cancel()
                 ack_task.cancel()
-                try:
-                    await send_task
-                except asyncio.CancelledError:
-                    pass
-                try:
-                    await ack_task
-                except asyncio.CancelledError:
-                    pass
+                # Their exceptions were already turned into self._error above;
+                # re-raising them here would mask it with a bare RuntimeError.
+                await asyncio.gather(send_task, ack_task, return_exceptions=True)
 
             if self.frames_acked < total:
                 self._session_state = SessionState.FAILED
