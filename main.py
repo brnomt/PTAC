@@ -534,7 +534,9 @@ class PTACNode:
             )
             arq_metrics = arq.get_metrics()
             frames_sent += arq_metrics["frames_sent"]
-            frames_acked += arq_metrics["frames_acked"]
+            # Resumed chunks were already on the receiver — not acked by this
+            # session (they made pdr read 15.5 and inflated throughput).
+            frames_acked += arq_metrics["frames_acked"] - resume_from
             frames_retransmitted += arq_metrics["frames_retransmitted"]
             nacks_received = arq_metrics.get("nacks_received", 0)
             foreign_dropped = arq_metrics.get("frames_foreign_dropped", 0)
@@ -543,7 +545,7 @@ class PTACNode:
             self.session_mgr.close_session(session_id, status="failed")
             raise
 
-        bytes_sent += sum(len(c) for c in chunks)
+        bytes_sent += sum(len(c) for c in chunks[resume_from:])
 
         # ── 9. FILE_END already sent by arq.send() ──
         frames_sent += 1  # META frame only
@@ -565,8 +567,11 @@ class PTACNode:
             end_time=end_time,
             fer=frames_retransmitted / max(frames_sent, 1),
             pdr=frames_acked / max(frames_sent, 1),
-            throughput_bps=(len(original_data) * 8) / duration,
-            latency_ms=duration * 1000 / max(total_chunks, 1),
+            # Only what moved this session: a resume reporting the whole file
+            # over a 37 s tail read 64.8 kbps while the link was crawling.
+            throughput_bps=(len(original_data) * 8 * (total_chunks - resume_from)
+                            / max(total_chunks, 1)) / duration,
+            latency_ms=duration * 1000 / max(total_chunks - resume_from, 1),
         ))
         self.session_mgr.save_metrics(metrics)
         self.session_mgr.close_session(session_id, status="completed")
@@ -1286,13 +1291,17 @@ async def cmd_send(args) -> int:
                 m = arq.get_metrics()
                 sent = max(m["frames_sent"], 1)
                 elapsed = max(time.monotonic() - arq._send_started_at, 1e-6)
+                # Resumed chunks were already on the receiver: counting them as
+                # sent "this session" made the rate open at hundreds of kbps and
+                # decay like 1/t toward the real one.
+                new = max(0, m["frames_acked"] - arq.start_seq)
                 display.update_stats(
                     frames_sent=m["frames_sent"],
-                    frames_acked=m["frames_acked"],
+                    frames_acked=new,
                     retransmissions=m["frames_retransmitted"],
                     fer=m["frames_retransmitted"] / sent,
-                    pdr=min(1.0, m["frames_acked"] / sent),
-                    throughput_bps=display._bytes_done * 8 / elapsed,
+                    pdr=min(1.0, new / sent),
+                    throughput_bps=file_size * new / est_frames * 8 / elapsed,
                     **_live_link_stats(node, radio),
                 )
 
@@ -1478,9 +1487,12 @@ async def cmd_receive(args) -> int:
             while True:
                 await asyncio.sleep(0.5)
                 stats = _live_link_stats(node, radio)
-                if node.active_arq is not None:
+                arq = node.active_arq
+                if arq is not None and rx_total_bytes:
                     elapsed = max(time.time() - rx_started, 1e-6)
-                    stats["throughput_bps"] = display._bytes_done * 8 / elapsed
+                    total = max(arq._total_frames, 1)
+                    new = max(0, rx_frames - arq.start_seq)  # resumed ≠ received now
+                    stats["throughput_bps"] = rx_total_bytes * new / total * 8 / elapsed
                 display.update_stats(**stats)
 
         stats_task = asyncio.create_task(_rx_live_stats())

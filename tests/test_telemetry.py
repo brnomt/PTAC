@@ -379,3 +379,27 @@ class AnalyzerToolTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+
+class ResumedChunksAreNotThroughputTest(unittest.TestCase):
+    """A resumed transfer opens with frames_acked = start_seq.
+
+    Counting those as bytes moved this session made tput open at hundreds of
+    kbps and decay like 1/t — read in the field as "400 kbps degrading to 8".
+    """
+
+    def test_bytes_exclude_the_resumed_prefix(self):
+        import types
+        from ptac.app.telemetry import NodeTelemetrySource
+        from ptac.config import PAYLOAD_MAX_SIZE
+
+        arq = types.SimpleNamespace(
+            start_seq=1890, _recv_count=0,
+            get_metrics=lambda: {"frames_sent": 10, "frames_acked": 1900,
+                                 "frames_retransmitted": 0,
+                                 "frames_foreign_dropped": 0},
+        )
+        node = types.SimpleNamespace(active_arq=arq, _rxq=None, radio=None)
+        raw = NodeTelemetrySource(node).snapshot()
+        self.assertEqual(raw.bytes_done, 10 * PAYLOAD_MAX_SIZE)

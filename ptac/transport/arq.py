@@ -307,6 +307,7 @@ class SelectiveRepeatARQ:
         self._timeout_floor = min(0.2, ack_timeout)
         self._timeout_ceiling = max(10.0, ack_timeout)
         self._send_started_at = 0.0
+        self.start_seq = 0  # resumed chunks of the current transfer
 
         # Sender state
         self._send_base = 0  # Oldest unacknowledged seq
@@ -451,6 +452,9 @@ class SelectiveRepeatARQ:
         start_seq = max(0, min(start_seq, total))
         self._send_base = self._next_seq = start_seq
         self.frames_acked = start_seq
+        # Chunks the receiver already held (resume).  They count toward
+        # progress but were not sent this session — rates must exclude them.
+        self.start_seq = start_seq
         self._session_state = SessionState.TX_DATA
         self._send_started_at = time.monotonic()
 
@@ -891,6 +895,7 @@ class SelectiveRepeatARQ:
             raise ValueError("resuming (start_seq > 0) needs the on_chunk sink")
         self.reset_session()
         self._on_chunk = on_chunk
+        self.start_seq = start_seq  # see send(): excluded from rates
         # Resume: chunks below start_seq are already in the sink's .part.
         for seq in range(start_seq):
             self._mark_received(seq)

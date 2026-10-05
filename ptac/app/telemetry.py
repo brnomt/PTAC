@@ -293,8 +293,12 @@ class NodeTelemetrySource:
         if self._bytes_fn is not None:
             bytes_done = int(self._bytes_fn(node))
         else:
-            data_frames = max(acked, recv_count)
-            bytes_done = data_frames * PAYLOAD_MAX_SIZE
+            # Minus the chunks a resumed transfer started with: they were not
+            # moved this session, and counting them made tput open at hundreds
+            # of kbps and decay like 1/t (looked like a link degrading).
+            resumed = int(getattr(arq, "start_seq", 0)) if arq is not None else 0
+            data_frames = max(acked, recv_count) - resumed
+            bytes_done = max(0, data_frames) * PAYLOAD_MAX_SIZE
 
         radio_tel = self._radio_fn() if self._radio_fn is not None else RadioTelemetry()
         heap_free, gc_pauses = read_host_memory()

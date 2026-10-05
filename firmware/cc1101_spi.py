@@ -399,14 +399,32 @@ class CC1101:
         version = self._spi_read_status(CC1101_VERSION)
         return partnum, version  # Expected: partnum=0x00, version=0x14 (or similar)
 
+    def _read_volatile(self, addr):
+        """Status register that moves on its own while in RX (FREQEST, RSSI).
+
+        The errata double-read in _spi_read_status(stable=True) assumes the
+        value is settled; in continuous RX the FOC keeps re-estimating FREQEST
+        on noise (FOCCFG FOC_BS_CS_GATE=0) and RSSI tracks the channel, so two
+        reads may never agree — that raised "SPI status read unstable" and
+        killed transfers on firmware 0.5.0.  Take agreement if it comes,
+        otherwise the latest read: a slightly stale value, never an exception.
+        """
+        prev = self._spi_read_status(addr, stable=False)
+        for _ in range(3):
+            cur = self._spi_read_status(addr, stable=False)
+            if cur == prev:
+                break
+            prev = cur
+        return prev
+
     def get_marcstate(self):
         """Read the current MARCSTATE (radio state machine)."""
-        state = self._spi_read_status(CC1101_MARCSTATE)
+        state = self._read_volatile(CC1101_MARCSTATE)  # RX↔RX_END while listening
         return state, MARCSTATE_NAMES.get(state, "UNKNOWN")
 
     def get_rssi(self):
         """Read RSSI register (raw value)."""
-        raw = self._spi_read_status(CC1101_RSSI)
+        raw = self._read_volatile(CC1101_RSSI)
         # RSSI_dBm = (raw / 2) - RSSI_offset (typically ~74 for 433 MHz)
         if raw >= 128:
             rssi_dbm = (raw - 256) / 2.0 - 74.0
@@ -760,6 +778,11 @@ class CC1101:
                 total += n
                 if expected is None:
                     expected = 1 + buf[0] + 2
+                    # FREQEST *now*, mid-packet, while the FOC is locked on this
+                    # packet's carrier.  After the packet the radio stays in RX
+                    # and the estimator drifts on noise, so a read at the end
+                    # reports the noise, not the sender.
+                    freqest = self._read_volatile(CC1101_FREQEST)
                 if total >= expected:
                     break
                 eop_since = None
@@ -782,7 +805,7 @@ class CC1101:
             )
         if slot < 0:
             return  # dropped: the host is not draining the queue
-        self._rxq_freqest[slot] = self._spi_read_status(CC1101_FREQEST) & 0xFF
+        self._rxq_freqest[slot] = freqest & 0xFF
         self._rxq_count += 1
 
     def set_freq_offset(self, freqoff: int) -> int:

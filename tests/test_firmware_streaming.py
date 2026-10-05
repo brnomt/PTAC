@@ -444,3 +444,36 @@ class TestContinuousRX(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+
+class TestVolatileRegisters(unittest.TestCase):
+    """0.5.0 regression: in continuous RX, FREQEST/RSSI never sit still.
+
+    The errata double-read waits for two equal reads; with the radio left in
+    RX the FOC keeps re-estimating on noise, the reads never agree, and the
+    driver raised "SPI status read unstable (CC1101 wiring?)" mid-transfer.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = _load_firmware()
+
+    def test_drifting_freqest_does_not_kill_reception(self):
+        payload = os.urandom(120)
+        sim = _SimulatedCC1101(
+            self.fw, rx_packet=TestFirmwareRXStreaming._on_air(payload))
+        drv = _make_driver(self.fw, sim)
+        counter = iter(range(10**6))
+        base = sim.read_status
+
+        def strict(addr, stable=True):
+            if addr in (self.fw.CC1101_FREQEST, self.fw.CC1101_RSSI):
+                if stable:  # what the errata double-read does on a moving value
+                    raise RuntimeError("SPI status read unstable (CC1101 wiring?)")
+                return next(counter) & 0xFF  # different on every read
+            return base(addr, stable)
+
+        drv._spi_read_status = strict
+        self.assertEqual(drv.receive(timeout_ms=1000), payload)
+        drv.get_rssi()  # CMD_RSSI while listening must not raise either

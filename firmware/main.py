@@ -51,7 +51,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.5.0"
+FIRMWARE_VERSION = "0.5.1"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
