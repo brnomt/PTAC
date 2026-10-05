@@ -774,7 +774,7 @@ class SelectiveRepeatARQ:
         self.frames_sent += 1
         self.frames_retransmitted += 1
         self._nack_requested.discard(seq)
-        logger.debug("NACK/retransmit seq=%d (attempt %d)", seq, retries + 1)
+        logger.info("NACK/retransmit seq=%d (attempt %d)", seq, retries + 1)
         await self._send_frame_bytes(frame.to_bytes())
 
     async def _serve_nack_requested(self) -> bool:
@@ -827,7 +827,8 @@ class SelectiveRepeatARQ:
             self._outstanding[seq] = (frame, retries + 1, time.monotonic())
             self.frames_sent += 1
             self.frames_retransmitted += 1
-            logger.debug("Retransmit seq=%d (attempt %d)", seq, retries + 1)
+            logger.info("Retransmit seq=%d (attempt %d/%d, RTO %.2fs)",
+                        seq, retries + 1, self.max_retries, self.ack_timeout)
             # BUG-23 (multi-node): nodes whose frames collided on a shared
             # half-duplex frequency have near-identical retransmission
             # timers — without backoff they re-collide every round and the

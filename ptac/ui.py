@@ -311,9 +311,15 @@ if RICH_AVAILABLE:
         # ── internal ──────────────────────────────────────────────────
 
         def _refresh(self) -> None:
-            """Re-render del layout y actualización del Live display."""
+            """Repaint now.
+
+            Must NOT ``update(self._build_layout())``: that swapped the
+            self-rebuilding ``_LiveRenderable`` for a static Layout on the very
+            first call (``set_status("CONNECTING")``), so from then on the clock,
+            ETA and stats froze between events — the panel was not live at all.
+            """
             if self._live is not None:
-                self._live.update(self._build_layout())
+                self._live.refresh()
 
         def _build_layout(self) -> Layout:
             """Construye el layout completo del dashboard.
@@ -595,16 +601,18 @@ class DisplayLogHandler(logging.Handler):
         print()
 
 
-def attach_log_panel(display: Any, level: int = logging.INFO) -> DisplayLogHandler:
+def attach_log_panel(display: Any, level: Optional[int] = None) -> DisplayLogHandler:
     """Send library logs to *display* instead of over it, for the Live's lifetime.
 
     The stdout handler is detached while the dashboard owns the terminal — two
     writers on one screen is what made the log unreadable in the first place.
     File handlers are left alone, so ``--log-file`` still captures everything.
+    *level* defaults to the root logger's, so ``--log-level DEBUG`` puts the
+    per-frame trace (TX seq / ACK seq) in the panel too.
     """
     root = logging.getLogger()
     handler = DisplayLogHandler(display)
-    handler.setLevel(level)
+    handler.setLevel(root.getEffectiveLevel() if level is None else level)
     handler._suspended = [  # type: ignore[attr-defined]
         h for h in root.handlers
         if isinstance(h, logging.StreamHandler)

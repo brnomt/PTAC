@@ -123,6 +123,29 @@ class DisplayContractTest(unittest.TestCase):
         d.update_stats(throughput_bps=456)
         self.assertEqual(d._stats["throughput_bps"], 456)
 
+    def test_refresh_keeps_the_dashboard_live(self):
+        """_refresh() used to Live.update() a static Layout, freezing the panel."""
+        try:
+            from ptac.ui import TransferDisplay, RICH_AVAILABLE
+        except ImportError:  # pragma: no cover
+            self.skipTest("rich not installed")
+        if not RICH_AVAILABLE:  # pragma: no cover
+            self.skipTest("rich not installed")
+        import io
+        from rich.console import Console
+
+        d = TransferDisplay(mode="TX", file_name="f", file_size=1, total_frames=1)
+        d._console = Console(file=io.StringIO())
+        d.start()
+        try:
+            live_renderable = d._live._renderable
+            d.set_status("CONNECTING")
+            d.update_stats(retransmissions=3)
+            self.assertIs(d._live._renderable, live_renderable,
+                          "the self-rebuilding renderable was replaced")
+        finally:
+            d.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

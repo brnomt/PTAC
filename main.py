@@ -236,6 +236,7 @@ class PTACNode:
         self._last_rx_at = float("-inf")
         self._replying = False
         self._rxq = RxQualityStats()  # LQI/RSSI/FREQEST of frames heard (card #69)
+        self.active_arq = None  # TX data-phase ARQ, set by send_file (live UI counters)
         self.compression = compression
         self.hmac_key = hmac_key
         self.receive_dir = receive_dir if receive_dir is not None else cfg.RECEIVE_DIR
@@ -330,6 +331,7 @@ class PTACNode:
         start_time = time.time()
         self._replying = False  # TX role: our frames are not replies
         self._rxq = RxQualityStats()
+        self.active_arq = None
 
         # ── 1. Validate & read (once) ──
         if data is None:
@@ -438,6 +440,7 @@ class PTACNode:
             # SESSION_OPEN in its first phase, so it then sat waiting while the
             # sender pushed FILE_META at it. Observed on real hardware.
             syn_ack_ok = False
+            heard_bad = heard_other = 0  # tells "link silent" from "heard garbage"
             for attempt in range(1, cfg.ARQ_MAX_RETRIES + 1):
                 await self._send_link_frame(syn_frame)
                 logger.info(
@@ -460,7 +463,8 @@ class PTACNode:
                     except RadioTimeoutError:
                         break
                     except (LinkError, TransportError) as exc:
-                        logger.debug("Corrupted frame dropped while awaiting SYN-ACK: %s", exc)
+                        heard_bad += 1
+                        logger.info("Undecodable frame while awaiting SYN-ACK: %s", exc)
                         continue
                     if (
                         syn_ack.frame_type == FrameType.ACK
@@ -469,9 +473,10 @@ class PTACNode:
                     ):
                         syn_ack_ok = True
                     else:
-                        logger.debug(
-                            "Ignoring %s while awaiting SYN-ACK (foreign session/type)",
-                            syn_ack.frame_type.name,
+                        heard_other += 1
+                        logger.info(
+                            "Ignoring %s while awaiting SYN-ACK (session=%s…)",
+                            syn_ack.frame_type.name, syn_ack.session_id[:16],
                         )
                 if syn_ack_ok:
                     break
@@ -482,7 +487,12 @@ class PTACNode:
             if syn_ack_ok:
                 logger.info("SYN-ACK received")
             else:
-                logger.warning("SYN-ACK timeout — proceeding anyway (simplex mode)")
+                logger.warning(
+                    "SYN-ACK timeout — proceeding anyway (simplex mode). Heard %d "
+                    "undecodable + %d unrelated frame(s)%s", heard_bad, heard_other,
+                    " — link silent: is RX running, same frequency/FREQOFF "
+                    "calibration, same PTAC version?" if not heard_bad + heard_other else "",
+                )
 
         # ── 7. Send FILE_META (handshake — BUG-31) ──
         meta_frame = self._ARQFrame(
@@ -511,6 +521,7 @@ class PTACNode:
             recv_callback=self._radio_recv,
             on_progress=on_progress,
         )
+        self.active_arq = arq  # read by the TX dashboard for live counters
 
         try:
             if resume_from:
@@ -627,7 +638,7 @@ class PTACNode:
                 except RadioTimeoutError:
                     continue
                 except (LinkError, TransportError) as exc:
-                    logger.debug("Corrupted frame dropped while waiting for SYN: %s", exc)
+                    logger.info("Undecodable frame while waiting for SYN: %s", exc)
                     continue
                 if syn.frame_type == FrameType.SESSION_OPEN:
                     session_id = syn.session_id or syn.payload.decode("utf-8", errors="replace")[:32]
@@ -641,6 +652,7 @@ class PTACNode:
                     )
                     await self._send_link_frame(ack)
                     break
+                logger.info("Ignoring %s while waiting for SYN", syn.frame_type.name)
             else:
                 raise PTACError(f"Timeout waiting for SYN ({timeout_s}s)")
 
@@ -656,7 +668,7 @@ class PTACNode:
             except RadioTimeoutError:
                 continue
             except (LinkError, TransportError) as exc:
-                logger.debug("Corrupted frame dropped while waiting for META: %s", exc)
+                logger.info("Undecodable frame while waiting for META: %s", exc)
                 continue
             # Card #71: a SYN in this phase means the SYN-ACK was lost (same id)
             # or the TX restarted before sending META (new id).  Answer it either
@@ -964,6 +976,8 @@ class PTACNode:
         last_exc: Optional[Exception] = None
         for attempt in range(self._meta_max_retries):
             await self._send_link_frame(meta_frame)
+            logger.info("FILE_META sent (attempt %d/%d), awaiting META-ACK",
+                        attempt + 1, self._meta_max_retries)
             deadline = time.monotonic() + self._meta_ack_timeout
             while True:
                 remaining = deadline - time.monotonic()
@@ -973,9 +987,15 @@ class PTACNode:
                     reply = await self._receive_link_frame(
                         timeout_ms=max(1, int(remaining * 1000))
                     )
-                except (RadioTimeoutError, LinkError, TransportError) as exc:
+                except RadioTimeoutError as exc:
                     last_exc = exc
                     break
+                except (LinkError, TransportError) as exc:
+                    # Heard *something*: keep listening for the rest of this
+                    # attempt instead of burning it on one corrupted frame.
+                    last_exc = exc
+                    logger.info("Undecodable frame while awaiting META-ACK: %s", exc)
+                    continue
                 resume_from = (parse_meta_ack(reply.payload)
                                if reply.frame_type == FrameType.ACK else None)
                 if resume_from is not None and reply.session_id == session_id:
@@ -987,8 +1007,9 @@ class PTACNode:
                     return resume_from
                 # Foreign/garbage frame on a shared channel — keep waiting
                 # for our META-ACK until this attempt's deadline expires.
-                logger.debug(
-                    "Ignoring %s while awaiting META-ACK", reply.frame_type.name,
+                logger.info(
+                    "Ignoring %s while awaiting META-ACK (session=%s…)",
+                    reply.frame_type.name, reply.session_id[:16],
                 )
             logger.warning(
                 "FILE_META attempt %d/%d not acknowledged — retransmitting",
@@ -1174,22 +1195,52 @@ async def cmd_send(args) -> int:
         # for the whole transfer and then jumped straight to 100%.
         def _tx_progress(frames_done: int, total_frames: int) -> None:
             done = max(0, min(frames_done, est_frames))
-            display.update_progress(
-                min(file_size, done * cfg.PAYLOAD_MAX_SIZE), done
-            )
+            # Proportional, like the RX bar: chunks are *compressed* bytes, so
+            # done*PAYLOAD_MAX_SIZE mislabelled the original-size byte bar.
+            display.update_progress(file_size * done // est_frames, done)
 
+        async def _live_stats() -> None:
+            """Push ARQ counters to the panel twice a second, ACK or no ACK.
+
+            on_progress only fires on an ACK, so a stalled link (retransmitting,
+            nothing coming back) looked frozen — exactly when it matters most.
+            """
+            while True:
+                await asyncio.sleep(0.5)
+                arq = node.active_arq
+                if arq is None:
+                    continue  # still in SYN / FILE_META handshake
+                if display.status == "CONNECTING":
+                    display.set_status("TRANSFERRING")
+                m = arq.get_metrics()
+                sent = max(m["frames_sent"], 1)
+                elapsed = max(time.monotonic() - arq._send_started_at, 1e-6)
+                q = node._rxq
+                display.update_stats(
+                    frames_sent=m["frames_sent"],
+                    frames_acked=m["frames_acked"],
+                    retransmissions=m["frames_retransmitted"],
+                    fer=m["frames_retransmitted"] / sent,
+                    pdr=min(1.0, m["frames_acked"] / sent),
+                    throughput_bps=display._bytes_done * 8 / elapsed,
+                    rssi_dbm=q.rssi_sum / q.frames if q.frames else None,
+                )
+
+        stats_task = asyncio.create_task(_live_stats())
         try:
-            display.set_status("TRANSFERRING")
             if args.identify:
                 display.add_log(f"Transmitting Morse ID: {args.identify}", level="INFO")
                 await radio.send_morse(args.identify)
 
             display.add_log(f"Sending {file_name} ({file_size:,} bytes, {est_frames} frames)")
-            metrics = await node.send_file(
-                file_path, peer_address=args.peer, data=raw_data,
-                station=getattr(args, "station", "") or args.identify or socket.gethostname(),
-                on_progress=_tx_progress,
-            )
+            try:
+                metrics = await node.send_file(
+                    file_path, peer_address=args.peer, data=raw_data,
+                    station=getattr(args, "station", "") or args.identify or socket.gethostname(),
+                    on_progress=_tx_progress,
+                )
+            finally:
+                stats_task.cancel()  # final numbers below must not be overwritten
 
             display.update_progress(file_size, est_frames)
             display.update_stats(
@@ -1230,6 +1281,11 @@ async def cmd_send(args) -> int:
             display.add_log(f"Send failed: {e}", level="ERROR")
             await asyncio.sleep(1)  # let the operator read the final panel
             logger.error("Send failed: %s", e)
+            logger.error(
+                "To retry, run the same send command again. An RX still waiting "
+                "for SYN/FILE_META accepts the new session; one already in the "
+                "DATA phase must be restarted (it resumes from its .part)."
+            )
             return 1
     except Exception as e:
         # Radio init / setup failure — display may not exist yet
