@@ -332,8 +332,9 @@ class TestARQFrame(unittest.TestCase):
         import os
         from ptac import config
         from ptac.transport.arq import ARQFrame
+        from ptac.sessions.manager import generate_session_id
         raw = ARQFrame(FrameType.DATA, 0, b"x" * config.PAYLOAD_MAX_SIZE,
-                       os.urandom(16).hex()).to_bytes()
+                       generate_session_id()).to_bytes()
         self.assertEqual(len(raw) + config.CRC_BYTES, config.RS_NDATA)
 
 
@@ -782,7 +783,7 @@ class TestConfig(unittest.TestCase):
             - config.SESSION_ID_BYTES
         )
         self.assertEqual(config.PAYLOAD_MAX_SIZE, expected)
-        self.assertEqual(config.PAYLOAD_MAX_SIZE, 154)
+        self.assertEqual(config.PAYLOAD_MAX_SIZE, 162)
         # The worst-case wire packet must fit the CC1101 packet limit
         worst = config.LINK_ENVELOPE_BYTES + config.RS_NSymbols  # 243
         self.assertLessEqual(worst, config.MAX_PACKET_SIZE)

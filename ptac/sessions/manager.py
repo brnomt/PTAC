@@ -387,8 +387,14 @@ class SessionManager:
 # =====================================================================
 
 def generate_session_id() -> str:
-    """Generate a unique 16-byte hex session ID using ``os.urandom``."""
-    return os.urandom(16).hex()
+    """Random hex session ID of ``config.SESSION_ID_BYTES`` bytes (``os.urandom``).
+
+    The ID rides in every frame header, ACKs included, so its size comes
+    straight out of the payload budget (PAYLOAD_MAX_SIZE is derived from it).
+    It used to be hard-coded to 16 B regardless of the config knob.
+    """
+    from ptac import config
+    return os.urandom(config.SESSION_ID_BYTES).hex()
 
 
 # =====================================================================

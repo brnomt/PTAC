@@ -641,7 +641,7 @@ Tres tablas para trazabilidad completa de cada transferencia:
 
 | Columna | Tipo | Descripción |
 |---|---|---|
-| session_id | TEXT PK | Aleatorio de 128 bits (32 hex) |
+| session_id | TEXT PK | Aleatorio de 64 bits (16 hex, `SESSION_ID_BYTES`) |
 | peer_address | TEXT | Dirección del nodo par |
 | started_at | REAL | Timestamp de inicio |
 | file_name | TEXT | Nombre del archivo |

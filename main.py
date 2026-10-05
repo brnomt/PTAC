@@ -619,6 +619,7 @@ class PTACNode:
 
         self._replying = True  # RX role: every frame we send answers one we heard
         self._rxq = RxQualityStats()
+        self.active_arq = None
         from ptac.app.file_transfer import ChunkFileSink, decompress_file, promote_unique
         from ptac.transport.arq import meta_ack_payload
         logger.info("RX WAITING for incoming transfer...")
@@ -810,6 +811,7 @@ class PTACNode:
             recv_callback=self._radio_recv,
             on_progress=on_progress,
         )
+        self.active_arq = arq  # live RX dashboard: data phase has started
         # BUG-22 (RX defence): expected_chunks comes from the compressed size
         # in FILE_META — a lost FILE_END can no longer sink a complete
         # transfer.  BUG-23: only accept our session's frames.
@@ -1124,6 +1126,20 @@ async def cmd_identify(args) -> int:
         await radio.close()
 
 
+def _live_link_stats(node, radio) -> dict:
+    """Radio-side counters for the live dashboard, read without radio I/O.
+
+    radio.get_stats() is a serial round trip and would steal the radio from the
+    transfer, so this reads the driver's counters directly (0 on loopback).
+    """
+    q = node._rxq
+    return {
+        "rssi_dbm": q.rssi_sum / q.frames if q.frames else None,
+        "rs_corrections": getattr(radio, "_rx_crc_repairs", 0),
+        "crc_errors": getattr(radio, "_rx_errors", 0),
+    }
+
+
 async def cmd_send(args) -> int:
     """Handle the 'send' subcommand."""
     from ptac.ui import TransferDisplay, TransferDisplayFallback, RICH_AVAILABLE
@@ -1215,7 +1231,6 @@ async def cmd_send(args) -> int:
                 m = arq.get_metrics()
                 sent = max(m["frames_sent"], 1)
                 elapsed = max(time.monotonic() - arq._send_started_at, 1e-6)
-                q = node._rxq
                 display.update_stats(
                     frames_sent=m["frames_sent"],
                     frames_acked=m["frames_acked"],
@@ -1223,7 +1238,7 @@ async def cmd_send(args) -> int:
                     fer=m["frames_retransmitted"] / sent,
                     pdr=min(1.0, m["frames_acked"] / sent),
                     throughput_bps=display._bytes_done * 8 / elapsed,
-                    rssi_dbm=q.rssi_sum / q.frames if q.frames else None,
+                    **_live_link_stats(node, radio),
                 )
 
         stats_task = asyncio.create_task(_live_stats())
@@ -1393,13 +1408,31 @@ async def cmd_receive(args) -> int:
             display.update_progress(done_bytes, frames_done)
             display.update_stats(frames_sent=frames_done, frames_acked=frames_done)
 
+        async def _rx_live_stats() -> None:
+            """Throughput and radio counters twice a second, like the TX panel.
+
+            _rx_progress only fires when a chunk is accepted, so a receiver
+            hearing nothing (or only garbage) looked frozen.
+            """
+            while True:
+                await asyncio.sleep(0.5)
+                stats = _live_link_stats(node, radio)
+                if node.active_arq is not None:
+                    elapsed = max(time.time() - rx_started, 1e-6)
+                    stats["throughput_bps"] = display._bytes_done * 8 / elapsed
+                display.update_stats(**stats)
+
+        stats_task = asyncio.create_task(_rx_live_stats())
         try:
-            outpath = await node.receive_file(
-                output_dir=args.output_dir,
-                timeout_s=args.timeout,
-                on_meta=_rx_meta,
-                on_progress=_rx_progress,
-            )
+            try:
+                outpath = await node.receive_file(
+                    output_dir=args.output_dir,
+                    timeout_s=args.timeout,
+                    on_meta=_rx_meta,
+                    on_progress=_rx_progress,
+                )
+            finally:
+                stats_task.cancel()
 
             display.set_status("COMPLETE")
             display.add_log(f"File saved: {outpath}", level="INFO")

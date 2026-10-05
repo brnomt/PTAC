@@ -11,8 +11,11 @@ Frame format (host -> Pico), all integers little-endian:
 Commands:
     0x01 INIT    — Initialize and configure CC1101
     0x02 TX      — Transmit packet (raw bytes payload)
-    0x13 RX      — Receive packet with timeout; payload = 2-byte LE timeout_ms
-                   (0x13, NOT 0x03: 0x03 is Ctrl-C — see BUG-40)
+    0x13 RX      — Next packet heard, waiting up to timeout; payload = 2-byte LE
+                   timeout_ms (0x13, NOT 0x03: 0x03 is Ctrl-C — see BUG-40).
+                   From the first RX on the radio listens continuously and
+                   banks packets between commands (0.5.0), so a packet that
+                   lands while the host is busy is returned by the next RX.
     0x04 RSSI    — Read RSSI
     0x05 STATUS  — Read MARCSTATE
     0x06 RESET   — Reset CC1101
@@ -48,7 +51,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.4.3"
+FIRMWARE_VERSION = "0.5.0"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -175,8 +178,10 @@ FRAME_TIMEOUT_MS = 1000
 def _open_uart():
     from machine import UART
     # rxbuf 1024: the default 256 is smaller than one max frame (3 + 512).
+    # txbuf 1024: a 245 B reply then leaves by IRQ instead of blocking ~2.7 ms
+    # at 921600 baud — time in which a listening radio would not be drained.
     return UART(HOST_UART_ID, baudrate=HOST_UART_BAUD, tx=Pin(HOST_UART_TX),
-                rx=Pin(HOST_UART_RX), rxbuf=1024)
+                rx=Pin(HOST_UART_RX), rxbuf=1024, txbuf=1024)
 
 
 def _poll_stdin():
@@ -270,7 +275,11 @@ def read_command(timeout_ms: int = 200):
     drains the input instead of leaving its tail to be parsed as a header.
     """
     poll = _poll_stdin()
-    if not poll.poll(timeout_ms):
+    # ipoll(), not poll(): this runs on every main-loop pass while listening,
+    # and poll() allocates a fresh list each call — GC food (see read_exact).
+    for _ in poll.ipoll(timeout_ms):
+        break
+    else:
         return None  # nothing at all arrived — idle link
     try:
         header = read_exact(3, FRAME_TIMEOUT_MS)
@@ -359,8 +368,10 @@ def cmd_rx(payload: bytes):
         # was fine, the packet died mid-flight — e.g. a truncated TX).  The old
         # fixed b"RX timeout" collapsed the two and made the RF side of a failed
         # transfer undiagnosable.  Both messages still start with "RX timeout",
-        # so host-side string checks are unaffected.
-        radio.abort_to_idle()
+        # so host-side string checks are unaffected.  No abort_to_idle(): the
+        # driver already recovered from a broken packet, and a plain "nothing
+        # heard" must leave continuous RX listening, not flush a packet that
+        # is landing right now.
         status("loss")
         send_response(ST_TIMEOUT, str(e).encode("utf-8") or b"RX timeout")
     except CRCError as e:
@@ -369,14 +380,12 @@ def cmd_rx(payload: bytes):
         # own CRC-16 decides whether the repair held.  Dropping these frames
         # discarded exactly the ones the FEC was bought for.  Must be caught
         # before ValueError — it is a subclass.
-        radio.abort_to_idle()
         status("loss")
         send_response(ST_CRCFAIL, e.payload)
     except ValueError as e:
-        # Loss-class failure (CRC fail, FIFO overflow, truncated packet):
-        # report as TIMEOUT so the host's ARQ treats the frame as lost and
-        # retransmits, instead of surfacing a radio fault (BUG-37).
-        radio.abort_to_idle()
+        # Loss-class failure (FIFO overflow, truncated packet): report as
+        # TIMEOUT so the host's ARQ treats the frame as lost and retransmits,
+        # instead of surfacing a radio fault (BUG-37).
         send_response(ST_TIMEOUT, f"RX timeout (packet lost: {e})".encode("utf-8"))
     except Exception as e:
         radio.abort_to_idle()
@@ -599,7 +608,12 @@ def main():
     try:
         while True:
             try:
-                cmd = read_command(timeout_ms=50)
+                # Continuous RX: bank whatever the radio heard, then look at the
+                # host link without blocking — at 250 kbps the 64-byte RX FIFO
+                # fills in ~2 ms, so a 50 ms idle poll would overflow it.  Not
+                # listening (no CMD_RX yet): the old relaxed poll is fine.
+                listening = radio.service_rx()
+                cmd = read_command(timeout_ms=0 if listening else 50)
                 if cmd is None:
                     continue
                 command, payload = cmd

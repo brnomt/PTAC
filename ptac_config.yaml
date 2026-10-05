@@ -46,7 +46,7 @@ transport:
   ack_timeout_ms: 2000          # ACK timeout (milliseconds)
   keepalive_interval_ms: 5000   # Keepalive interval
   ewma_alpha: 0.125             # EWMA smoothing factor for RTT
-  session_id_bytes: 16          # Random session ID length
+  session_id_bytes: 8           # Random session ID length (sets PAYLOAD_MAX_SIZE; both nodes must match)
   file_end_max_retries: 5       # FILE_END retransmissions awaiting FILE_ACK (BUG-22)
 
 # ── Application Layer ──────────────────────────────────────────────────────

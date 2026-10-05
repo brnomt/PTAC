@@ -216,7 +216,12 @@ class CC1101:
         (CC1101_MDMCFG0,  0xF8),   # Channel spacing (not critical)
         (CC1101_DEVIATN,  0x62),   # Deviation = 127 kHz ((8+2)·2^6·fxtal/2^17, SWRS061)
         (CC1101_MCSM2,    0x07),   # RX_TIME = 0, timeout disabled
-        (CC1101_MCSM1,    0x30),   # CCA_MODE=0, go to IDLE after TX/RX
+        # CCA_MODE=0 (always clear), RXOFF_MODE=RX, TXOFF_MODE=RX: the radio
+        # stays listening after a packet and drops straight back into RX after
+        # a TX — no host round trip in which the node is deaf (continuous RX).
+        # CCA must be 0 because send() may strobe STX from RX, where CCA_MODE
+        # 3 (the old value) would refuse TX while a packet is being heard.
+        (CC1101_MCSM1,    0x0F),
         (CC1101_MCSM0,    0x18),   # Autocal on IDLE->TX/RX, PO_TIMEOUT=2
         (CC1101_FOCCFG,   0x16),   # Frequency offset comp
         (CC1101_BSCFG,    0x6C),   # Bit sync config
@@ -267,8 +272,7 @@ class CC1101:
         # the drain loop never allocates either.  self._spi.read(n) used to
         # build a fresh object per burst and bytearray.extend kept regrowing,
         # which fed the GC mid-packet and overflowed the 64-byte RX FIFO.
-        self._rxbuf = bytearray(1 + 255 + 2)
-        self._rxmv = memoryview(self._rxbuf)
+        self._alloc_rx()
         self._rdcmd = bytes([CC1101_FIFO_RD | 0xC0])
         # Quality of the last packet heard — see receive().
         self.last_rssi_raw = None
@@ -363,6 +367,8 @@ class CC1101:
         self._deselect()
         time.sleep_ms(5)  # Wait for reset to complete
         self._initialized = False
+        self._listen = self._armed = False
+        self._rxq_count = 0  # nothing heard before a reset belongs to anyone
 
     def configure(self, config=None):
         """Write the full PTAC configuration to CC1101 registers."""
@@ -442,8 +448,42 @@ class CC1101:
     # as bytes land (BUG-37).
     FIFO_SIZE = 64
 
+    # Continuous RX (speed plan, point 3): received packets are banked here as
+    # they land, so the radio never has to wait for the host's next CMD_RX to
+    # be listening.  Pre-allocated — the drain loop must not allocate (GC).
+    RXQ_SLOTS = 8
+    # ponytail: fixed recalibration cadence.  3 of every 4 TXs go RX→TX
+    # without passing through IDLE, skipping the ~0.8 ms FS calibration; the
+    # 4th recalibrates.  A temperature-tracking cadence is the upgrade if drift
+    # ever shows up as LQI creeping up over a long transfer.
+    CAL_EVERY = 4
+    # Collect only when the heap is actually getting short, instead of a
+    # gc.collect() before every packet (1–2 ms each, twice per frame cycle).
+    # Headroom ≫ what one packet allocates, so the automatic collection —
+    # the one that used to land mid-packet — never has to run.
+    GC_HEADROOM = 16384
+
+    def _alloc_rx(self):
+        """Frame buffers + RX queue + listen state (called from __init__)."""
+        self._rxbuf = bytearray(1 + 255 + 2)  # scratch: packet dropped, queue full
+        self._rxmv = memoryview(self._rxbuf)
+        self._rxq_buf = [bytearray(1 + 255 + 2) for _ in range(self.RXQ_SLOTS)]
+        self._rxq_mv = [memoryview(b) for b in self._rxq_buf]
+        self._rxq_freqest = bytearray(self.RXQ_SLOTS)
+        self._rxq_head = 0
+        self._rxq_count = 0
+        self._listen = False  # host asked to receive at least once
+        self._armed = False   # radio known to be in RX with a clean FIFO
+        self._tx_since_cal = 0
+
+    def _gc_if_low(self):
+        mem_free = getattr(gc, "mem_free", None)  # absent under CPython tests
+        if mem_free is not None and mem_free() < self.GC_HEADROOM:
+            gc.collect()
+
     def abort_to_idle(self):
         """Flush FIFOs and force IDLE — recover after underflow / Ctrl-C."""
+        self._armed = False  # service_rx() re-arms if the host is listening
         try:
             self._command_strobe(CC1101_SFTX)
             self._command_strobe(CC1101_SFRX)
@@ -510,13 +550,26 @@ class CC1101:
         frame = bytes([len(payload)]) + payload
         view = memoryview(frame)  # slice without copying on the refill path
 
-        self._command_strobe(CC1101_SIDLE)
-        self._command_strobe(CC1101_SFTX)
+        # Fast path: straight RX→TX — no IDLE, so no synthesiser calibration
+        # (~0.8 ms a frame).  Only when the FIFOs are known clean (SFTX/SFRX
+        # are only legal in IDLE) and nothing is being received (STX from RX
+        # would cut that packet in half).  Every CAL_EVERY-th TX takes the IDLE
+        # path anyway, which recalibrates (FS_AUTOCAL on IDLE→TX).
+        if (self._armed and self._tx_since_cal < self.CAL_EVERY - 1
+                and not self._packet_pending() and self._txbytes_fast() == 0):
+            self._tx_since_cal += 1
+        else:
+            self._command_strobe(CC1101_SIDLE)
+            self._command_strobe(CC1101_SFTX)
+            # Half duplex: a packet half-heard when the host decided to talk is
+            # lost either way; flushing it keeps it out of the next RX.
+            self._command_strobe(CC1101_SFRX)
+            self._tx_since_cal = 0
 
-        # Collect now, on purpose: a GC pass that lands mid-packet stalls the
-        # refill loop past the ~2 ms the FIFO buys us at 250 kbps.  Doing it
-        # here leaves maximum heap headroom for the packet.
-        gc.collect()
+        # A GC pass that lands mid-packet stalls the refill loop past the ~2 ms
+        # the FIFO buys us at 250 kbps.  Collecting here, when short, means the
+        # automatic collection never has to run inside the loop below.
+        self._gc_if_low()
 
         # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))
@@ -544,7 +597,8 @@ class CC1101:
         start = time.ticks_ms()
         while True:
             state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
-            if state == MARCSTATE_IDLE:
+            # TXOFF_MODE=RX: a finished TX lands in RX, not IDLE.
+            if state == MARCSTATE_IDLE or state == MARCSTATE_RX:
                 break
             if state == MARCSTATE_TXFIFO_UNDERFLOW:
                 self.abort_to_idle()
@@ -554,99 +608,154 @@ class CC1101:
                 raise TimeoutError("TX timeout: radio stuck in TX state")
             time.sleep_us(20)
 
+        if self._listen:
+            self._armed = True  # already back in RX: the reply can land now
+        else:
+            self._command_strobe(CC1101_SIDLE)
+            self._armed = False
+
+    def _arm(self):
+        """IDLE → flush → RX.  IDLE→RX also recalibrates the synthesiser."""
         self._command_strobe(CC1101_SIDLE)
+        self._command_strobe(CC1101_SFRX)
+        self._command_strobe(CC1101_SRX)
+        self._armed = True
+
+    def _fail_rx(self):
+        """Drop a broken packet; the next service_rx()/receive() re-arms."""
+        self._command_strobe(CC1101_SIDLE)
+        self._command_strobe(CC1101_SFRX)
+        self._armed = False
+
+    def _packet_pending(self):
+        """Bytes in the RX FIFO (or its overflow flag), or a sync word found.
+
+        Over SPI, not over GDO0.  Measured on the PTAC boards: forcing IOCFG2
+        high lights GP6 while forcing IOCFG0 high lights nothing, i.e. the pin
+        the driver was told is GDO0 is really the chip's GDO2, carrying
+        IOCFG2=0x07 ("packet received, CRC OK"), which never asserts for a
+        payload past the 64-byte FIFO.  PKTSTATUS bit 3 (SFD) is the same sync
+        flag over SPI, so RX does not depend on any GDO pin being wired.
+        """
+        if self._spi_read_status(CC1101_RXBYTES, stable=False) & 0xFF:
+            return True
+        return bool(self._spi_read_status(CC1101_PKTSTATUS, stable=False) & 0x08)
+
+    def service_rx(self):
+        """Main-loop hook: keep listening and bank any packet that lands.
+
+        Called between host commands, so a packet that arrives while the host
+        is busy (decoding, writing to disk, building the ACK) is not lost to a
+        deaf radio — it waits in the queue for the next CMD_RX.  A broken
+        packet here is just a loss; the ARQ retransmits it.  Returns whether
+        the radio is listening, i.e. whether the caller must keep polling fast.
+        """
+        if not self._listen:
+            return False
+        if not self._armed:
+            self._arm()
+        if self._packet_pending():
+            try:
+                self._drain_to_queue()
+            except (ValueError, TimeoutError):
+                pass
+        else:
+            self._gc_if_low()  # quiet channel: the safe moment to collect
+        return True
 
     def receive(self, timeout_ms: int = 2000) -> bytes:
-        """Receive a packet from the CC1101 (variable packet length mode).
+        """Return the next packet heard, waiting up to *timeout_ms*.
 
-        Drains the 64-byte RX FIFO *while* the packet arrives, so packets
-        longer than the FIFO are reassembled correctly (BUG-37).
-
-        Args:
-            timeout_ms: Maximum time to wait for a packet.
-
-        Returns:
-            Payload bytes (length and RSSI/LQI status bytes stripped).
+        Starts continuous listening on first use: from then on the radio
+        stays in RX between calls (RXOFF/TXOFF_MODE=RX) and service_rx()
+        banks packets, so this returns at once when one is already queued.
 
         Raises:
-            TimeoutError: No sync word within timeout_ms, or the packet
+            TimeoutError: Nothing heard within timeout_ms, or the packet
                 stream stalled mid-reception.
-            ValueError: Packet lost — CRC failed, FIFO overflowed, or the
-                packet ended truncated.  Loss-class failure: the host maps
-                it to a timeout so ARQ retransmits instead of crashing.
+            CRCError: Radio CRC failed — the payload is attached for the
+                host's FEC to try (a ValueError subclass).
+            ValueError: Packet lost — FIFO overflowed or the packet ended
+                truncated.  Loss-class: the host maps it to a timeout so ARQ
+                retransmits instead of crashing.
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
-
-        # Collect before arming RX, not during: a GC pass between the radio
-        # filling the 64-byte FIFO and us emptying it overflows it and the whole
-        # packet is lost.  Same reason as the TX refill path.
-        gc.collect()
-
-        # Flush RX FIFO
-        self._command_strobe(CC1101_SFRX)
-
-        # Enter RX mode
-        self._command_strobe(CC1101_SRX)
-
-        # Wait for the start of a packet over SPI, not over GDO0.  Measured on
-        # the PTAC boards: forcing IOCFG2 high lights GP6 while forcing IOCFG0
-        # high lights nothing, i.e. the pin the driver was told is GDO0 is
-        # really the chip's GDO2, carrying IOCFG2=0x07 ("packet received, CRC
-        # OK").  That line never asserts for a payload past the 64-byte FIFO —
-        # the FIFO overflows before the packet completes — so every frame the
-        # real protocol sends (SYN 149 B, FILE_META 229 B) was undetectable and
-        # reported as "no sync word detected" while RSSI showed -55 dBm.
-        # PKTSTATUS bit 3 (SFD) is the same sync flag over SPI, and bytes
-        # landing in the FIFO are proof on their own, so RX no longer depends on
-        # any GDO pin being wired at all.
+        self._listen = True
         start = time.ticks_ms()
-        while True:
-            rxbytes = self._spi_read_status(CC1101_RXBYTES, stable=False)
-            if rxbytes & 0xFF:  # bytes in the FIFO, or the overflow flag
-                break
-            if self._spi_read_status(CC1101_PKTSTATUS, stable=False) & 0x08:
-                break  # SFD: sync word found, the payload is on its way
+        while not self._rxq_count:
+            if not self._armed:
+                self._arm()
+            if self._packet_pending():
+                self._drain_to_queue()
+                continue
             if time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
-                self._command_strobe(CC1101_SIDLE)
                 raise TimeoutError("RX timeout: no sync word detected")
+        return self._pop()
 
-        # Drain the FIFO as bytes land.  On-air layout in variable-length
-        # mode with appended status (PKTCTRL1=0x04):
-        #   [length][payload × length][RSSI][LQI|CRC_OK]
-        buf = self._rxbuf   # pre-allocated whole frame: the drain loop must not
-        mv = self._rxmv     # allocate, or a GC pass overflows the 64-byte FIFO
+    def _pop(self) -> bytes:
+        """Hand out the oldest banked packet and expose its quality."""
+        slot = self._rxq_head
+        buf = self._rxq_buf[slot]
+        self._rxq_head = (slot + 1) % self.RXQ_SLOTS
+        self._rxq_count -= 1
+        length = buf[0]
+        lqi_byte = buf[1 + length + 1]
+        # Keep the quality metrics: RSSI is power and has looked fine (-55 dBm)
+        # while the link was unusable, so power was never the question.  LQI is
+        # how hard the demodulator had to work (lower is better) and FREQEST is
+        # the estimated carrier offset of what we just heard, 1587 Hz per LSB
+        # signed — the two numbers that separate "weak" from "dirty".  Stored
+        # per slot: with a queue, "the last packet heard" is not the one being
+        # returned.
+        self.last_rssi_raw = buf[1 + length]
+        self.last_lqi = lqi_byte & 0x7F
+        self.last_crc_ok = bool(lqi_byte & 0x80)
+        self.last_freqest = self._rxq_freqest[slot]
+        payload = bytes(buf[1:1 + length])
+        if not self.last_crc_ok:
+            raise CRCError(payload)
+        return payload
+
+    def _drain_to_queue(self):
+        """Read one packet out of the RX FIFO as it lands, into the queue.
+
+        Drains the 64-byte FIFO *while* the packet arrives, so packets longer
+        than the FIFO are reassembled (BUG-37).  Never reads past this packet's
+        last byte: in continuous RX the next packet can already be landing
+        behind it in the same FIFO.
+        """
+        if self._rxq_count < self.RXQ_SLOTS:
+            slot = (self._rxq_head + self._rxq_count) % self.RXQ_SLOTS
+            buf, mv = self._rxq_buf[slot], self._rxq_mv[slot]
+        else:
+            slot = -1  # queue full: still drain (or the FIFO wedges), then drop
+            buf, mv = self._rxbuf, self._rxmv
+
+        # On-air layout in variable-length mode with appended status
+        # (PKTCTRL1=0x04):  [length][payload × length][RSSI][LQI|CRC_OK]
         total = 0
         expected = None   # 1 + length + 2, once the length byte is in
         eop_since = None  # first tick with end-of-packet and a dry FIFO
         drain_start = time.ticks_ms()
         while True:
-            # Deadline first, for EVERY path through the loop.  It used to live
-            # only in the FIFO-dry branch, so a RXBYTES that kept reporting
-            # bytes spun here forever with no way out and the firmware stopped
-            # answering the host entirely — indistinguishable from BUG-40, but a
-            # different bug.  RXBYTES is read with stable=False (no errata
-            # double-read, it is too slow for this hot path), so a garbage
-            # non-zero count is exactly the case that must not be able to hang.
+            # Deadline first, for EVERY path through the loop: a RXBYTES that
+            # kept reporting bytes (read with stable=False — no errata
+            # double-read, too slow here) used to spin forever and the firmware
+            # stopped answering the host entirely.
             if time.ticks_diff(time.ticks_ms(), drain_start) > 500:
-                self._command_strobe(CC1101_SFRX)
-                self._command_strobe(CC1101_SIDLE)
+                self._fail_rx()
                 raise TimeoutError("RX timeout: packet stream stalled")
             rxbytes = self._spi_read_status(CC1101_RXBYTES, stable=False)
             if rxbytes & 0x80:  # overflow: bytes were lost — packet is garbage
-                self._command_strobe(CC1101_SFRX)
-                self._command_strobe(CC1101_SIDLE)
+                self._fail_rx()
                 raise ValueError("RX FIFO overflow during reception")
             n = rxbytes & 0x7F
             if n:
-                if total + n > len(buf):
-                    # A garbage RXBYTES (read without the errata double-read)
-                    # must not be able to walk off the end of the frame buffer.
-                    n = len(buf) - total
-                    if n <= 0:
-                        self._command_strobe(CC1101_SFRX)
-                        self._command_strobe(CC1101_SIDLE)
-                        raise ValueError("RX overrun: more bytes than one frame")
+                # The length byte alone first, then never more than this
+                # packet still owes — which also bounds a garbage RXBYTES to
+                # the frame buffer (expected ≤ 258 = len(buf)).
+                n = min(n, 1 if expected is None else expected - total)
                 self._fifo_read_into(mv[total:total + n])
                 total += n
                 if expected is None:
@@ -655,11 +764,9 @@ class CC1101:
                     break
                 eop_since = None
             else:
-                # FIFO dry: either more bytes are in flight, or the packet
-                # ended.  SFD (PKTSTATUS bit 3) de-asserts at the end of the
-                # packet — read over SPI for the same reason as above, so this
-                # works whether or not a GDO pin is wired.  Allow a short grace
-                # after it falls for the appended status bytes to land.
+                # FIFO dry: more bytes in flight, or the packet ended.  SFD
+                # (PKTSTATUS bit 3) de-asserts at the end of the packet; allow
+                # a short grace after it falls for the status bytes to land.
                 if self._spi_read_status(CC1101_PKTSTATUS, stable=False) & 0x08:
                     eop_since = None
                 elif eop_since is None:
@@ -668,28 +775,15 @@ class CC1101:
                     break
                 time.sleep_us(100)
 
-        self._command_strobe(CC1101_SIDLE)
-
         if expected is None or total < expected:
-            self._command_strobe(CC1101_SFRX)
+            self._fail_rx()
             raise ValueError(
                 f"Truncated packet: got {total} of {expected or '?'} bytes"
             )
-
-        length = buf[0]
-        lqi_byte = buf[1 + length + 1]
-        # Keep the quality metrics: RSSI is power and has looked fine (-55 dBm)
-        # while the link was unusable, so power was never the question.  LQI is
-        # how hard the demodulator had to work (lower is better) and FREQEST is
-        # the estimated carrier offset of what we just heard, 1587 Hz per LSB
-        # signed — the two numbers that separate "weak" from "dirty".
-        self.last_rssi_raw = buf[1 + length]
-        self.last_lqi = lqi_byte & 0x7F
-        self.last_crc_ok = bool(lqi_byte & 0x80)
-        self.last_freqest = self._spi_read_status(CC1101_FREQEST)
-        if not (lqi_byte & 0x80):
-            raise CRCError(bytes(buf[1:1 + length]))
-        return bytes(buf[1:1 + length])
+        if slot < 0:
+            return  # dropped: the host is not draining the queue
+        self._rxq_freqest[slot] = self._spi_read_status(CC1101_FREQEST) & 0xFF
+        self._rxq_count += 1
 
     def set_freq_offset(self, freqoff: int) -> int:
         """Program FSCTRL0 (FREQOFF): a static carrier correction, 1587 Hz/LSB.
@@ -709,10 +803,16 @@ class CC1101:
         self._spi.write(bytes([CC1101_FSCTRL0, freqoff & 0xFF]))
         self._deselect()
         self.freq_offset = freqoff
+        if self._armed:
+            # Continuous RX never passes through IDLE, so the synthesiser would
+            # keep the old offset until the next calibration: re-arm (IDLE→RX
+            # recalibrates) so a calibration sweep measures what it just set.
+            self._arm()
         return freqoff
 
     def sleep(self):
         """Put CC1101 into sleep mode (SPWD)."""
+        self._listen = self._armed = False
         self._command_strobe(CC1101_SPWD)
 
     def wake(self):

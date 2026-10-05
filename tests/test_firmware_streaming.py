@@ -224,10 +224,9 @@ def _make_driver(fw, sim):
     drv._fifo_read_into = sim.read_into
     drv._txbytes_fast = lambda: sim.read_status(fw.CC1101_TXBYTES)
     drv.abort_to_idle = lambda: None
-    # __init__ is bypassed, so hand over the pre-allocated frame buffers it
-    # would have built (the driver must never allocate on the hot paths).
-    drv._rxbuf = bytearray(1 + 255 + 2)
-    drv._rxmv = memoryview(drv._rxbuf)
+    # __init__ is bypassed, so build the pre-allocated frame buffers and RX
+    # queue it would have (the driver must never allocate on the hot paths).
+    drv._alloc_rx()
     drv._gdo0 = _DeadGDOPin()
     drv._gdo2 = _DeadGDOPin()
     return drv
@@ -342,6 +341,105 @@ class TestFirmwareRXStreaming(unittest.TestCase):
 
         with self.assertRaises(self.fw.TimeoutError):
             drv.receive(timeout_ms=50)
+
+
+class TestContinuousRX(unittest.TestCase):
+    """Speed plan point 3: the radio keeps listening between host commands."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = _load_firmware()
+
+    _on_air = staticmethod(TestFirmwareRXStreaming._on_air)
+
+    def test_back_to_back_packets_are_not_merged(self):
+        """In continuous RX the next packet lands right behind the last one.
+
+        Reading "everything the FIFO holds" would swallow the head of packet B
+        into packet A's buffer, losing both.
+        """
+        a, b = os.urandom(200), os.urandom(120)
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(a) + self._on_air(b),
+                               rx_feed_per_poll=40)
+        drv = _make_driver(self.fw, sim)
+
+        self.assertEqual(drv.receive(timeout_ms=1000), a)
+        self.assertEqual(drv.receive(timeout_ms=1000), b)
+
+    def test_radio_stays_in_rx_between_receives(self):
+        """No IDLE after a packet and no re-arm per call: no deaf window."""
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(os.urandom(100)))
+        drv = _make_driver(self.fw, sim)
+
+        drv.receive(timeout_ms=1000)
+        after_first = list(sim.strobes)
+        with self.assertRaises(self.fw.TimeoutError):
+            drv.receive(timeout_ms=20)
+
+        self.assertEqual(after_first.count(self.fw.CC1101_SRX), 1)
+        self.assertNotIn(self.fw.CC1101_SIDLE, after_first[after_first.index(self.fw.CC1101_SRX):])
+        self.assertEqual(sim.strobes, after_first, "re-armed (or idled) on a quiet RX")
+
+    def test_packet_heard_between_commands_waits_in_the_queue(self):
+        """The main loop banks it; the next CMD_RX returns it at once."""
+        payload = os.urandom(150)
+        # deliver=False: arming RX does not start the packet; we start the
+        # "air" by hand, after the host's CMD_RX has already timed out.
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(payload), deliver=False)
+        drv = _make_driver(self.fw, sim)
+        self.assertFalse(drv.service_rx(), "listened before the host asked")
+
+        with self.assertRaises(self.fw.TimeoutError):
+            drv.receive(timeout_ms=0)  # host starts listening; nothing yet
+        sim.rx_started = True
+        while drv._rxq_count == 0:
+            self.assertTrue(drv.service_rx())
+        sim.rx_started = False  # the air goes quiet: only the queue can answer
+
+        self.assertEqual(drv.receive(timeout_ms=0), payload)
+
+    def test_quality_belongs_to_the_packet_returned(self):
+        """With a queue, "last heard" is not the packet handed out."""
+        good, bad = os.urandom(90), os.urandom(90)
+        sim = _SimulatedCC1101(
+            self.fw, rx_packet=self._on_air(good) + self._on_air(bad, crc_ok=False),
+        )
+        drv = _make_driver(self.fw, sim)
+        drv._listen = True
+        while drv._rxq_count < 2:
+            drv.service_rx()
+
+        self.assertEqual(drv.receive(timeout_ms=0), good)
+        self.assertTrue(drv.last_crc_ok)
+        with self.assertRaises(self.fw.CRCError):
+            drv.receive(timeout_ms=0)
+        self.assertFalse(drv.last_crc_ok)
+
+    def test_tx_skips_idle_and_calibration_three_times_in_four(self):
+        """Point 5: RX→TX direct; every CAL_EVERY-th TX recalibrates via IDLE."""
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+        drv._listen = drv._armed = True
+
+        idles = []
+        for _ in range(2 * drv.CAL_EVERY):
+            sim.strobes.clear()
+            drv.send(os.urandom(100))
+            idles.append(self.fw.CC1101_SIDLE in sim.strobes)
+
+        self.assertEqual(idles, [False, False, False, True] * 2)
+        self.assertTrue(drv._armed, "a listening radio must be back in RX after TX")
+
+    def test_tx_takes_the_idle_path_while_a_packet_is_landing(self):
+        """STX from RX mid-packet would cut it in half; flush it instead."""
+        sim = _SimulatedCC1101(self.fw, rx_packet=self._on_air(os.urandom(100)))
+        sim.rx_started = True
+        drv = _make_driver(self.fw, sim)
+        drv._listen = drv._armed = True
+
+        drv.send(os.urandom(50))
+        self.assertIn(self.fw.CC1101_SIDLE, sim.strobes)
+        self.assertIn(self.fw.CC1101_SFRX, sim.strobes)
 
 
 if __name__ == "__main__":

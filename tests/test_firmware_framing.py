@@ -233,6 +233,9 @@ def _load_firmware():
         def receive(self, timeout_ms=2000):
             raise _TimeoutError("RX timeout: no sync word detected")
 
+        def service_rx(self):
+            return False  # not listening: main loop keeps its relaxed poll
+
         def abort_to_idle(self):
             self.aborts += 1
 

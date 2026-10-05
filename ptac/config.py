@@ -71,7 +71,10 @@ ARQ_KEEPALIVE_INTERVAL_MS = 5000    # Keepalive interval (ms)
 # default tolerates a sender turnaround up to ~48 ms.
 ARQ_REPLY_GUARD_MS = 20
 ARQ_FLOW_EWMA_ALPHA = 0.125         # EWMA alpha for adaptive timeout (RFC 6298)
-SESSION_ID_BYTES = 16               # Random session ID length (binary)
+SESSION_ID_BYTES = 8                # Random session ID length (binary).  64 bits:
+                                    # unique enough for a node's DB and for pairs
+                                    # sharing a channel; every byte here is a byte
+                                    # of payload lost from EVERY frame, ACKs too.
 ARQ_HEADER_BYTES = 6                # [type:1][seq:2][sid_len:1][payload_len:2]
 
 # Reactive gap NACK (card #72) — the RX asks for exactly the chunks it is
@@ -108,7 +111,7 @@ def _derive_payload_max_size() -> int:
     return RS_NDATA - CRC_BYTES - ARQ_HEADER_BYTES - SESSION_ID_BYTES
 
 
-PAYLOAD_MAX_SIZE = _derive_payload_max_size()  # 178 - 2 - 6 - 16 = 154
+PAYLOAD_MAX_SIZE = _derive_payload_max_size()  # 178 - 2 - 6 - 8 = 162
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
