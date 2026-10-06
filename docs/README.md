@@ -32,6 +32,7 @@ docs/
 │   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.4.2 binary UART @ 921600)
 │
 ├── BITACORA_2026-09-23_bringup_RF.md   # RF bring-up: 10 root causes with their measurements
+├── BITACORA_2026-10-05_throughput_telemetry_gui.md  # 14.9→65.5 kbps, telemetry + GUI launcher
 ├── BUG-40-cmd_rx-cdc-wedge.md          # The Ctrl-C/CMD_RX opcode collision (diagnosis corrected)
 │
 ├── engineering/                    # Standards, verification and performance evaluation
