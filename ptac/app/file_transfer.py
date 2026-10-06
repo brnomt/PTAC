@@ -118,6 +118,41 @@ def unique_output_path(output_dir: str, name: str) -> str:
     return outpath
 
 
+def fit_filename(name: str, budget_bytes: int) -> str:
+    """Shorten *name* to *budget_bytes* while **keeping its extension**.
+
+    The metadata JSON travels in one ARQ payload (``PAYLOAD_MAX_SIZE``), so an
+    over-long filename has to be cut.  The naive cut — ``raw[:budget]`` — eats
+    the *tail*, which is exactly where the extension lives, so the receiver got
+    a file with no type (``song`` instead of ``song.mp3``) and the operator had
+    to add the suffix by hand.  Here the *stem* is truncated and the suffix kept,
+    so the received file keeps its type.
+
+    The budget is in UTF-8 **bytes** (BUG-33): a name with ñ/tildes/emoji costs
+    more than one byte per character, so both the cut and the length check are
+    done on encoded bytes and decoded back on a code-point boundary
+    (``errors="ignore"`` drops a partial trailing multibyte char instead of
+    corrupting it).  With no usable extension — or no room even for it — this
+    falls back to the plain tail cut.
+    """
+    if budget_bytes < 1:
+        raise ValueError("filename budget must be >= 1 byte")
+    raw = name.encode("utf-8")
+    if len(raw) <= budget_bytes:
+        return name
+
+    stem, ext = os.path.splitext(name)
+    ext_bytes = ext.encode("utf-8")
+    # Keep the suffix whenever at least one stem byte fits alongside it; that is
+    # the whole point — never trade the extension for one more character of stem.
+    if ext_bytes and len(ext_bytes) < budget_bytes:
+        keep = budget_bytes - len(ext_bytes)
+        stem_trunc = stem.encode("utf-8")[:keep].decode("utf-8", errors="ignore")
+        return stem_trunc + ext
+
+    return raw[:budget_bytes].decode("utf-8", errors="ignore")
+
+
 # =====================================================================
 #  Crash-safe staging sink (card #73)
 # =====================================================================

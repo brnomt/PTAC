@@ -418,9 +418,11 @@ class PTACNode:
                 f"Metadata does not fit one ARQ payload ({cfg.PAYLOAD_MAX_SIZE} B): "
                 f"only {max_name_bytes} B left for filename"
             )
-        # Truncate on a UTF-8 byte boundary (errors='ignore' drops a partial
-        # trailing multibyte char instead of corrupting it).
-        metadata["f"] = file_name.encode("utf-8")[:max_name_bytes].decode("utf-8", errors="ignore")
+        # Fit the name into that budget while KEEPING the extension: a plain
+        # tail cut eats ".mp3"/".pdf" and the receiver saves an untyped file,
+        # forcing the operator to rename it by hand.
+        from ptac.app.file_transfer import fit_filename
+        metadata["f"] = fit_filename(file_name, max_name_bytes)
         meta_bytes = _dump(metadata)
         # Belt-and-suspenders: the byte-accurate budget above should already
         # guarantee this, but never emit a frame that would blow up encode_for_tx.

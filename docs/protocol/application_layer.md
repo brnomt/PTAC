@@ -63,3 +63,5 @@ JSON structure encoded in UTF-8 with compact keys to fit within standard ARQ pay
 | `c` | Compressed file size | Integer (bytes) |
 | `h` | Full 256-bit SHA-256 hash | 64 Hex Characters |
 | `m` | Optional HMAC-SHA256/64 signature | 16 Hex Characters |
+
+**Filename budget.** The metadata must fit one ARQ payload (`PAYLOAD_MAX_SIZE` = 162 B), so an over-long `f` is shortened (BYTES, not chars — BUG-33). The shortening keeps the **extension**: `fit_filename()` truncates the stem and appends the suffix, e.g. `una_cancion_con_un_nombre_muy_largo.mp3` → `una_cancion_con_un.mp3`. Cutting the tail instead dropped `.mp3`/`.pdf` and left the receiver with an untyped file. The budget shrinks further when `m` and/or `o` (origin station) are present, down to ~21 B with both.

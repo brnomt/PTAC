@@ -1940,6 +1940,88 @@ class TestBug33NonAsciiFilename(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  Long filename must keep its extension (no more untyped "song" on the RX)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestFilenameExtensionPreserved(unittest.TestCase):
+    """An over-long filename is shortened but keeps its suffix.
+
+    The metadata budget forced a *tail* cut, so a long name arrived as "song"
+    instead of "song.mp3" and the operator had to add the extension by hand on
+    the receiver. ``fit_filename`` now truncates the stem and keeps the suffix.
+    """
+
+    def test_unit_keeps_extension_within_budget(self):
+        from ptac.app.file_transfer import fit_filename
+        out = fit_filename("a_very_long_song_title_that_overflows_the_budget.mp3", 24)
+        self.assertTrue(out.endswith(".mp3"), out)
+        self.assertLessEqual(len(out.encode("utf-8")), 24)
+        self.assertGreater(len(out), len(".mp3"))  # keeps some stem, not just the dot
+
+    def test_unit_short_name_is_untouched(self):
+        from ptac.app.file_transfer import fit_filename
+        self.assertEqual(fit_filename("map.pdf", 60), "map.pdf")
+
+    def test_unit_cuts_on_utf8_bytes_not_chars(self):
+        from ptac.app.file_transfer import fit_filename
+        out = fit_filename("ñ" * 40 + ".pdf", 20)
+        self.assertTrue(out.endswith(".pdf"), out)
+        self.assertLessEqual(len(out.encode("utf-8")), 20)
+
+    def test_unit_no_extension_falls_back_to_tail_cut(self):
+        from ptac.app.file_transfer import fit_filename
+        self.assertEqual(fit_filename("x" * 50, 10), "x" * 10)
+
+    def test_unit_rejects_nonpositive_budget(self):
+        from ptac.app.file_transfer import fit_filename
+        with self.assertRaises(ValueError):
+            fit_filename("a.bin", 0)
+
+    def test_end_to_end_long_mp3_name_arrives_with_extension(self):
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        long_name = ("una_cancion_con_un_nombre_demasiado_largo_que_no_cabe_en_"
+                     "un_payload_de_prueba.mp3")
+        self.assertGreater(len(long_name.encode("utf-8")), 66)  # > filename budget
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(
+                radio=radio_tx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            node_rx = ptac_main.PTACNode(
+                radio=radio_rx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            content = os.urandom(2048)
+            src = os.path.join(tmpdir, long_name)
+            with open(src, "wb") as f:
+                f.write(content)
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                return await asyncio.gather(
+                    node_tx.send_file(src),
+                    node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0),
+                )
+
+            try:
+                _, outpath = asyncio.run(run())
+            finally:
+                node_tx.close()
+                node_rx.close()
+
+            basename = os.path.basename(outpath)
+            self.assertTrue(basename.endswith(".mp3"), basename)
+            self.assertLess(len(basename), len(long_name))  # it was shortened
+            with open(outpath, "rb") as f:
+                self.assertEqual(f.read(), content)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  BUG-36: --timeout must bound the DATA phase too
 # ═══════════════════════════════════════════════════════════════════════════════
 

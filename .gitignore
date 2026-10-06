@@ -24,6 +24,8 @@ test_received/
 premortem/
 # Telemetría en vivo (JSON Lines) — artefacto de ejecución, no se versiona.
 ptac_telemetry.jsonl
+# Reporte HTML del analizador de telemetría (tools/telemetry_analyze.py).
+*_report.html
 
 # NOTE: *.json is intentionally ignored because current JSON files are
 # generated metrics/output. If you ever add a JSON that must be versioned
