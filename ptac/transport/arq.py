@@ -21,6 +21,7 @@ from enum import IntEnum
 from typing import Callable, List, Optional
 
 from ptac.config import (
+    ARQ_ACK_EVERY,
     ARQ_ACK_TIMEOUT_MS,
     ARQ_FILE_END_MAX_RETRIES,
     ARQ_FLOW_EWMA_ALPHA,
@@ -282,6 +283,7 @@ class SelectiveRepeatARQ:
         session_timeout: float = ARQ_SESSION_TIMEOUT_S,
         file_end_max_retries: int = ARQ_FILE_END_MAX_RETRIES,
         on_progress: Optional[Callable[[int, int], None]] = None,
+        ack_every: int = ARQ_ACK_EVERY,
     ) -> None:
         self._send = send_callback
         self._recv = recv_callback
@@ -293,6 +295,13 @@ class SelectiveRepeatARQ:
         # transport knows nothing about the UI.
         self._on_progress = on_progress
         self.window_size = window_size
+        # Block ACK: the receiver answers once per ack_every frames (and at the
+        # last frame, on a repair, or when the sender goes quiet), and the
+        # sender transmits a whole block before listening.  Per-frame ACK on a
+        # half-duplex link paid a full turnaround for every 162 B — the
+        # dominant cost once host<->Pico framing got fast (40 kbps ceiling).
+        # 1 = the old per-frame behaviour.
+        self.ack_every = max(1, min(ack_every, window_size))
         self.max_retries = max_retries
         self.ack_timeout = ack_timeout
         self.session_timeout = session_timeout
@@ -342,6 +351,7 @@ class SelectiveRepeatARQ:
         self._rx_nack_budget = ARQ_NACK_MAX_PER_SESSION
         self._last_contiguity_advance = 0.0  # monotonic time of last _recv_expected change
         self._last_nack_sent = 0.0
+        self._reset_block_ack()
 
         # Metrics
         self.frames_sent: int = 0
@@ -359,6 +369,13 @@ class SelectiveRepeatARQ:
         self._file_end_seq = 0  # seq of FILE_END / FILE_ACK (BUG-38)
         self._rx_session_id = ""  # last accepted RX session_id (BUG-38)
         self._file_end_session_id = ""  # session of the accepted FILE_END
+
+    def _reset_block_ack(self) -> None:
+        self._ack_pending: Optional[tuple] = None  # (seq, session_id) owed an ACK
+        self._ack_pending_due = 0.0
+        self._rx_highest = -1         # highest DATA seq accepted this session
+        self._last_data_at: Optional[float] = None
+        self._rx_gap_ewma = 0.05      # mean gap between DATA frames (s)
 
     def reset_session(self) -> None:
         """Session boundary hook (card #71): drop every piece of per-session state.
@@ -385,6 +402,7 @@ class SelectiveRepeatARQ:
         self._rx_nack_budget = ARQ_NACK_MAX_PER_SESSION
         self._last_contiguity_advance = time.monotonic()
         self._last_nack_sent = 0.0
+        self._reset_block_ack()
         self.frames_sent = 0
         self.frames_acked = 0
         self.frames_retransmitted = 0
@@ -516,9 +534,10 @@ class SelectiveRepeatARQ:
     async def _sender_loop(self, payloads: list[bytes], session_id: str) -> None:
         """Continuously send frames within the sliding window."""
         while self._next_seq < len(payloads):
-            # Wait until window has room
-            while (self._next_seq - self._send_base) >= self.window_size:
-                await asyncio.sleep(0.01)
+            # Wait until window has room (and, in block mode, until the block
+            # just sent has been answered).
+            while self._sender_blocked():
+                await asyncio.sleep(0.002)
 
             seq = self._next_seq
             frame = ARQFrame(
@@ -527,8 +546,24 @@ class SelectiveRepeatARQ:
                 payload=payloads[seq],
                 session_id=session_id,
             )
-            await self._transmit_frame(frame)
+            # Advance *before* the TX await: the frame is in flight from here.
+            # Advancing after it let the ACK listener, during the first frame
+            # of a block, see "boundary + outstanding" and take the radio for a
+            # whole RX window (~120 ms per block measured on hardware).
             self._next_seq += 1
+            await self._transmit_frame(frame)
+
+    def _sender_blocked(self) -> bool:
+        """True while the sender must hold its next frame.
+
+        Window full, or (block mode) a block boundary reached with frames of
+        the block still unacknowledged: the receiver answers at the boundary,
+        and on a half-duplex link transmitting then would collide with it.
+        """
+        if self._next_seq - self._send_base >= self.window_size:
+            return True
+        return (self.ack_every > 1 and bool(self._outstanding)
+                and self._next_seq % self.ack_every == 0)
 
     async def _transmit_frame(self, frame: ARQFrame) -> None:
         """Transmit a frame and track it for potential retransmission."""
@@ -635,6 +670,13 @@ class SelectiveRepeatARQ:
                 # UART slack: firmware RX runs for ack_timeout*2; host must not
                 # cancel the serial worker earlier (see receive() comment).
                 fw_s = self.ack_timeout * 2
+                if (self.ack_every > 1 and self._next_seq < total_frames
+                        and not self._sender_blocked()):
+                    # Mid-block: the receiver will not answer until the block
+                    # ends, and listening now would only steal the radio from
+                    # the next frame.  Leave it to the sender.
+                    await asyncio.sleep(0.002)
+                    continue
                 if self._next_seq < total_frames and self._next_seq - self._send_base < self.window_size:
                     # The sender has a frame ready: listen just long enough for
                     # the ACK of the last one, then give it the radio.  A lost
@@ -957,6 +999,8 @@ class SelectiveRepeatARQ:
             # of buffered in-window frames that never fills the hole cannot keep
             # resetting it (the invariant the card calls out).
             await self._maybe_send_gap_nack(session_id)
+            if self._ack_pending is not None and time.monotonic() >= self._ack_pending_due:
+                await self._flush_deferred_ack()
             try:
                 # Do NOT wrap with wait_for(timeout=timeout_per_frame): that
                 # cancels the UART worker while the Pico is still in CMD_RX,
@@ -969,6 +1013,8 @@ class SelectiveRepeatARQ:
                 due = self._gap_nack_due()
                 if due is not None:
                     wait_s = min(wait_s, max(0.05, due - time.monotonic()))
+                if self._ack_pending is not None:
+                    wait_s = min(wait_s, max(0.005, self._ack_pending_due - time.monotonic()))
                 raw = await self._recv_async(int(wait_s * 1000))
             except (ARQTimeoutError, asyncio.TimeoutError):
                 continue
@@ -1269,17 +1315,48 @@ class SelectiveRepeatARQ:
             # Contiguity moved — reset the gap-NACK idle timer (card #72).
             self._last_contiguity_advance = time.monotonic()
 
-        # Send ACK for this frame (even if out of order)
+        # Block ACK: answer now only where the sender is known to be listening.
+        now = time.monotonic()
+        if self._last_data_at is not None and now - self._last_data_at < 1.0:
+            self._rx_gap_ewma += 0.25 * ((now - self._last_data_at) - self._rx_gap_ewma)
+        self._last_data_at = now
+        repair = frame.seq < self._rx_highest  # fills a hole behind newer frames
+        self._rx_highest = max(self._rx_highest, frame.seq)
+        block_end = (frame.seq + 1) % self.ack_every == 0
+        last = 0 <= self._total_frames - 1 <= frame.seq
+        if self.ack_every <= 1 or block_end or last or repair:
+            self._ack_pending = None
+            await self._send_ack(frame.seq, frame.session_id)
+            if self.ack_every > 1 and block_end and not repair and self._missing_seqs():
+                # Holes in the block: say which, right away, while the sender
+                # is listening — instead of waiting out its RTO.
+                await self._send_gap_nack(frame.session_id)
+        else:
+            # Mid-block: the sender is still transmitting.  Owe the ACK; it goes
+            # out at the block end, or when the stream pauses for longer than a
+            # few frame gaps (the block-end frame itself was lost).
+            self._ack_pending = (frame.seq, frame.session_id)
+            self._ack_pending_due = now + max(0.05, 3 * self._rx_gap_ewma)
+
+    async def _send_ack(self, seq: int, session_id: str) -> None:
         ack = ARQFrame(
             frame_type=FrameType.ACK,
-            seq=frame.seq,
+            seq=seq,
             payload=self._ack_payload(),
-            session_id=frame.session_id,
+            session_id=session_id,
         )
         if inspect.iscoroutinefunction(self._send):
             await self._send(ack.to_bytes())
         else:
             self._send(ack.to_bytes())
+
+    async def _flush_deferred_ack(self) -> None:
+        """Send the ACK owed since mid-block (the stream paused)."""
+        seq, sid = self._ack_pending
+        self._ack_pending = None
+        await self._send_ack(seq, sid)
+        if self._missing_seqs():
+            await self._send_gap_nack(sid)
 
     def _missing_seqs(self) -> list[int]:
         """Seqs the receiver is missing below its highest accepted seq.
@@ -1316,7 +1393,14 @@ class SelectiveRepeatARQ:
         due = self._gap_nack_due()
         if due is None or now < due:
             return
+        await self._send_gap_nack(session_id)
+
+    async def _send_gap_nack(self, session_id: str) -> None:
+        """Emit one gap NACK listing the missing seqs (budget-bounded)."""
         missing = self._missing_seqs()
+        if not missing or self._rx_nack_budget <= 0:
+            return
+        now = time.monotonic()
         nack = ARQFrame(
             frame_type=FrameType.NACK,
             seq=self._recv_expected,

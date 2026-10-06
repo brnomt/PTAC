@@ -481,16 +481,6 @@ class CC1101:
     # they land, so the radio never has to wait for the host's next CMD_RX to
     # be listening.  Pre-allocated — the drain loop must not allocate (GC).
     RXQ_SLOTS = 8
-    # GC policy (measured on the PTAC boards, heap ~200 KB): gc.collect()
-    # takes 6.6 ms and gc.mem_free() 7.2 ms — both longer than the 2 ms the
-    # 64-byte FIFOs last at 250 kbps, so neither may run while a packet is on
-    # the air.  Collect right before every TX: half duplex, so the radio is not
-    # receiving then, and a fresh heap keeps the automatic collection out of
-    # the refill loop.  0.5.0 called mem_free() on every idle pass (RX FIFO
-    # overflows); 0.5.1 collected every 32 TXs (TX FIFO underflow mid-frame).
-    # ponytail: 6.6 ms per TX.  Making the refill/drain loops allocation-free
-    # (no memoryview slices) and raising gc.threshold() is the upgrade path.
-
     def _alloc_rx(self):
         """Frame buffers + RX queue + listen state (called from __init__)."""
         self._rxbuf = bytearray(1 + 255 + 2)  # scratch: packet dropped, queue full
@@ -502,9 +492,6 @@ class CC1101:
         self._rxq_count = 0
         self._listen = False  # host asked to receive at least once
         self._armed = False   # radio known to be in RX with a clean FIFO
-
-    def _gc_before_tx(self):
-        gc.collect()
 
     def abort_to_idle(self):
         """Flush FIFOs and force IDLE — recover after underflow / Ctrl-C."""
@@ -582,9 +569,8 @@ class CC1101:
         self._command_strobe(CC1101_SFTX)
         self._command_strobe(CC1101_SFRX)
 
-        # A GC pass that lands mid-packet stalls the refill loop past the ~2 ms
-        # the FIFO buys us at 250 kbps; see the GC policy note above.
-        self._gc_before_tx()
+        # No GC here: firmware/main.py disables automatic collection and runs
+        # it at points where no packet can be on the air (see GC policy there).
 
         # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))

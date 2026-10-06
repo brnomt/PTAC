@@ -358,3 +358,76 @@ class ARQTaskDeathTest(unittest.TestCase):
         with self.assertRaises(TransportError) as caught:
             asyncio.run(drive())
         self.assertIn("FIFO stalled", str(caught.exception))
+
+
+
+class BlockAckTest(unittest.TestCase):
+    """Block ACK (0.6): one ACK per ack_every frames on the half-duplex link.
+
+    Per-frame ACK paid a full radio turnaround for every 162 B and capped the
+    hardware link at ~40 kbps once host<->Pico framing was fast.
+    """
+
+    def _rx(self):
+        sent = []
+
+        async def _send(data):
+            sent.append(ARQFrame.from_bytes(data))
+
+        async def _recv(_t):
+            return b""
+
+        return SelectiveRepeatARQ(send_callback=_send, recv_callback=_recv,
+                                  ack_every=8), sent
+
+    def test_receiver_answers_only_at_the_block_end(self):
+        rx, sent = self._rx()
+
+        async def drive():
+            for seq in range(8):
+                await rx._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"p", "s" * 16), 1.0)
+
+        asyncio.run(drive())
+        acks = [f for f in sent if f.frame_type == FrameType.ACK]
+        self.assertEqual([a.seq for a in acks], [7], "ACKed mid-block")
+        self.assertEqual(acks[0].payload, b"OK" + (8).to_bytes(2, "little"))
+
+    def test_lost_block_end_is_covered_by_the_deferred_ack(self):
+        rx, sent = self._rx()
+
+        async def drive():
+            for seq in range(5):  # 5..7 never arrive
+                await rx._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"p", "s" * 16), 1.0)
+            self.assertEqual(sent, [])
+            self.assertIsNotNone(rx._ack_pending)
+            await rx._flush_deferred_ack()
+
+        asyncio.run(drive())
+        self.assertEqual([(f.frame_type, f.seq) for f in sent], [(FrameType.ACK, 4)])
+
+    def test_repair_is_answered_at_once(self):
+        """A frame filling a hole is a retransmission: the sender is listening."""
+        rx, sent = self._rx()
+
+        async def drive():
+            for seq in (0, 2, 3):
+                await rx._process_received_frame(
+                    ARQFrame(FrameType.DATA, seq, b"p", "s" * 16), 1.0)
+            await rx._process_received_frame(
+                ARQFrame(FrameType.DATA, 1, b"p", "s" * 16), 1.0)
+
+        asyncio.run(drive())
+        self.assertEqual([f.seq for f in sent if f.frame_type == FrameType.ACK], [1])
+
+    def test_sender_holds_at_the_block_boundary(self):
+        arq = _arq()
+        arq.ack_every = 8
+        arq._next_seq = 8
+        arq._send_base = 7  # window has room; only the block boundary holds it
+        arq._outstanding[7] = (ARQFrame(FrameType.DATA, 7, b"x", "s" * 16), 0, 0.0)
+        self.assertTrue(arq._sender_blocked())
+        arq._outstanding.clear()  # block ACKed
+        arq._send_base = 8
+        self.assertFalse(arq._sender_blocked())

@@ -39,6 +39,7 @@ Status:
 
 from machine import Pin
 from cc1101_spi import CC1101, TimeoutError, CRCError
+import gc
 import micropython
 import time
 import sys
@@ -51,7 +52,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.5.2"
+FIRMWARE_VERSION = "0.6.0"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -296,7 +297,19 @@ def read_command(timeout_ms: int = 200):
             _drain_stdin()
             send_err(f"frame length out of range ({length})")
             return None
-        payload = read_exact(length, FRAME_TIMEOUT_MS) if length else b""
+        if _uart is None and length:
+            # One read for the whole payload, not one poll + read(1) per byte
+            # (126 µs/byte = 31 ms for a 245 B DATA frame — the largest single
+            # cost of a frame).  read(n) blocks until n bytes arrive with no
+            # deadline, which is why BUG-40 banned it, but the danger there was
+            # a *bogus* length (53248) that could never be satisfied.  Here the
+            # length was just validated (≤ MAX_PAYLOAD) and the host writes
+            # header + payload in one call.
+            # ponytail: if the host dies mid-frame this read waits for the next
+            # host's bytes (≤ 512 of them), eating one command, then resyncs.
+            payload = sys.stdin.buffer.read(length)
+        else:
+            payload = read_exact(length, FRAME_TIMEOUT_MS) if length else b""
     except TimeoutError:
         _drain_stdin()
         return None
@@ -339,12 +352,37 @@ def cmd_init(_payload=b""):
     )
 
 
+# ── GC policy ───────────────────────────────────────────────────────────────
+# Measured on the PTAC boards (heap ~200 KB): gc.collect() takes 6.6 ms and
+# gc.mem_free() 7.2 ms, both longer than the 2 ms the 64-byte FIFOs last at
+# 250 kbps.  An automatic collection landing inside a packet underflows TX or
+# overflows RX, and collecting before every TX cost 6.6 ms a frame.  So main()
+# disables automatic GC and collects here: before a TX (half duplex — the
+# radio is not receiving), once enough commands have run since the last one.
+# ponytail: a command count stands in for bytes allocated (no cheap heap
+# probe exists: mem_free() is the 7 ms scan).  GC_FORCE_CMDS is the backstop
+# for a node that never TXs; with automatic GC off, running out of heap is a
+# MemoryError, not a pause, so both numbers sit far below 200 KB / ~2 KB per
+# command.
+GC_TX_CMDS = 16
+GC_FORCE_CMDS = 48
+_cmds_since_gc = 0
+
+
+def gc_point(before_tx: bool) -> None:
+    global _cmds_since_gc
+    if _cmds_since_gc >= (GC_TX_CMDS if before_tx else GC_FORCE_CMDS):
+        gc.collect()
+        _cmds_since_gc = 0
+
+
 def cmd_tx(payload: bytes):
     """Transmit a packet (raw bytes)."""
     if len(payload) > 255:
         send_err(f"TX payload too long ({len(payload)} > 255)")
         return
     status("tx")
+    gc_point(before_tx=True)
     try:
         radio.send(payload)
         send_ok(f"TX {len(payload)} bytes".encode("utf-8"))
@@ -574,7 +612,7 @@ def main():
     CMD_REPL (GoRepl), which restores Ctrl-C handling on the way out so
     mpremote / flash.sh can drive the REPL.
     """
-    global radio, _uart, _stdin_poll
+    global radio, _uart, _stdin_poll, _cmds_since_gc
     # USB CDC write before the host opens the port blocks forever and wedges
     # the whole CDC stack (mpremote: "could not enter raw repl", empty VER).
     time.sleep_ms(800)
@@ -610,6 +648,9 @@ def main():
     # ponytail: no boot banner write — host uses CMD_VER; banner blocked CDC
     status("idle")
 
+    gc.collect()
+    gc.disable()  # see GC policy: collections only at gc_point()
+
     try:
         while True:
             try:
@@ -622,6 +663,8 @@ def main():
                 if cmd is None:
                     continue
                 command, payload = cmd
+                _cmds_since_gc += 1
+                gc_point(before_tx=False)  # backstop only; normal point is cmd_tx
                 dispatch(command, payload)
                 led.toggle()
             except GoRepl:
@@ -641,6 +684,7 @@ def main():
     finally:
         # Hand Ctrl-C back to the REPL, otherwise mpremote can never interrupt.
         micropython.kbd_intr(3)
+        gc.enable()  # the REPL / mpremote expect normal automatic GC
 
 
 if __name__ == "__main__":

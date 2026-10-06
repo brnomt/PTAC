@@ -769,7 +769,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.CRC_POLY, 0x1021)
         self.assertEqual(config.CRC_INIT, 0xFFFF)
         self.assertEqual(config.INTERLEAVE_DEPTH, 16)
-        self.assertEqual(config.ARQ_WINDOW_SIZE, 8)
+        self.assertEqual(config.ARQ_WINDOW_SIZE, 16)  # = one block-ACK block (ARQ_ACK_EVERY)
         self.assertEqual(config.ARQ_MAX_RETRIES, 5)
         self.assertEqual(config.LZ4_BLOCK_SIZE, 65536)
 
@@ -2611,8 +2611,11 @@ class TestCard72GapNack(unittest.TestCase):
 
         asyncio.run(run())
         nacks = [f for f in map(ARQFrame.from_bytes, sent) if f.frame_type == FrameType.NACK]
-        self.assertEqual(len(nacks), 1)
-        self.assertEqual(parse_gap_nack(nacks[0].payload), [2, 5])
+        # Block ACK: seq 7 ends a block, so the receiver already NACKs both holes
+        # there; the idle path (min interval 0 in this fixture) may repeat it.
+        self.assertTrue(nacks)
+        for nack in nacks:
+            self.assertEqual(parse_gap_nack(nack.payload), [2, 5])
 
     def test_rx_nack_min_interval_rate_limit(self):
         """Within the min interval a second NACK is suppressed."""
@@ -2813,7 +2816,17 @@ class TestCard72GapNack(unittest.TestCase):
 
         random.seed(72)
         with tempfile.TemporaryDirectory() as tmpdir:
-            a, b = create_loopback_pair(error_rate=0.1, half_duplex=True, latency_ms=2)
+            # Real frame loss: drop 10% of what each side hears.  error_rate
+            # only flips one byte, which RS repairs — the losses this test used
+            # to see were per-frame-ACK collisions, which block ACK removed.
+            a, b = create_loopback_pair(half_duplex=True, latency_ms=2)
+            for r in (a, b):
+                async def lossy(timeout_ms=2000, _o=r.receive):
+                    while True:
+                        pkt = await _o(timeout_ms=timeout_ms)
+                        if random.random() >= 0.1:
+                            return pkt
+                r.receive = lossy
             tx = ptac_main.PTACNode(radio=a, db_path=":memory:", compression="none", receive_dir=tmpdir)
             rx = ptac_main.PTACNode(radio=b, db_path=":memory:", compression="none", receive_dir=tmpdir)
             content = os.urandom(3000)

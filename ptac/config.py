@@ -56,7 +56,10 @@ LINK_ENVELOPE_BYTES = 3             # [SOH:1][len:2] wire envelope
 # Transport Layer (ARQ Selective Repeat)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-ARQ_WINDOW_SIZE = 8                 # Sliding window size (frames)
+ARQ_WINDOW_SIZE = 16                # Sliding window size (frames)
+# Block ACK: the receiver answers once per this many DATA frames (plus the last
+# frame, repairs, and stream pauses).  1 = ACK every frame (pre-0.6 behaviour).
+ARQ_ACK_EVERY = 16
 ARQ_MAX_RETRIES = 5                 # Max retransmission attempts per frame
 ARQ_ACK_TIMEOUT_MS = 2000           # Initial ACK timeout (ms) — adapted by EWMA
 ARQ_SESSION_TIMEOUT_S = 300         # Global ARQ session timeout (BUG-13)

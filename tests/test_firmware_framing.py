@@ -75,6 +75,11 @@ class FakeCDC:
     # device side
     def read(self, n):
         self.check_kbd()
+        # Real stdin blocks until the bytes arrive: hand over the rest of a
+        # frame the host already sent (split across USB packets).  Bytes that
+        # will never come are still the hang this fake exists to catch.
+        while n > len(self.rx) and _H["script"] and _H["script"][0]:
+            self.feed(_H["script"][0].pop(0))
         if n > len(self.rx):
             raise _Wedged(
                 f"read({n}) with only {len(self.rx)} byte(s) buffered: "
@@ -339,13 +344,40 @@ class FirmwareFramingTest(unittest.TestCase):
         self.assertIn(b"out of range", payload)
 
     def test_stalled_frame_is_dropped_whole(self):
-        """A header with no payload behind it must time out, not half-parse."""
-        self.cdc.interrupt_char = -1
+        """UART: a header with no payload behind it times out, not half-parse.
+
+        (USB-CDC reads the payload in one read(n) since 0.6.0 — see
+        test_cdc_payload_is_read_in_one_call.)
+        """
+        uart = self._use_uart()
         _H["script"] = [[_frame(self.fw.CMD_TX, b"xyz")[:3]]]  # header only
 
         self.assertIsNone(self.fw.read_command(timeout_ms=50))
-        self.assertEqual(self.cdc.frames(), [])
-        self.assertEqual(len(self.cdc.rx), 0, "partial frame left to desync the next")
+        self.assertEqual(uart.frames(), [])
+        self.assertEqual(len(uart.rx), 0, "partial frame left to desync the next")
+
+    def test_cdc_payload_is_read_in_one_call(self):
+        """0.6.0: one read(n) for the payload, not poll+read(1) per byte.
+
+        Per byte it measured 126 µs — 31 ms of a 245 B DATA frame, the largest
+        cost of a frame.  The length is validated first, so read(n) can only
+        wait for bytes the host is already sending.
+        """
+        self.cdc.interrupt_char = -1
+        reads = []
+        real_read = self.cdc.read
+
+        def spy(n):
+            reads.append(n)
+            return real_read(n)
+
+        self.cdc.read = spy
+        payload = bytes(range(245))
+        _H["script"] = [[_frame(self.fw.CMD_ECHO, payload)]]
+
+        cmd, body = self.fw.read_command(timeout_ms=50)
+        self.assertEqual(body, payload)
+        self.assertEqual(reads, [1, 1, 1, 245])  # header byte-by-byte, payload once
 
     def test_echo_returns_payload_verbatim(self):
         """CMD_ECHO is the host<->Pico BER probe: every byte must come back."""
