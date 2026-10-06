@@ -1868,6 +1868,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--log-file", type=str, default="",
         help="Log to file in addition to stdout",
     )
+    parser.add_argument(
+        "--tui", action="store_true",
+        help="Use the terminal UI launcher (default with no subcommand: the GUI)",
+    )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -1962,6 +1966,30 @@ def build_parser() -> argparse.ArgumentParser:
 #  Entry Point
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _choose_launcher(args) -> Optional[dict]:
+    """Pick the configuration UI and return its launch dict (card #78).
+
+    ``--tui`` forces the terminal launcher (``ptac.tui.run_tui``); otherwise the
+    Tkinter GUI (``ptac.gui.run_gui``) is used and falls back to the TUI when Tk
+    is missing or cannot open a display.  Either way the returned dict is fed to
+    the *same* ``cmd_*`` dispatch below — one execution path, two front-ends.
+    """
+    if getattr(args, "tui", False):
+        from ptac.tui import run_tui
+        return run_tui()
+    try:
+        from ptac.gui import gui_available, run_gui
+        if gui_available():
+            try:
+                return run_gui()
+            except Exception as exc:  # noqa: BLE001 — no display / Tcl error
+                logger.warning("GUI no disponible (%s) — usando la TUI (--tui)", exc)
+    except Exception as exc:  # noqa: BLE001 — Tk missing or broken
+        logger.warning("GUI no disponible (%s) — usando la TUI (--tui)", exc)
+    from ptac.tui import run_tui
+    return run_tui()
+
+
 def main() -> int:
     """CLI entry point."""
     # BUG-32: load the YAML config BEFORE building the parser, so argparse
@@ -1988,17 +2016,29 @@ def main() -> int:
 
     if not args.command:
         try:
-            from ptac.tui import run_tui
-            tui_args = run_tui()
-            if not tui_args:
-                return 0
-            
-            # Update args namespace with TUI results
-            for k, v in tui_args.items():
-                setattr(args, k, v)
+            launch = _choose_launcher(args)
         except ImportError:
+            # Neither the GUI nor the TUI could be imported — just show help.
             parser.print_help()
             return 0
+        if not launch:
+            return 0
+
+        # Same Namespace the TUI fills in: one execution path for both UIs.
+        for k, v in launch.items():
+            setattr(args, k, v)
+
+        # --config / --log-level / --log-file are consumed before the launcher
+        # runs, so re-apply them if the chosen UI changed them (GUI advanced tab).
+        if launch.get("config"):
+            try:
+                load_config(launch["config"])
+            except Exception as e:
+                print(f"Error loading config: {e}", file=sys.stderr)
+                return 1
+        if launch.get("log_level") or launch.get("log_file"):
+            setup_logging(level=launch.get("log_level") or args.log_level,
+                          log_file=launch.get("log_file") or args.log_file)
 
     # Dispatch
     if args.command == "send":

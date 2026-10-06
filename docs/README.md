@@ -38,7 +38,8 @@ docs/
 │   ├── compliance_and_legal.md     # Chilean RF regulatory framework & "Authenticity without Obfuscation"
 │   ├── testing_and_qa.md           # 4-level test strategy, LoopbackRadio simulator, Pytest suite
 │   ├── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
-│   └── telemetry.md                # Live telemetry: JSONL schema, ANSI panel, non-invasive integration
+│   ├── telemetry.md                # Live telemetry: JSONL schema, ANSI panel, non-invasive integration
+│   └── ui_launcher.md              # Operator launcher: TUI vs GUI routing, basic/advanced modes (card #78)
 │
 └── assets/
     └── slides/                     # Technical presentation decks (PPTX/PDF) and generation scripts

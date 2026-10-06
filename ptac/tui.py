@@ -18,6 +18,13 @@ _PERSISTED_KEYS = [
     "command", "file", "output_dir", "peer", "callsign", "port", "baudrate",
     "loopback", "timeout", "compression", "hmac_key", "db",
     "skip_syn", "no_size_limit",
+    # Advanced keys the Tkinter launcher (ptac/gui.py, card #78) exposes.
+    # Shared here so both front-ends persist to one schema; the TUI simply
+    # ignores the ones it has no widget for.
+    "station", "loopback_port", "metrics_dir", "reply_guard_ms",
+    "telemetry_file", "telemetry_interval_ms", "no_telemetry",
+    "log_level", "log_file", "config",
+    "size", "error_rate", "ber", "burst_errors", "latency", "half_duplex",
 ]
 
 
