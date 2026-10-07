@@ -3980,3 +3980,126 @@ class TestBug48ChunksEst(unittest.TestCase):
             self.assertIn("65536", str(cm.exception))
         finally:
             node.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-44: every transfer exit path closes the session (card #83)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug44SessionAlwaysClosed(unittest.TestCase):
+    """Only ARQMaxRetriesError used to close the session; any other failure
+    (ARQTimeoutError, a disk error while promoting the RX file, …) left it
+    stuck in "transferring" with ended_at NULL forever."""
+
+    def _pair(self, tmpdir):
+        import functools
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import SelectiveRepeatARQ
+        radio_tx, radio_rx = create_loopback_pair()
+        kw = dict(db_path=":memory:", skip_syn=True, meta_max_retries=3,
+                  meta_ack_timeout=0.3, receive_dir=tmpdir)
+        node_tx = ptac_main.PTACNode(radio=radio_tx, **kw)
+        node_rx = ptac_main.PTACNode(radio=radio_rx, **kw)
+        # Fail fast on a withheld FILE_ACK instead of the 5 x 4 s production budget.
+        node_tx._SelectiveRepeatARQ = functools.partial(
+            SelectiveRepeatARQ, ack_timeout=0.2, file_end_max_retries=2,
+        )
+        return node_tx, node_rx, radio_tx, radio_rx
+
+    @staticmethod
+    def _rows(node):
+        return [(r["status"], r["ended_at"])
+                for r in node.session_mgr._query("SELECT status, ended_at FROM sessions")]
+
+    def _src(self, tmpdir, content):
+        src = os.path.join(tmpdir, "bug44.bin")
+        with open(src, "wb") as f:
+            f.write(content)
+        return src
+
+    def _transfer(self, node_tx, node_rx, radio_tx, radio_rx, src, out_dir):
+        async def run():
+            await radio_tx.initialize()
+            await radio_rx.initialize()
+            return await asyncio.gather(
+                node_tx.send_file(src),
+                node_rx.receive_file(output_dir=out_dir, timeout_s=15.0),
+                return_exceptions=True,
+            )
+        return asyncio.run(run())
+
+    def test_arq_timeout_marks_tx_session_failed(self):
+        from ptac.exceptions import ARQTimeoutError
+
+        class TimingOutARQ:
+            def __init__(self, **kw):
+                pass
+
+            async def send(self, *a, **kw):
+                raise ARQTimeoutError("forced")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, node_rx, _, _ = self._pair(tmpdir)
+            node_rx.close()
+
+            async def meta_acked(*a):
+                return 0
+
+            node_tx._send_file_meta = meta_acked
+            node_tx._SelectiveRepeatARQ = TimingOutARQ
+            try:
+                with self.assertRaises(ARQTimeoutError):
+                    asyncio.run(node_tx.send_file(self._src(tmpdir, b"x" * 512)))
+                rows = self._rows(node_tx)
+            finally:
+                node_tx.close()
+            self.assertEqual(len(rows), 1, rows)
+            self.assertEqual(rows[0][0], "failed")
+            self.assertIsNotNone(rows[0][1])
+
+    def test_rx_promotion_failure_still_closes_session(self):
+        import ptac.app.file_transfer as ft
+
+        def disk_full(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, node_rx, radio_tx, radio_rx = self._pair(tmpdir)
+            src = self._src(tmpdir, os.urandom(1024))
+            orig = ft.promote_unique
+            try:
+                ft.promote_unique = disk_full
+                tx_res, rx_res = self._transfer(
+                    node_tx, node_rx, radio_tx, radio_rx, src, os.path.join(tmpdir, "out"))
+                rx_rows, tx_rows = self._rows(node_rx), self._rows(node_tx)
+            finally:
+                ft.promote_unique = orig
+                node_tx.close()
+                node_rx.close()
+            self.assertIsInstance(rx_res, OSError)
+            self.assertIsInstance(tx_res, Exception)  # no FILE_ACK for an unsaved file
+            for rows in (rx_rows, tx_rows):
+                self.assertEqual(len(rows), 1, rows)
+                self.assertEqual(rows[0][0], "failed")
+                self.assertIsNotNone(rows[0][1])
+
+    def test_happy_path_ends_completed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            node_tx, node_rx, radio_tx, radio_rx = self._pair(tmpdir)
+            content = os.urandom(1024)
+            src = self._src(tmpdir, content)
+            out_dir = os.path.join(tmpdir, "out")
+            try:
+                tx_res, rx_res = self._transfer(node_tx, node_rx, radio_tx, radio_rx, src, out_dir)
+                rx_rows, tx_rows = self._rows(node_rx), self._rows(node_tx)
+            finally:
+                node_tx.close()
+                node_rx.close()
+            self.assertNotIsInstance(tx_res, BaseException, tx_res)
+            with open(rx_res, "rb") as f:
+                self.assertEqual(f.read(), content)
+            for rows in (rx_rows, tx_rows):
+                self.assertEqual(len(rows), 1, rows)
+                self.assertEqual(rows[0][0], "completed")
+                self.assertIsNotNone(rows[0][1])

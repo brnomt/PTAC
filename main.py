@@ -377,249 +377,252 @@ class PTACNode:
         # ── 4. Create session + canonical metadata (schema v1.1) ──
         session_id = self._generate_session_id()
         session = self.session_mgr.create_session(session_id, peer_address)
-        self.session_mgr.update_session(
-            session_id,
-            file_name=file_name,
-            file_size=file_size,
-            file_hash=file_hash,
-            status="transferring",
-        )
-
-        # Canonical keys: f=name, s=original size, c=compressed size,
-        # h=FULL 64-hex SHA-256 (BUG-03 — exact end-to-end verification).
-        # The session id travels in the ARQ frame header, not the JSON.
-        metadata: dict = {"f": "", "s": file_size, "c": len(compressed), "h": file_hash}
-        if self.hmac_key:
-            hmac_tag = compute_hmac(original_data, self.hmac_key)
-            metadata["m"] = hmac_tag.hex()
-            logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
-
-        # Fit the metadata JSON into a single ARQ payload budget by
-        # truncating the *filename* (never the hash).  BUG-33: the budget is
-        # in bytes but the filename is UTF-8 — a non-ASCII name (ñ, tildes,
-        # emoji) costs >1 byte/char, so truncate by encoded bytes, not chars,
-        # and serialise with ensure_ascii=False so the name travels as compact
-        # UTF-8 instead of 6-byte \uXXXX escapes.  json.loads on the RX decodes
-        # both forms identically.
-        def _dump(meta: dict) -> bytes:
-            return json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-        # Optional "o" (origin): this station's name, so the receiver can record
-        # who sent the file — the only identity it has; the wire carries none.
-        # Best effort: dropped if it would leave the filename < 16 bytes.
-        if station:
-            o = station.encode("utf-8")[:16].decode("utf-8", errors="ignore")
-            if cfg.PAYLOAD_MAX_SIZE - len(_dump({**metadata, "o": o})) >= 16:
-                metadata["o"] = o
-            else:
-                logger.info("Station name not sent: no room left in FILE_META")
-        base_len = len(_dump(metadata))
-        max_name_bytes = cfg.PAYLOAD_MAX_SIZE - base_len
-        if max_name_bytes < 8:
-            raise ValueError(
-                f"Metadata does not fit one ARQ payload ({cfg.PAYLOAD_MAX_SIZE} B): "
-                f"only {max_name_bytes} B left for filename"
+        ok = False
+        try:
+            self.session_mgr.update_session(
+                session_id,
+                file_name=file_name,
+                file_size=file_size,
+                file_hash=file_hash,
+                status="transferring",
             )
-        # Fit the name into that budget while KEEPING the extension: a plain
-        # tail cut eats ".mp3"/".pdf" and the receiver saves an untyped file,
-        # forcing the operator to rename it by hand.
-        from ptac.app.file_transfer import fit_filename
-        # BUG-42: budget on the *serialised* length, never on raw bytes —
-        # json.dumps escapes (" → \", \ → \\, control → \n / \u00XX), so one
-        # name byte can cost up to 6 wire bytes and the raw-byte budget used to
-        # overflow the payload.  max_name_bytes is only the 1:1 upper bound, so
-        # shrink the name until the real dump fits (fit_filename still cuts on
-        # UTF-8 boundaries and keeps the extension).
-        name_fit = fit_filename(file_name, max_name_bytes)
-        while max_name_bytes > 1 and len(_dump({**metadata, "f": name_fit})) > cfg.PAYLOAD_MAX_SIZE:
-            max_name_bytes -= 1
+
+            # Canonical keys: f=name, s=original size, c=compressed size,
+            # h=FULL 64-hex SHA-256 (BUG-03 — exact end-to-end verification).
+            # The session id travels in the ARQ frame header, not the JSON.
+            metadata: dict = {"f": "", "s": file_size, "c": len(compressed), "h": file_hash}
+            if self.hmac_key:
+                hmac_tag = compute_hmac(original_data, self.hmac_key)
+                metadata["m"] = hmac_tag.hex()
+                logger.info("HMAC-SHA256/64 tag: %s", hmac_tag.hex())
+
+            # Fit the metadata JSON into a single ARQ payload budget by
+            # truncating the *filename* (never the hash).  BUG-33: the budget is
+            # in bytes but the filename is UTF-8 — a non-ASCII name (ñ, tildes,
+            # emoji) costs >1 byte/char, so truncate by encoded bytes, not chars,
+            # and serialise with ensure_ascii=False so the name travels as compact
+            # UTF-8 instead of 6-byte \uXXXX escapes.  json.loads on the RX decodes
+            # both forms identically.
+            def _dump(meta: dict) -> bytes:
+                return json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+            # Optional "o" (origin): this station's name, so the receiver can record
+            # who sent the file — the only identity it has; the wire carries none.
+            # Best effort: dropped if it would leave the filename < 16 bytes.
+            if station:
+                o = station.encode("utf-8")[:16].decode("utf-8", errors="ignore")
+                if cfg.PAYLOAD_MAX_SIZE - len(_dump({**metadata, "o": o})) >= 16:
+                    metadata["o"] = o
+                else:
+                    logger.info("Station name not sent: no room left in FILE_META")
+            base_len = len(_dump(metadata))
+            max_name_bytes = cfg.PAYLOAD_MAX_SIZE - base_len
+            if max_name_bytes < 8:
+                raise ValueError(
+                    f"Metadata does not fit one ARQ payload ({cfg.PAYLOAD_MAX_SIZE} B): "
+                    f"only {max_name_bytes} B left for filename"
+                )
+            # Fit the name into that budget while KEEPING the extension: a plain
+            # tail cut eats ".mp3"/".pdf" and the receiver saves an untyped file,
+            # forcing the operator to rename it by hand.
+            from ptac.app.file_transfer import fit_filename
+            # BUG-42: budget on the *serialised* length, never on raw bytes —
+            # json.dumps escapes (" → \", \ → \\, control → \n / \u00XX), so one
+            # name byte can cost up to 6 wire bytes and the raw-byte budget used to
+            # overflow the payload.  max_name_bytes is only the 1:1 upper bound, so
+            # shrink the name until the real dump fits (fit_filename still cuts on
+            # UTF-8 boundaries and keeps the extension).
             name_fit = fit_filename(file_name, max_name_bytes)
-        metadata["f"] = name_fit
-        meta_bytes = _dump(metadata)
-        # Belt-and-suspenders: the serialised budget above should already
-        # guarantee this, but never emit a frame that would blow up encode_for_tx.
-        if len(meta_bytes) > cfg.PAYLOAD_MAX_SIZE:
-            raise ValueError(
-                f"Metadata JSON is {len(meta_bytes)} B > payload budget "
-                f"{cfg.PAYLOAD_MAX_SIZE} B after truncation"
-            )
+            while max_name_bytes > 1 and len(_dump({**metadata, "f": name_fit})) > cfg.PAYLOAD_MAX_SIZE:
+                max_name_bytes -= 1
+                name_fit = fit_filename(file_name, max_name_bytes)
+            metadata["f"] = name_fit
+            meta_bytes = _dump(metadata)
+            # Belt-and-suspenders: the serialised budget above should already
+            # guarantee this, but never emit a frame that would blow up encode_for_tx.
+            if len(meta_bytes) > cfg.PAYLOAD_MAX_SIZE:
+                raise ValueError(
+                    f"Metadata JSON is {len(meta_bytes)} B > payload budget "
+                    f"{cfg.PAYLOAD_MAX_SIZE} B after truncation"
+                )
 
-        # ── 6. Send SESSION_OPEN (SYN) — omitted in simplex mode ──
-        if self.skip_syn:
-            logger.warning(
-                "SIMPLEX mode (--skip-syn): no SYN/SYN-ACK handshake — "
-                "multi-sender collisions are NOT detected"
-            )
-        else:
-            syn_frame = self._ARQFrame(
-                frame_type=FrameType.SESSION_OPEN,
+            # ── 6. Send SESSION_OPEN (SYN) — omitted in simplex mode ──
+            if self.skip_syn:
+                logger.warning(
+                    "SIMPLEX mode (--skip-syn): no SYN/SYN-ACK handshake — "
+                    "multi-sender collisions are NOT detected"
+                )
+            else:
+                syn_frame = self._ARQFrame(
+                    frame_type=FrameType.SESSION_OPEN,
+                    seq=0,
+                    payload=session_id.encode("utf-8")[:32],
+                    session_id=session_id,
+                )
+                # Retransmit the SYN like every other handshake frame.  It used to be
+                # sent exactly once while FILE_META got 5 attempts, so a single lost
+                # SYN sank the whole transfer — and the receiver only accepts
+                # SESSION_OPEN in its first phase, so it then sat waiting while the
+                # sender pushed FILE_META at it. Observed on real hardware.
+                syn_ack_ok = False
+                heard_bad = heard_other = 0  # tells "link silent" from "heard garbage"
+                for attempt in range(1, cfg.ARQ_MAX_RETRIES + 1):
+                    await self._send_link_frame(syn_frame)
+                    logger.info(
+                        "SYN sent (session=%s…, attempt %d/%d)",
+                        session_id[:16], attempt, cfg.ARQ_MAX_RETRIES,
+                    )
+
+                    # Wait for SYN-ACK (corrupted frames are treated as loss, never
+                    # fatal).  BUG-23: only an ACK carrying *our* session id and the
+                    # SYN-ACK payload qualifies — a foreign pair sharing the
+                    # frequency must not be able to complete (or confuse) our
+                    # handshake.
+                    syn_deadline = time.monotonic() + 2.0
+                    while not syn_ack_ok:
+                        remaining_ms = int((syn_deadline - time.monotonic()) * 1000)
+                        if remaining_ms <= 0:
+                            break
+                        try:
+                            syn_ack = await self._receive_link_frame(timeout_ms=remaining_ms)
+                        except RadioTimeoutError:
+                            break
+                        except (LinkError, TransportError) as exc:
+                            heard_bad += 1
+                            logger.info("Undecodable frame while awaiting SYN-ACK: %s", exc)
+                            continue
+                        if (
+                            syn_ack.frame_type == FrameType.ACK
+                            and syn_ack.session_id == session_id
+                            and syn_ack.payload == b"SYN-ACK"
+                        ):
+                            syn_ack_ok = True
+                        else:
+                            heard_other += 1
+                            logger.info(
+                                "Ignoring %s while awaiting SYN-ACK (session=%s…)",
+                                syn_ack.frame_type.name, syn_ack.session_id[:16],
+                            )
+                    if syn_ack_ok:
+                        break
+                    logger.warning(
+                        "SYN attempt %d/%d not acknowledged — retransmitting",
+                        attempt, cfg.ARQ_MAX_RETRIES,
+                    )
+                if syn_ack_ok:
+                    logger.info("SYN-ACK received")
+                else:
+                    logger.warning(
+                        "SYN-ACK timeout — proceeding anyway (simplex mode). Heard %d "
+                        "undecodable + %d unrelated frame(s)%s", heard_bad, heard_other,
+                        " — link silent: is RX running, same frequency/FREQOFF "
+                        "calibration, same PTAC version?" if not heard_bad + heard_other else "",
+                    )
+
+            # ── 7. Send FILE_META (handshake — BUG-31) ──
+            meta_frame = self._ARQFrame(
+                frame_type=FrameType.FILE_META,
                 seq=0,
-                payload=session_id.encode("utf-8")[:32],
+                payload=meta_bytes,
                 session_id=session_id,
             )
-            # Retransmit the SYN like every other handshake frame.  It used to be
-            # sent exactly once while FILE_META got 5 attempts, so a single lost
-            # SYN sank the whole transfer — and the receiver only accepts
-            # SESSION_OPEN in its first phase, so it then sat waiting while the
-            # sender pushed FILE_META at it. Observed on real hardware.
-            syn_ack_ok = False
-            heard_bad = heard_other = 0  # tells "link silent" from "heard garbage"
-            for attempt in range(1, cfg.ARQ_MAX_RETRIES + 1):
-                await self._send_link_frame(syn_frame)
+            resume_from = await self._send_file_meta(meta_frame, session_id)
+            logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
+
+            # ── 8. Fragment and send ──
+            chunks = self.flow_ctrl.fragment(compressed, max_payload=cfg.PAYLOAD_MAX_SIZE)
+            total_chunks = len(chunks)
+            logger.info("Fragmented into %d chunks (≤%d bytes each)", total_chunks, cfg.PAYLOAD_MAX_SIZE)
+
+            frames_sent = 0
+            frames_acked = 0
+            frames_retransmitted = 0
+            nacks_received = 0
+            bytes_sent = len(meta_bytes)
+
+            # Send chunks with ARQ
+            arq = self._SelectiveRepeatARQ(
+                send_callback=self._radio_send,
+                recv_callback=self._radio_recv,
+                on_progress=on_progress,
+            )
+            self.active_arq = arq  # read by the TX dashboard for live counters
+
+            try:
+                if resume_from:
+                    logger.info("Receiver already holds chunks 0..%d — resuming at %d/%d",
+                                resume_from - 1, resume_from, total_chunks)
+                await arq.send(chunks, session_id=session_id, start_seq=resume_from)
                 logger.info(
-                    "SYN sent (session=%s…, attempt %d/%d)",
-                    session_id[:16], attempt, cfg.ARQ_MAX_RETRIES,
+                    "FILE_ACK received — RX confirmed SHA-256 (ACK delayed "
+                    "until hash match; BUG-38)"
                 )
+                arq_metrics = arq.get_metrics()
+                frames_sent += arq_metrics["frames_sent"]
+                # Resumed chunks were already on the receiver — not acked by this
+                # session (they made pdr read 15.5 and inflated throughput).
+                frames_acked += arq_metrics["frames_acked"] - resume_from
+                frames_retransmitted += arq_metrics["frames_retransmitted"]
+                nacks_received = arq_metrics.get("nacks_received", 0)
+                foreign_dropped = arq_metrics.get("frames_foreign_dropped", 0)
+            except ARQMaxRetriesError as e:
+                logger.error("ARQ failure: %s", e)
+                raise
 
-                # Wait for SYN-ACK (corrupted frames are treated as loss, never
-                # fatal).  BUG-23: only an ACK carrying *our* session id and the
-                # SYN-ACK payload qualifies — a foreign pair sharing the
-                # frequency must not be able to complete (or confuse) our
-                # handshake.
-                syn_deadline = time.monotonic() + 2.0
-                while not syn_ack_ok:
-                    remaining_ms = int((syn_deadline - time.monotonic()) * 1000)
-                    if remaining_ms <= 0:
-                        break
-                    try:
-                        syn_ack = await self._receive_link_frame(timeout_ms=remaining_ms)
-                    except RadioTimeoutError:
-                        break
-                    except (LinkError, TransportError) as exc:
-                        heard_bad += 1
-                        logger.info("Undecodable frame while awaiting SYN-ACK: %s", exc)
-                        continue
-                    if (
-                        syn_ack.frame_type == FrameType.ACK
-                        and syn_ack.session_id == session_id
-                        and syn_ack.payload == b"SYN-ACK"
-                    ):
-                        syn_ack_ok = True
-                    else:
-                        heard_other += 1
-                        logger.info(
-                            "Ignoring %s while awaiting SYN-ACK (session=%s…)",
-                            syn_ack.frame_type.name, syn_ack.session_id[:16],
-                        )
-                if syn_ack_ok:
-                    break
-                logger.warning(
-                    "SYN attempt %d/%d not acknowledged — retransmitting",
-                    attempt, cfg.ARQ_MAX_RETRIES,
-                )
-            if syn_ack_ok:
-                logger.info("SYN-ACK received")
-            else:
-                logger.warning(
-                    "SYN-ACK timeout — proceeding anyway (simplex mode). Heard %d "
-                    "undecodable + %d unrelated frame(s)%s", heard_bad, heard_other,
-                    " — link silent: is RX running, same frequency/FREQOFF "
-                    "calibration, same PTAC version?" if not heard_bad + heard_other else "",
-                )
+            bytes_sent += sum(len(c) for c in chunks[resume_from:])
 
-        # ── 7. Send FILE_META (handshake — BUG-31) ──
-        meta_frame = self._ARQFrame(
-            frame_type=FrameType.FILE_META,
-            seq=0,
-            payload=meta_bytes,
-            session_id=session_id,
-        )
-        resume_from = await self._send_file_meta(meta_frame, session_id)
-        logger.info("FILE_META sent (%d bytes)", len(meta_bytes))
+            # ── 9. FILE_END already sent by arq.send() ──
+            frames_sent += 1  # META frame only
+            frames_acked += 1
 
-        # ── 8. Fragment and send ──
-        chunks = self.flow_ctrl.fragment(compressed, max_payload=cfg.PAYLOAD_MAX_SIZE)
-        total_chunks = len(chunks)
-        logger.info("Fragmented into %d chunks (≤%d bytes each)", total_chunks, cfg.PAYLOAD_MAX_SIZE)
+            # ── 10. Metrics ──
+            end_time = time.time()
+            duration = end_time - start_time or 1e-6
+            metrics = self._rxq.fill(TransferMetrics(
+                session_id=session_id,
+                frames_sent=frames_sent,
+                frames_acked=frames_acked,
+                frames_retransmitted=frames_retransmitted,
+                nacks_received=nacks_received,
+                frames_foreign_dropped=foreign_dropped,
+                bytes_sent=bytes_sent,
+                bytes_payload=len(original_data),
+                start_time=start_time,
+                end_time=end_time,
+                fer=frames_retransmitted / max(frames_sent, 1),
+                pdr=frames_acked / max(frames_sent, 1),
+                # Only what moved this session: a resume reporting the whole file
+                # over a 37 s tail read 64.8 kbps while the link was crawling.
+                throughput_bps=(len(original_data) * 8 * (total_chunks - resume_from)
+                                / max(total_chunks, 1)) / duration,
+                latency_ms=duration * 1000 / max(total_chunks - resume_from, 1),
+            ))
+            self.session_mgr.save_metrics(metrics)
 
-        frames_sent = 0
-        frames_acked = 0
-        frames_retransmitted = 0
-        nacks_received = 0
-        bytes_sent = len(meta_bytes)
-
-        # Send chunks with ARQ
-        arq = self._SelectiveRepeatARQ(
-            send_callback=self._radio_send,
-            recv_callback=self._radio_recv,
-            on_progress=on_progress,
-        )
-        self.active_arq = arq  # read by the TX dashboard for live counters
-
-        try:
-            if resume_from:
-                logger.info("Receiver already holds chunks 0..%d — resuming at %d/%d",
-                            resume_from - 1, resume_from, total_chunks)
-            await arq.send(chunks, session_id=session_id, start_seq=resume_from)
-            logger.info(
-                "FILE_ACK received — RX confirmed SHA-256 (ACK delayed "
-                "until hash match; BUG-38)"
-            )
-            arq_metrics = arq.get_metrics()
-            frames_sent += arq_metrics["frames_sent"]
-            # Resumed chunks were already on the receiver — not acked by this
-            # session (they made pdr read 15.5 and inflated throughput).
-            frames_acked += arq_metrics["frames_acked"] - resume_from
-            frames_retransmitted += arq_metrics["frames_retransmitted"]
-            nacks_received = arq_metrics.get("nacks_received", 0)
-            foreign_dropped = arq_metrics.get("frames_foreign_dropped", 0)
-        except ARQMaxRetriesError as e:
-            logger.error("ARQ failure: %s", e)
-            self.session_mgr.close_session(session_id, status="failed")
-            raise
-
-        bytes_sent += sum(len(c) for c in chunks[resume_from:])
-
-        # ── 9. FILE_END already sent by arq.send() ──
-        frames_sent += 1  # META frame only
-        frames_acked += 1
-
-        # ── 10. Metrics ──
-        end_time = time.time()
-        duration = end_time - start_time or 1e-6
-        metrics = self._rxq.fill(TransferMetrics(
-            session_id=session_id,
-            frames_sent=frames_sent,
-            frames_acked=frames_acked,
-            frames_retransmitted=frames_retransmitted,
-            nacks_received=nacks_received,
-            frames_foreign_dropped=foreign_dropped,
-            bytes_sent=bytes_sent,
-            bytes_payload=len(original_data),
-            start_time=start_time,
-            end_time=end_time,
-            fer=frames_retransmitted / max(frames_sent, 1),
-            pdr=frames_acked / max(frames_sent, 1),
-            # Only what moved this session: a resume reporting the whole file
-            # over a 37 s tail read 64.8 kbps while the link was crawling.
-            throughput_bps=(len(original_data) * 8 * (total_chunks - resume_from)
-                            / max(total_chunks, 1)) / duration,
-            latency_ms=duration * 1000 / max(total_chunks - resume_from, 1),
-        ))
-        self.session_mgr.save_metrics(metrics)
-        self.session_mgr.close_session(session_id, status="completed")
-
-        # Log transfer summary
-        self.session_mgr.log_frame(
-            session_id, 0, "FILE_META", "TX", f"name={file_name}"
-        )
-        for i in range(total_chunks):
+            # Log transfer summary
             self.session_mgr.log_frame(
-                session_id, i, "FILE_DATA", "TX", f"chunk {i}/{total_chunks}"
+                session_id, 0, "FILE_META", "TX", f"name={file_name}"
             )
-        self.session_mgr.log_frame(
-            session_id, total_chunks, "FILE_END", "TX", "transfer complete"
-        )
+            for i in range(total_chunks):
+                self.session_mgr.log_frame(
+                    session_id, i, "FILE_DATA", "TX", f"chunk {i}/{total_chunks}"
+                )
+            self.session_mgr.log_frame(
+                session_id, total_chunks, "FILE_END", "TX", "transfer complete"
+            )
 
-        logger.info(
-            "TX COMPLETE: %s | %d frames | %.1f kbps | %.1fs",
-            file_name,
-            frames_sent,
-            metrics.throughput_bps / 1000,
-            duration,
-        )
+            logger.info(
+                "TX COMPLETE: %s | %d frames | %.1f kbps | %.1fs",
+                file_name,
+                frames_sent,
+                metrics.throughput_bps / 1000,
+                duration,
+            )
 
-        return metrics
+            ok = True
+            return metrics
+        finally:
+            self.session_mgr.close_session(session_id, status="completed" if ok else "failed")
 
     # ── Receive File ─────────────────────────────────────────────────────
 
@@ -687,326 +690,328 @@ class PTACNode:
 
             self.session_mgr.create_session(session_id, "RF")
 
-        # ── 2. Wait for FILE_META (canonical schema v1.1) ──
-        metadata = None
-        name = size = sha256 = None
-        foreign_pre = 0  # foreign frames dropped before the ARQ phase (card #71)
-        while time.time() < deadline:
-            try:
-                meta_frame = await self._receive_link_frame(timeout_ms=5000)
-            except RadioTimeoutError:
-                continue
-            except (LinkError, TransportError) as exc:
-                logger.info("Undecodable frame while waiting for META: %s", exc)
-                continue
-            # Card #71: a SYN in this phase means the SYN-ACK was lost (same id)
-            # or the TX restarted before sending META (new id).  Answer it either
-            # way; on a new id re-adopt — no data has been accepted yet, so there
-            # is no state to inherit.  Without this the RX stayed bound to a dead
-            # sender's id and dropped the live sender's SYN+META as foreign.
-            # Posture: "last SYN before FILE_META wins"; after META the id is
-            # locked.  A non-forgeable binding needs an RX nonce (card #71 opt. a).
-            if meta_frame.frame_type == FrameType.SESSION_OPEN and not self.skip_syn:
-                new_sid = meta_frame.session_id or meta_frame.payload.decode("utf-8", errors="replace")[:32]
-                if new_sid != session_id:
-                    logger.warning(
-                        "New SYN (session=%s…) before FILE_META — sender restarted; "
-                        "dropping session %s…", new_sid[:16], session_id[:16],
-                    )
-                    self.session_mgr.close_session(session_id, status="failed")
-                    session_id = new_sid
-                    self.session_mgr.create_session(session_id, "RF")
-                await self._send_link_frame(self._ARQFrame(
-                    frame_type=FrameType.ACK, seq=0, payload=b"SYN-ACK", session_id=session_id,
-                ))
-                continue
-            # BUG-23: once a session is bound (via SYN), ignore any frame
-            # that does not carry its id — two pairs may share the channel.
-            if session_id and meta_frame.session_id != session_id:
-                foreign_pre += 1
-                logger.debug(
-                    "Ignoring %s from foreign session while waiting for FILE_META",
-                    meta_frame.frame_type.name,
-                )
-                continue
-            if meta_frame.frame_type != FrameType.FILE_META:
-                # A DATA frame that raced ahead of META — ARQ will retry it
-                logger.debug("Ignoring %s frame while waiting for FILE_META",
-                             meta_frame.frame_type.name)
-                continue
-            try:
-                metadata = json.loads(meta_frame.payload.decode("utf-8"))
-                if not isinstance(metadata, dict):
-                    raise ValueError("metadata is not a JSON object")
-                # BUG-43: "c" is declared by an unauthenticated peer but sizes
-                # the chunk bitmap and every allocation downstream.  Cap it with
-                # the same MAX_FILE_SIZE the TX enforces (_check_size_limit)
-                # before anything is allocated; type() is not isinstance() so a
-                # bool cannot pass as an int.
-                c_val = metadata.get("c")
-                if type(c_val) is not int or not 0 < c_val <= cfg.MAX_FILE_SIZE:
-                    raise MetadataError(
-                        f"Invalid metadata JSON: 'c' must be an integer in "
-                        f"1..{cfg.MAX_FILE_SIZE}, got {c_val!r}"
-                    )
-                # Canonical schema v1.1: f=name, s=size, c=compressed, h=full SHA-256
-                required_keys = {"f": str, "s": int, "c": int, "h": str}
-                for key, expected_type in required_keys.items():
-                    if key not in metadata:
-                        raise ValueError(f"Invalid metadata JSON: missing required key '{key}'")
-                    if not isinstance(metadata[key], expected_type):
-                        raise ValueError(
-                            f"Invalid metadata JSON: key '{key}' has wrong type, "
-                            f"expected {expected_type.__name__}"
-                        )
-                if len(metadata["h"]) != 64:
-                    raise ValueError(
-                        f"Invalid metadata JSON: 'h' must be a full 64-hex SHA-256, "
-                        f"got {len(metadata['h'])} chars"
-                    )
-                int(metadata["h"], 16)  # validate hex
-            except (ValueError, UnicodeDecodeError) as exc:
-                logger.warning("Rejected malformed FILE_META (%s) — waiting for retry", exc)
-                continue
-            name = metadata["f"]
-            size = metadata["s"]
-            sha256 = metadata["h"]
-            # Sender's station name (optional "o"), untrusted: printable only, capped.
-            origin = metadata.get("o")
-            peer = "RF"
-            if isinstance(origin, str):
-                peer = "".join(ch for ch in origin if ch.isprintable()).strip()[:32] or "RF"
-            # Session ID from the ARQ frame header (authoritative), SYN as fallback
-            session_id = meta_frame.session_id or session_id
-            logger.info(
-                "FILE_META: name=%s size=%d compressed=%d sha256=%s…",
-                name, size, metadata["c"], sha256[:16],
-            )
-            # The receiver only learns the file's identity here, so tell the
-            # caller: its dashboard started with placeholders (1 byte, 1 frame)
-            # and used to keep showing them for the whole transfer.
-            if on_meta is not None:
+        ok = False
+        try:
+            # ── 2. Wait for FILE_META (canonical schema v1.1) ──
+            metadata = None
+            name = size = sha256 = None
+            foreign_pre = 0  # foreign frames dropped before the ARQ phase (card #71)
+            while time.time() < deadline:
                 try:
-                    on_meta(
-                        name, size,
-                        (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE,
+                    meta_frame = await self._receive_link_frame(timeout_ms=5000)
+                except RadioTimeoutError:
+                    continue
+                except (LinkError, TransportError) as exc:
+                    logger.info("Undecodable frame while waiting for META: %s", exc)
+                    continue
+                # Card #71: a SYN in this phase means the SYN-ACK was lost (same id)
+                # or the TX restarted before sending META (new id).  Answer it either
+                # way; on a new id re-adopt — no data has been accepted yet, so there
+                # is no state to inherit.  Without this the RX stayed bound to a dead
+                # sender's id and dropped the live sender's SYN+META as foreign.
+                # Posture: "last SYN before FILE_META wins"; after META the id is
+                # locked.  A non-forgeable binding needs an RX nonce (card #71 opt. a).
+                if meta_frame.frame_type == FrameType.SESSION_OPEN and not self.skip_syn:
+                    new_sid = meta_frame.session_id or meta_frame.payload.decode("utf-8", errors="replace")[:32]
+                    if new_sid != session_id:
+                        logger.warning(
+                            "New SYN (session=%s…) before FILE_META — sender restarted; "
+                            "dropping session %s…", new_sid[:16], session_id[:16],
+                        )
+                        self.session_mgr.close_session(session_id, status="failed")
+                        session_id = new_sid
+                        self.session_mgr.create_session(session_id, "RF")
+                    await self._send_link_frame(self._ARQFrame(
+                        frame_type=FrameType.ACK, seq=0, payload=b"SYN-ACK", session_id=session_id,
+                    ))
+                    continue
+                # BUG-23: once a session is bound (via SYN), ignore any frame
+                # that does not carry its id — two pairs may share the channel.
+                if session_id and meta_frame.session_id != session_id:
+                    foreign_pre += 1
+                    logger.debug(
+                        "Ignoring %s from foreign session while waiting for FILE_META",
+                        meta_frame.frame_type.name,
                     )
-                except Exception as exc:  # noqa: BLE001 — UI must never be fatal
-                    logger.debug("on_meta callback failed: %s", exc)
-            if self.skip_syn:
-                # Simplex mode: no SYN arrived, register the session now
-                self.session_mgr.create_session(session_id, "RF")
-            self.session_mgr.update_session(
-                session_id,
-                peer_address=peer,
-                file_name=name,
-                file_size=size,
-                file_hash=sha256,
-                status="transferring",
-            )
-            # ── Card #73 resume: stage by *content*, not by session — the file's
-            # SHA-256 plus its compressed size.  A .part + chunk map left by an
-            # interrupted transfer of the same file is reopened, and the
-            # META-ACK tells the sender to resume after the chunks we hold.
-            # LZ4 is deterministic, so the same file compresses to the same
-            # stream; if it ever did not, the final SHA-256 fails, the map is
-            # dropped and the next attempt starts from 0 — a bad file is never
-            # delivered.
-            expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
-            resumable = True
-            key = f"{sha256.lower()[:32]}-{metadata['c']}"
-            if key in _ACTIVE_STAGING:  # same stream already arriving here
-                key, resumable = session_id, False
-            os.makedirs(output_dir, exist_ok=True)
-            staging_path = os.path.join(output_dir, f"{key}{cfg.STAGING_SUFFIX}")
-            sink = ChunkFileSink(
-                staging_path, final_path="", chunk_size=cfg.PAYLOAD_MAX_SIZE,
-                map_path=staging_path + ".map" if resumable else "",
-                total_chunks=expected_chunks,
-            )
-            _ACTIVE_STAGING.add(key)
-            resume_from = min(sink.resume_from(), expected_chunks)
-            if resume_from:
-                logger.info("Resuming %s at chunk %d/%d (staged in %s)",
-                            name, resume_from, expected_chunks, staging_path)
-            # BUG-31: acknowledge META — the sender retransmits FILE_META
-            # until it sees this, so a lost META (or a lost META-ACK) no
-            # longer kills the transfer.  Duplicates arriving mid-transfer
-            # are re-answered by the ARQ receive loop.
-            meta_ack = self._ARQFrame(
-                frame_type=FrameType.ACK,
-                seq=0,
-                payload=meta_ack_payload(resume_from),
-                session_id=session_id,
-            )
-            await self._send_link_frame(meta_ack)
-            break
-        else:
-            raise PTACError("Timeout waiting for FILE_META")
-
-        # ── 3. Receive DATA frames via ARQ ──
-        arq = self._SelectiveRepeatARQ(
-            send_callback=self._radio_send,
-            recv_callback=self._radio_recv,
-            on_progress=on_progress,
-        )
-        self.active_arq = arq  # live RX dashboard: data phase has started
-        # BUG-22 (RX defence): expected_chunks comes from the compressed size
-        # in FILE_META — a lost FILE_END can no longer sink a complete
-        # transfer.  BUG-23: only accept our session's frames.
-        # BUG-36: --timeout must bound the whole receive session, not just
-        # the handshake.  The DATA phase used to run on its own fixed
-        # 10 s x 50 = 500 s no-progress budget, so a sender dying mid-DATA
-        # was only detected at 500 s even with --timeout 300.  Derive the
-        # budget from the deadline still remaining when DATA starts.
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            self.session_mgr.close_session(session_id, status="failed")
-            sink.abort()
-            _ACTIVE_STAGING.discard(key)
-            raise PTACError(
-                f"Session budget of {timeout_s}s exhausted before DATA phase"
-            )
-        timeout_per_frame = min(10.0, remaining)
-        # ceil() keeps the budget >= remaining (at most one frame-time over).
-        max_consecutive_timeouts = max(
-            1, int(-(-remaining // timeout_per_frame))
-        )
-        # ── 3b. Stage DATA to disk as it arrives (card #73) ──
-        # The sink writes each accepted compressed chunk by seq offset into the
-        # .part (RX RAM bounded by the window) and checkpoints its chunk map,
-        # so a crash or RF cut leaves a resumable .part, never a final file.
-        out_staging = staging_path + ".out"
-        try:
-            await arq.receive(
-                timeout_per_frame=timeout_per_frame,
-                max_consecutive_timeouts=max_consecutive_timeouts,
-                session_id=session_id,
-                expected_total=expected_chunks,
-                defer_file_ack=True,
-                on_chunk=sink.write_chunk,
-                start_seq=resume_from,
-            )
-        except BaseException:
-            # RF cut / dead sender: the .part keeps every chunk accepted so far
-            # (at its seq offset) and the final name is never created.
-            self.session_mgr.close_session(session_id, status="failed")
-            logger.warning("Transfer interrupted — partial data kept in %s "
-                           "(resumable: %s)", staging_path, resumable)
-            raise
-        finally:
-            sink.abort()  # flush+fsync the .part and its map, keep both on disk
-            _ACTIVE_STAGING.discard(key)
-        logger.info("Staged data chunks to %s", staging_path)
-
-        # ── 4-7. Stream-decompress the .part into a second staging file while
-        # hashing (SHA-256 + optional HMAC) in the same pass: RX RAM stays
-        # O(64 KiB) whatever the file size (card #73).  FILE_ACK is deferred
-        # until this succeeds (BUG-38).  On any failure the compressed .part
-        # is kept for inspection, the decompressed staging file is removed and
-        # the final name never appears.
-        sha_ctx = hashlib.sha256()
-        # Whether the *sender* signed, independent of whether we can check it:
-        # an unauthenticated receiver must not silently drop the tag (card #77).
-        peer_signed = bool(metadata.get("m"))
-        hmac_tag_hex = metadata.get("m", "") if self.hmac_key else ""
-        mac_ctx = hmac_module.new(self.hmac_key, digestmod=hashlib.sha256) if hmac_tag_hex else None
-        try:
-            n_out = decompress_file(
-                staging_path, out_staging, self.compression, max_size=size,
-                updaters=(sha_ctx, mac_ctx) if mac_ctx else (sha_ctx,),
-            )
-            logger.info("Decompressed: %d → %d bytes", os.path.getsize(staging_path), n_out)
-
-            # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
-            # Lab KPI: 100% SHA-256 match or the file is discarded (no ≥90%).
-            actual_hash = sha_ctx.hexdigest()
-            if not hmac_module.compare_digest(actual_hash, sha256):
-                logger.warning(
-                    "SHA-256 mismatch — FILE_ACK withheld; TX will not "
-                    "record success (BUG-38). File discarded; %s kept.",
-                    staging_path,
+                    continue
+                if meta_frame.frame_type != FrameType.FILE_META:
+                    # A DATA frame that raced ahead of META — ARQ will retry it
+                    logger.debug("Ignoring %s frame while waiting for FILE_META",
+                                 meta_frame.frame_type.name)
+                    continue
+                try:
+                    metadata = json.loads(meta_frame.payload.decode("utf-8"))
+                    if not isinstance(metadata, dict):
+                        raise ValueError("metadata is not a JSON object")
+                    # BUG-43: "c" is declared by an unauthenticated peer but sizes
+                    # the chunk bitmap and every allocation downstream.  Cap it with
+                    # the same MAX_FILE_SIZE the TX enforces (_check_size_limit)
+                    # before anything is allocated; type() is not isinstance() so a
+                    # bool cannot pass as an int.
+                    c_val = metadata.get("c")
+                    if type(c_val) is not int or not 0 < c_val <= cfg.MAX_FILE_SIZE:
+                        raise MetadataError(
+                            f"Invalid metadata JSON: 'c' must be an integer in "
+                            f"1..{cfg.MAX_FILE_SIZE}, got {c_val!r}"
+                        )
+                    # Canonical schema v1.1: f=name, s=size, c=compressed, h=full SHA-256
+                    required_keys = {"f": str, "s": int, "c": int, "h": str}
+                    for key, expected_type in required_keys.items():
+                        if key not in metadata:
+                            raise ValueError(f"Invalid metadata JSON: missing required key '{key}'")
+                        if not isinstance(metadata[key], expected_type):
+                            raise ValueError(
+                                f"Invalid metadata JSON: key '{key}' has wrong type, "
+                                f"expected {expected_type.__name__}"
+                            )
+                    if len(metadata["h"]) != 64:
+                        raise ValueError(
+                            f"Invalid metadata JSON: 'h' must be a full 64-hex SHA-256, "
+                            f"got {len(metadata['h'])} chars"
+                        )
+                    int(metadata["h"], 16)  # validate hex
+                except (ValueError, UnicodeDecodeError) as exc:
+                    logger.warning("Rejected malformed FILE_META (%s) — waiting for retry", exc)
+                    continue
+                name = metadata["f"]
+                size = metadata["s"]
+                sha256 = metadata["h"]
+                # Sender's station name (optional "o"), untrusted: printable only, capped.
+                origin = metadata.get("o")
+                peer = "RF"
+                if isinstance(origin, str):
+                    peer = "".join(ch for ch in origin if ch.isprintable()).strip()[:32] or "RF"
+                # Session ID from the ARQ frame header (authoritative), SYN as fallback
+                session_id = meta_frame.session_id or session_id
+                logger.info(
+                    "FILE_META: name=%s size=%d compressed=%d sha256=%s…",
+                    name, size, metadata["c"], sha256[:16],
                 )
-                raise IntegrityError(
-                    f"SHA-256 mismatch: expected {sha256[:16]}… "
-                    f"got {actual_hash[:16]}… (Error 0x05)"
+                # The receiver only learns the file's identity here, so tell the
+                # caller: its dashboard started with placeholders (1 byte, 1 frame)
+                # and used to keep showing them for the whole transfer.
+                if on_meta is not None:
+                    try:
+                        on_meta(
+                            name, size,
+                            (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — UI must never be fatal
+                        logger.debug("on_meta callback failed: %s", exc)
+                if self.skip_syn:
+                    # Simplex mode: no SYN arrived, register the session now
+                    self.session_mgr.create_session(session_id, "RF")
+                self.session_mgr.update_session(
+                    session_id,
+                    peer_address=peer,
+                    file_name=name,
+                    file_size=size,
+                    file_hash=sha256,
+                    status="transferring",
                 )
-            logger.info("SHA-256 verified ✓ (full 256-bit equality)")
+                # ── Card #73 resume: stage by *content*, not by session — the file's
+                # SHA-256 plus its compressed size.  A .part + chunk map left by an
+                # interrupted transfer of the same file is reopened, and the
+                # META-ACK tells the sender to resume after the chunks we hold.
+                # LZ4 is deterministic, so the same file compresses to the same
+                # stream; if it ever did not, the final SHA-256 fails, the map is
+                # dropped and the next attempt starts from 0 — a bad file is never
+                # delivered.
+                expected_chunks = (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
+                resumable = True
+                key = f"{sha256.lower()[:32]}-{metadata['c']}"
+                if key in _ACTIVE_STAGING:  # same stream already arriving here
+                    key, resumable = session_id, False
+                os.makedirs(output_dir, exist_ok=True)
+                staging_path = os.path.join(output_dir, f"{key}{cfg.STAGING_SUFFIX}")
+                sink = ChunkFileSink(
+                    staging_path, final_path="", chunk_size=cfg.PAYLOAD_MAX_SIZE,
+                    map_path=staging_path + ".map" if resumable else "",
+                    total_chunks=expected_chunks,
+                )
+                _ACTIVE_STAGING.add(key)
+                resume_from = min(sink.resume_from(), expected_chunks)
+                if resume_from:
+                    logger.info("Resuming %s at chunk %d/%d (staged in %s)",
+                                name, resume_from, expected_chunks, staging_path)
+                # BUG-31: acknowledge META — the sender retransmits FILE_META
+                # until it sees this, so a lost META (or a lost META-ACK) no
+                # longer kills the transfer.  Duplicates arriving mid-transfer
+                # are re-answered by the ARQ receive loop.
+                meta_ack = self._ARQFrame(
+                    frame_type=FrameType.ACK,
+                    seq=0,
+                    payload=meta_ack_payload(resume_from),
+                    session_id=session_id,
+                )
+                await self._send_link_frame(meta_ack)
+                break
+            else:
+                raise PTACError("Timeout waiting for FILE_META")
 
-            # ── 7. HMAC verification (optional) ──
-            if self.hmac_key and not hmac_tag_hex:
-                logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
-            elif peer_signed and not self.hmac_key:
-                # Mirror of the case above: the sender authenticated but we cannot
-                # prove it. The file is still accepted (SHA-256 governs acceptance),
-                # but the operator must know the sender is NOT authenticated.
-                logger.warning(
-                    "Sender signed this transfer (HMAC tag present) but this node "
-                    "has no HMAC key — tag ignored, sender NOT authenticated"
+            # ── 3. Receive DATA frames via ARQ ──
+            arq = self._SelectiveRepeatARQ(
+                send_callback=self._radio_send,
+                recv_callback=self._radio_recv,
+                on_progress=on_progress,
+            )
+            self.active_arq = arq  # live RX dashboard: data phase has started
+            # BUG-22 (RX defence): expected_chunks comes from the compressed size
+            # in FILE_META — a lost FILE_END can no longer sink a complete
+            # transfer.  BUG-23: only accept our session's frames.
+            # BUG-36: --timeout must bound the whole receive session, not just
+            # the handshake.  The DATA phase used to run on its own fixed
+            # 10 s x 50 = 500 s no-progress budget, so a sender dying mid-DATA
+            # was only detected at 500 s even with --timeout 300.  Derive the
+            # budget from the deadline still remaining when DATA starts.
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                sink.abort()
+                _ACTIVE_STAGING.discard(key)
+                raise PTACError(
+                    f"Session budget of {timeout_s}s exhausted before DATA phase"
                 )
-            elif mac_ctx is not None:
-                if hmac_module.compare_digest(mac_ctx.digest()[:8], bytes.fromhex(hmac_tag_hex)):
-                    logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
-                else:
+            timeout_per_frame = min(10.0, remaining)
+            # ceil() keeps the budget >= remaining (at most one frame-time over).
+            max_consecutive_timeouts = max(
+                1, int(-(-remaining // timeout_per_frame))
+            )
+            # ── 3b. Stage DATA to disk as it arrives (card #73) ──
+            # The sink writes each accepted compressed chunk by seq offset into the
+            # .part (RX RAM bounded by the window) and checkpoints its chunk map,
+            # so a crash or RF cut leaves a resumable .part, never a final file.
+            out_staging = staging_path + ".out"
+            try:
+                await arq.receive(
+                    timeout_per_frame=timeout_per_frame,
+                    max_consecutive_timeouts=max_consecutive_timeouts,
+                    session_id=session_id,
+                    expected_total=expected_chunks,
+                    defer_file_ack=True,
+                    on_chunk=sink.write_chunk,
+                    start_seq=resume_from,
+                )
+            except BaseException:
+                # RF cut / dead sender: the .part keeps every chunk accepted so far
+                # (at its seq offset) and the final name is never created.
+                logger.warning("Transfer interrupted — partial data kept in %s "
+                               "(resumable: %s)", staging_path, resumable)
+                raise
+            finally:
+                sink.abort()  # flush+fsync the .part and its map, keep both on disk
+                _ACTIVE_STAGING.discard(key)
+            logger.info("Staged data chunks to %s", staging_path)
+
+            # ── 4-7. Stream-decompress the .part into a second staging file while
+            # hashing (SHA-256 + optional HMAC) in the same pass: RX RAM stays
+            # O(64 KiB) whatever the file size (card #73).  FILE_ACK is deferred
+            # until this succeeds (BUG-38).  On any failure the compressed .part
+            # is kept for inspection, the decompressed staging file is removed and
+            # the final name never appears.
+            sha_ctx = hashlib.sha256()
+            # Whether the *sender* signed, independent of whether we can check it:
+            # an unauthenticated receiver must not silently drop the tag (card #77).
+            peer_signed = bool(metadata.get("m"))
+            hmac_tag_hex = metadata.get("m", "") if self.hmac_key else ""
+            mac_ctx = hmac_module.new(self.hmac_key, digestmod=hashlib.sha256) if hmac_tag_hex else None
+            try:
+                n_out = decompress_file(
+                    staging_path, out_staging, self.compression, max_size=size,
+                    updaters=(sha_ctx, mac_ctx) if mac_ctx else (sha_ctx,),
+                )
+                logger.info("Decompressed: %d → %d bytes", os.path.getsize(staging_path), n_out)
+
+                # ── 6. Verify SHA-256 (BUG-03: full 64-hex, exact equality) ──
+                # Lab KPI: 100% SHA-256 match or the file is discarded (no ≥90%).
+                actual_hash = sha_ctx.hexdigest()
+                if not hmac_module.compare_digest(actual_hash, sha256):
                     logger.warning(
-                        "HMAC mismatch — FILE_ACK withheld; file discarded; %s kept.",
+                        "SHA-256 mismatch — FILE_ACK withheld; TX will not "
+                        "record success (BUG-38). File discarded; %s kept.",
                         staging_path,
                     )
                     raise IntegrityError(
-                        "HMAC-SHA256/64 verification FAILED — "
-                        "sender authenticity cannot be confirmed (Error 0x06)"
+                        f"SHA-256 mismatch: expected {sha256[:16]}… "
+                        f"got {actual_hash[:16]}… (Error 0x05)"
                     )
-        except BaseException:
-            self.session_mgr.close_session(session_id, status="failed")
-            sink.forget_progress()  # a bad .part must not be resumed from
-            try:
-                os.remove(out_staging)
-            except OSError:
-                pass
-            raise
+                logger.info("SHA-256 verified ✓ (full 256-bit equality)")
 
-        # ── 8. Promote atomically (BUG-09 traversal defence; BUG-27 never
-        # overwrite).  Only now — after integrity passed — does the final name
-        # appear, in one step, so it is never observed half-written. ──
-        outpath = promote_unique(out_staging, output_dir, name)
-        os.remove(staging_path)  # success consumed the compressed .part
-        sink.forget_progress()
-        logger.info("File saved: %s", outpath)
+                # ── 7. HMAC verification (optional) ──
+                if self.hmac_key and not hmac_tag_hex:
+                    logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
+                elif peer_signed and not self.hmac_key:
+                    # Mirror of the case above: the sender authenticated but we cannot
+                    # prove it. The file is still accepted (SHA-256 governs acceptance),
+                    # but the operator must know the sender is NOT authenticated.
+                    logger.warning(
+                        "Sender signed this transfer (HMAC tag present) but this node "
+                        "has no HMAC key — tag ignored, sender NOT authenticated"
+                    )
+                elif mac_ctx is not None:
+                    if hmac_module.compare_digest(mac_ctx.digest()[:8], bytes.fromhex(hmac_tag_hex)):
+                        logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
+                    else:
+                        logger.warning(
+                            "HMAC mismatch — FILE_ACK withheld; file discarded; %s kept.",
+                            staging_path,
+                        )
+                        raise IntegrityError(
+                            "HMAC-SHA256/64 verification FAILED — "
+                            "sender authenticity cannot be confirmed (Error 0x06)"
+                        )
+            except BaseException:
+                sink.forget_progress()  # a bad .part must not be resumed from
+                try:
+                    os.remove(out_staging)
+                except OSError:
+                    pass
+                raise
 
-        # ── 8b. FILE_ACK only after SHA-256 (+ HMAC) and disk write (BUG-38)
-        await arq.acknowledge_file(session_id)
+            # ── 8. Promote atomically (BUG-09 traversal defence; BUG-27 never
+            # overwrite).  Only now — after integrity passed — does the final name
+            # appear, in one step, so it is never observed half-written. ──
+            outpath = promote_unique(out_staging, output_dir, name)
+            os.remove(staging_path)  # success consumed the compressed .part
+            sink.forget_progress()
+            logger.info("File saved: %s", outpath)
 
-        # ── 9. Metrics ──
-        end_time = time.time()
-        duration = end_time - start_time or 1e-6
-        arq_metrics = arq.get_metrics()
-        metrics = self._rxq.fill(TransferMetrics(
-            session_id=session_id,
-            frames_sent=arq_metrics.get("frames_sent", 0),
-            frames_acked=arq_metrics.get("frames_acked", 0),
-            frames_retransmitted=arq_metrics.get("frames_retransmitted", 0),
-            nacks_sent=arq_metrics.get("nacks_sent", 0),
-            nacks_received=arq_metrics.get("nacks_received", 0),
-            frames_foreign_dropped=foreign_pre + arq_metrics.get("frames_foreign_dropped", 0),
-            bytes_sent=0,
-            bytes_payload=n_out,
-            start_time=start_time,
-            end_time=end_time,
-            fer=0.0,
-            pdr=1.0,
-            throughput_bps=(n_out * 8) / duration,
-            latency_ms=duration * 1000 / max(expected_chunks, 1),
-        ))
-        self.session_mgr.save_metrics(metrics)
-        self.session_mgr.close_session(session_id, status="completed")
+            # ── 8b. FILE_ACK only after SHA-256 (+ HMAC) and disk write (BUG-38)
+            await arq.acknowledge_file(session_id)
 
-        logger.info(
-            "RX COMPLETE: %s | %d bytes | %.1f kbps | %.1fs",
-            name, n_out,
-            metrics.throughput_bps / 1000, duration,
-        )
+            # ── 9. Metrics ──
+            end_time = time.time()
+            duration = end_time - start_time or 1e-6
+            arq_metrics = arq.get_metrics()
+            metrics = self._rxq.fill(TransferMetrics(
+                session_id=session_id,
+                frames_sent=arq_metrics.get("frames_sent", 0),
+                frames_acked=arq_metrics.get("frames_acked", 0),
+                frames_retransmitted=arq_metrics.get("frames_retransmitted", 0),
+                nacks_sent=arq_metrics.get("nacks_sent", 0),
+                nacks_received=arq_metrics.get("nacks_received", 0),
+                frames_foreign_dropped=foreign_pre + arq_metrics.get("frames_foreign_dropped", 0),
+                bytes_sent=0,
+                bytes_payload=n_out,
+                start_time=start_time,
+                end_time=end_time,
+                fer=0.0,
+                pdr=1.0,
+                throughput_bps=(n_out * 8) / duration,
+                latency_ms=duration * 1000 / max(expected_chunks, 1),
+            ))
+            self.session_mgr.save_metrics(metrics)
 
-        return outpath
+            logger.info(
+                "RX COMPLETE: %s | %d bytes | %.1f kbps | %.1fs",
+                name, n_out,
+                metrics.throughput_bps / 1000, duration,
+            )
+
+            ok = True
+            return outpath
+        finally:
+            if session_id:
+                self.session_mgr.close_session(session_id, status="completed" if ok else "failed")
 
     # ── Link Layer Wrappers ──────────────────────────────────────────────
 
@@ -1067,7 +1072,6 @@ class PTACNode:
                 "FILE_META attempt %d/%d not acknowledged — retransmitting",
                 attempt + 1, self._meta_max_retries,
             )
-        self.session_mgr.close_session(session_id, status="failed")
         raise TransportError(
             f"FILE_META was not acknowledged after "
             f"{self._meta_max_retries} attempts"
