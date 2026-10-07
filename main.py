@@ -45,6 +45,7 @@ from ptac.config import (
     TransferMetrics,
     generate_default_config,
     load_config,
+    resolve_hmac_key,
 )
 from ptac.exceptions import (
     ARQMaxRetriesError,
@@ -53,6 +54,7 @@ from ptac.exceptions import (
     FECDecodeError,
     IntegrityError,
     LinkError,
+    MetadataError,
     PTACError,
     RadioTimeoutError,
     TransportError,
@@ -422,9 +424,19 @@ class PTACNode:
         # tail cut eats ".mp3"/".pdf" and the receiver saves an untyped file,
         # forcing the operator to rename it by hand.
         from ptac.app.file_transfer import fit_filename
-        metadata["f"] = fit_filename(file_name, max_name_bytes)
+        # BUG-42: budget on the *serialised* length, never on raw bytes —
+        # json.dumps escapes (" → \", \ → \\, control → \n / \u00XX), so one
+        # name byte can cost up to 6 wire bytes and the raw-byte budget used to
+        # overflow the payload.  max_name_bytes is only the 1:1 upper bound, so
+        # shrink the name until the real dump fits (fit_filename still cuts on
+        # UTF-8 boundaries and keeps the extension).
+        name_fit = fit_filename(file_name, max_name_bytes)
+        while max_name_bytes > 1 and len(_dump({**metadata, "f": name_fit})) > cfg.PAYLOAD_MAX_SIZE:
+            max_name_bytes -= 1
+            name_fit = fit_filename(file_name, max_name_bytes)
+        metadata["f"] = name_fit
         meta_bytes = _dump(metadata)
-        # Belt-and-suspenders: the byte-accurate budget above should already
+        # Belt-and-suspenders: the serialised budget above should already
         # guarantee this, but never emit a frame that would blow up encode_for_tx.
         if len(meta_bytes) > cfg.PAYLOAD_MAX_SIZE:
             raise ValueError(
@@ -726,6 +738,17 @@ class PTACNode:
                 metadata = json.loads(meta_frame.payload.decode("utf-8"))
                 if not isinstance(metadata, dict):
                     raise ValueError("metadata is not a JSON object")
+                # BUG-43: "c" is declared by an unauthenticated peer but sizes
+                # the chunk bitmap and every allocation downstream.  Cap it with
+                # the same MAX_FILE_SIZE the TX enforces (_check_size_limit)
+                # before anything is allocated; type() is not isinstance() so a
+                # bool cannot pass as an int.
+                c_val = metadata.get("c")
+                if type(c_val) is not int or not 0 < c_val <= cfg.MAX_FILE_SIZE:
+                    raise MetadataError(
+                        f"Invalid metadata JSON: 'c' must be an integer in "
+                        f"1..{cfg.MAX_FILE_SIZE}, got {c_val!r}"
+                    )
                 # Canonical schema v1.1: f=name, s=size, c=compressed, h=full SHA-256
                 required_keys = {"f": str, "s": int, "c": int, "h": str}
                 for key, expected_type in required_keys.items():
@@ -1240,7 +1263,7 @@ async def cmd_send(args) -> int:
             radio=radio,
             db_path=args.db,
             compression=args.compression,
-            hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+            hmac_key=resolve_hmac_key(args.hmac_key),
             skip_syn=args.skip_syn,
             enforce_size_limit=not args.no_size_limit,
         )
@@ -1435,7 +1458,7 @@ async def cmd_receive(args) -> int:
             radio=radio,
             db_path=args.db,
             compression=args.compression,
-            hmac_key=bytes.fromhex(args.hmac_key) if args.hmac_key else b"",
+            hmac_key=resolve_hmac_key(args.hmac_key),
             receive_dir=args.output_dir,
             skip_syn=args.skip_syn,
             reply_guard_ms=getattr(args, "reply_guard_ms", None),  # absent on older CLIs
@@ -1681,7 +1704,15 @@ def cmd_config(args) -> int:
         print(f"  ── Application ──")
         print(f"  Compression:  {cfg.COMPRESSION_ALGO}")
         print(f"  Max File:     {cfg.MAX_FILE_SIZE / 1024 / 1024:.1f} MB")
-        print(f"  HMAC:         {'enabled' if cfg.HMAC_ENABLED else 'disabled'}")
+        # Card #77: report what will actually be applied — HMAC is only active
+        # when a key exists; hmac_enabled alone never signs anything.
+        hmac_key = resolve_hmac_key()
+        if hmac_key:
+            print("  HMAC:         enabled (key from config)")
+        elif cfg.HMAC_ENABLED:
+            print("  HMAC:         disabled (hmac_enabled set but no hmac_key — nothing is signed)")
+        else:
+            print("  HMAC:         disabled")
         print(f"  ── Session ──")
         print(f"  DB Path:      {cfg.DEFAULT_DB_PATH}")
         print(f"{'═' * 60}")
@@ -1728,8 +1759,10 @@ async def cmd_test(args) -> int:
     print(f"  Medium:       {'half-duplex shared (collisions on)' if args.half_duplex else 'full-duplex (no collisions)'}")
     print()
 
-    node_tx = PTACNode(radio=radio_a, compression=args.compression, db_path=":memory:")
-    node_rx = PTACNode(radio=radio_b, compression=args.compression, db_path=":memory:")
+    # Card #77: the YAML key applies here too ('test' has no --hmac-key flag).
+    hmac_key = resolve_hmac_key()
+    node_tx = PTACNode(radio=radio_a, compression=args.compression, hmac_key=hmac_key, db_path=":memory:")
+    node_rx = PTACNode(radio=radio_b, compression=args.compression, hmac_key=hmac_key, db_path=":memory:")
     # Telemetría de ambos extremos en archivos separados (sólo lectura).
     tel_file = getattr(args, "telemetry_file", "ptac_telemetry.jsonl")
     tel_tx = _start_telemetry(node_tx, args, path=tel_file)
@@ -1740,15 +1773,27 @@ async def cmd_test(args) -> int:
         send_task = asyncio.create_task(node_tx.send_file(src_path))
         recv_task = asyncio.create_task(node_rx.receive_file(output_dir="./test_received"))
 
+        # Cancel the sister task as soon as one fails so a dead TX does not
+        # wait out the 300 s RX timeout; awaiting it lets its cleanup run
+        # (receive_file aborts the sink and leaves the .part resumable).
+        await asyncio.wait([send_task, recv_task], return_when=asyncio.FIRST_EXCEPTION)
+        for _task in (send_task, recv_task):
+            if not _task.done():
+                _task.cancel()
+                await asyncio.gather(_task, return_exceptions=True)
+
         results = await asyncio.gather(send_task, recv_task, return_exceptions=True)
 
         tx_metrics = results[0] if not isinstance(results[0], Exception) else None
         rx_path = results[1] if not isinstance(results[1], Exception) else None
 
+        exit_code = 0
         if isinstance(results[0], Exception):
             print(f"  TX ERROR: {results[0]}")
+            exit_code = 1
         if isinstance(results[1], Exception):
             print(f"  RX ERROR: {results[1]}")
+            exit_code = 1
 
         if tx_metrics and rx_path:
             # Verify received file
@@ -1766,14 +1811,13 @@ async def cmd_test(args) -> int:
 
             if original_hash == received_hash:
                 print(f"\n  ✅ LOOPBACK TEST PASSED — File integrity verified!")
+                # Cleanup
+                os.unlink(rx_path)
             else:
                 print(f"\n  ❌ LOOPBACK TEST FAILED — Hash mismatch!")
-                return 1
+                exit_code = 1
 
-            # Cleanup
-            os.unlink(rx_path)
-
-        return 0
+        return exit_code
 
     finally:
         for _tel in (tel_tx, tel_rx):

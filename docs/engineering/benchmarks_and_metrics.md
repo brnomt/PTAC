@@ -2,7 +2,7 @@
 
 This document details the throughput benchmarks, bottleneck analyses, and operational performance models of PTAC.
 
-> 🔬 **Experimental status — read first.** PTAC is an **experimental functional PoC**. Software pipeline is validated (~165 unit/integration tests + 9-scenario E2E suite in loopback). **Lab RF (2026-09-23)** measured ≈**14–15 kbps** net with SHA-256 OK on complete air transfers; FER/PDR campaigns and field range remain open. Older ~20–25 kbps figures were hex@115200 estimates and are obsolete.
+> 🔬 **Experimental status — read first.** PTAC is an **experimental functional PoC**. Software pipeline is validated (262 unit/integration tests + 9-scenario E2E suite in loopback). **Lab RF (2026-09-23)** measured ≈**14–15 kbps** net with SHA-256 OK on complete air transfers; FER/PDR campaigns and field range remain open. Older ~20–25 kbps figures were hex@115200 estimates and are obsolete.
 
 ---
 

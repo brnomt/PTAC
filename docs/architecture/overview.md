@@ -66,4 +66,4 @@ PTAC enforces strict decoupling through abstract base classes (ABCs) in Python. 
 - **Layered Architecture:** Clear separation of concerns; each layer is testable in total isolation.
 - **Pipe-and-Filter (Pipeline):** TX and RX flows are linear data transformations where filters can be swapped or injected with fault simulators (e.g., `LoopbackRadio`).
 - **Observer Pattern:** The ARQ engine registers callbacks for incoming ACKs/NACKs, decoupling frame transmission from acknowledgment processing.
-- **Repository Pattern:** `SessionManager` encapsulates all persistence logic (SQLite WAL mode), abstracting database schemas from protocol logic.
+- **Repository Pattern:** `SessionManager` encapsulates all persistence logic (SQLite WAL mode), abstracting database schemas from protocol logic. SQLite connections are thread-local; `close()` also releases worker-thread connections and invalidates the per-thread cache, so later use reopens a fresh connection, and it is idempotent.

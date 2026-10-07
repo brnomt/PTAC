@@ -189,6 +189,11 @@ class ChunkFileSink:
                  map_path: str = "", total_chunks: int = 0) -> None:
         if chunk_size < 1:
             raise ValueError("chunk_size must be >= 1")
+        # BUG-43 belt-and-suspenders: the bitmap below is derived from a peer-
+        # supplied chunk count (already capped at the parse boundary) — never
+        # let a bogus total_chunks drive a huge or negative allocation.
+        if not isinstance(total_chunks, int) or total_chunks < 0:
+            raise ValueError("total_chunks must be >= 0")
         self.staging_path = staging_path
         self.final_path = final_path
         self.chunk_size = chunk_size

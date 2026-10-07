@@ -458,6 +458,16 @@ def load_config(path: str) -> Dict[str, Any]:
     return cfg
 
 
+def resolve_hmac_key(cli_key: str = "") -> bytes:
+    """Effective HMAC-SHA256/64 key (card #77).
+
+    The ``--hmac-key`` CLI flag wins; without it the YAML ``hmac_key`` applies.
+    HMAC is active iff the result is non-empty — ``hmac_enabled`` alone never
+    signs anything.
+    """
+    return bytes.fromhex(cli_key) if cli_key else HMAC_KEY
+
+
 def generate_default_config(path: str) -> None:
     """Write a default ``ptac_config.yaml`` to *path*.
 

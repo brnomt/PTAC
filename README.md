@@ -4,7 +4,7 @@
 >
 > **Encuadre:** el **objeto principal** es PTAC (arquitectura, capas, integridad, trazabilidad, comportamiento). El hardware (Pi Zero 2W + Pico + CC1101) es la **plataforma experimental** de implementación y validación —dentro del alcance—, no un producto industrial certificado. No se diseña RF de antenas/propagación de campo (trabajo futuro). Disciplina: computación / ingeniería de software; RS como algoritmo sobre GF(2⁸).
 >
-> **Naturaleza:** no es radio operacional SENAPRED. Evidencia: ~165 tests + E2E 9 escenarios (loopback); lab RF ≈14–15 kbps, SHA-256 OK (2026-09-23). Campañas FER/PDR/alcance de campo siguen abiertas. Catástrofes = motivación / trabajo futuro.
+> **Naturaleza:** no es radio operacional SENAPRED. Evidencia: 262 tests + E2E 9 escenarios (loopback); lab RF ≈14–15 kbps, SHA-256 OK (2026-09-23). Campañas FER/PDR/alcance de campo siguen abiertas. Catástrofes = motivación / trabajo futuro.
 >
 > **Normativo:** restricciones legales informan el diseño (p. ej. sin cifrado; HMAC opcional). Certificación/habilitación comercial = fuera de esta etapa. Lab: RE 1985/2017 SRD ≤10 mW / 0 dBm. Campo futuro: permiso experimental SUBTEL (`compliance/`).
 >
@@ -33,7 +33,7 @@
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded**. Reed-Solomon FEC and Selective-Repeat ARQ protect the link.
 
-> 🔬 **Validated vs. open.** Loopback: ~165 tests + 9-scenario E2E. Lab RF (2026-09-23): ≈14–15 kbps, SHA-256 OK. Field range and systematic RF FER/PDR campaigns remain open — not product guarantees.
+> 🔬 **Validated vs. open.** Loopback: 262 tests + 9-scenario E2E. Lab RF (2026-09-23): ≈14–15 kbps, SHA-256 OK. Field range and systematic RF FER/PDR campaigns remain open — not product guarantees.
 
 > ⚡ Firmware **v0.4.2** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF (2026-09-23) measured ≈**14–15 kbps** with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
@@ -123,7 +123,7 @@ python3 main.py send /path/to/tactical_map.pdf
 - `--compression`: override compression algorithm (default: `lz4`)
 - `--skip-syn`: simplex mode (omit the SYN/SYN-ACK handshake)
 - `--no-size-limit`: disable the ~7.5 MB limit (lab toggle)
-- `--hmac-key`: HMAC-SHA256/64 pre-shared key (hex)
+- `--hmac-key`: HMAC-SHA256/64 pre-shared key (hex). The effective key comes from this flag or, when it is absent, from `hmac_key` in `ptac_config.yaml`; the CLI flag takes precedence. HMAC is active only when an effective key exists — a key in the YAML alone (no flags) activates HMAC end-to-end, while `hmac_enabled` without a key signs nothing
 - `--identify <callsign>`: transmit Morse code ID before sending
 - `--baudrate`: UART baudrate (default: auto)
 - `--loopback`: run in loopback simulation mode (no hardware)
@@ -159,6 +159,8 @@ You can test the entire protocol stack entirely in software (without a Pi Pico o
 python3 main.py test --size 50000 --error-rate 0.01 --burst-errors 8 --half-duplex
 ```
 *Options: `--size`, `--error-rate`, `--ber`, `--burst-errors`, `--latency`, `--half-duplex`, `--compression`.*
+
+The exit code is `0` only when the transfer completes and the SHA-256 matches. A failed transfer (TX or RX error) or a hash mismatch returns a non-zero exit code, so CI and scripts can trust it.
 
 ### System Info
 ```bash
@@ -198,8 +200,9 @@ This layer ensures that corrupted bits over the air can be repaired without need
 We use `pytest` for rigorous unit and integration testing.
 
 ```bash
-# Run all unit tests
-python3 -m pytest tests/test_ptac.py -v
+# Run the full test suite (262 tests; run it on tests/ — the loose test_*.py
+# scripts in the repo root are not part of the suite and fail on import)
+python3 -m pytest tests/ -v
 
 # Run the End-to-End (E2E) protocol pipeline test
 python3 tests/test_e2e.py --suite

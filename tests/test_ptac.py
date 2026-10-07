@@ -3134,3 +3134,693 @@ class TestResumeAcrossRestarts(unittest.TestCase):
         tx = asyncio.run(run())
         self.assertEqual(tx.frames_acked, 5)
         self.assertEqual(tx.frames_retransmitted, 0)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-35: 'test' must cancel the sister task instead of waiting out its timeout
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _cmd_test_args():
+    """argparse.Namespace with every attribute the 'test' subcommand reads."""
+    import argparse
+    return argparse.Namespace(
+        size=16, error_rate=0.0, ber=0.0, burst_errors=0, latency=0.0,
+        half_duplex=False, compression="none",
+        telemetry_file="ptac_telemetry.jsonl", telemetry_interval_ms=250,
+        no_telemetry=True,
+    )
+
+
+def _run_cmd_test(args):
+    """Run cmd_test from a scratch cwd so its temp artifacts never touch the repo."""
+    import main as ptac_main
+    previous = os.getcwd()
+    with tempfile.TemporaryDirectory() as workdir:
+        os.chdir(workdir)
+        try:
+            return asyncio.run(ptac_main.cmd_test(args))
+        finally:
+            os.chdir(previous)
+
+
+class TestBug35CmdTestCancelsSisterTask(unittest.TestCase):
+    """'main.py test' hung up to 300 s when the TX failed: the results were
+    gathered with return_exceptions=True, which waits for both tasks, so the RX
+    kept waiting out receive_file's 300 s default timeout long after the sender
+    had died.  A failing side's sister task must be cancelled and awaited, and
+    cmd_test must come back in seconds."""
+
+    def test_tx_failure_cancels_rx_and_returns_in_seconds(self):
+        from unittest import mock
+        import main as ptac_main
+
+        state = {}
+
+        async def failing_send(node, filepath):
+            raise TransportError("TX died")
+
+        async def hanging_receive(node, output_dir=None, timeout_s=300.0):
+            try:
+                await asyncio.sleep(300)  # the old 300 s wait, never reached
+            except asyncio.CancelledError:
+                state["rx_cancelled"] = True
+                raise
+
+        with mock.patch.object(ptac_main.PTACNode, "send_file", failing_send), \
+                mock.patch.object(ptac_main.PTACNode, "receive_file", hanging_receive):
+            start = time.monotonic()
+            _run_cmd_test(_cmd_test_args())
+            elapsed = time.monotonic() - start
+
+        self.assertLess(elapsed, 20.0)
+        self.assertTrue(state.get("rx_cancelled"),
+                        "hanging receive_file must be cancelled and awaited")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-41: 'test' must exit non-zero when the transfer fails
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug41CmdTestExitCode(unittest.TestCase):
+    """'main.py test' returned 0 whenever the transfer failed: a TX/RX exception
+    was printed as "TX ERROR"/"RX ERROR" but the status fell through to
+    return 0 (only the hash mismatch returned 1), so CI saw a false PASS.  A
+    failing TX or RX must yield a non-zero status; success stays 0 and the hash
+    mismatch keeps its return 1."""
+
+    @staticmethod
+    def _metrics():
+        import types
+        return types.SimpleNamespace(
+            frames_sent=1, frames_acked=1, frames_retransmitted=0,
+            throughput_bps=1000.0, start_time=0.0, end_time=1.0,
+        )
+
+    @staticmethod
+    def _run_transfer(fake_send, fake_receive):
+        from unittest import mock
+        import main as ptac_main
+        with mock.patch.object(ptac_main.PTACNode, "send_file", fake_send), \
+                mock.patch.object(ptac_main.PTACNode, "receive_file", fake_receive):
+            return _run_cmd_test(_cmd_test_args())
+
+    def test_tx_failure_returns_nonzero(self):
+        async def failing_send(node, filepath):
+            raise TransportError("TX died")
+
+        async def hanging_receive(node, output_dir=None, timeout_s=300.0):
+            await asyncio.sleep(300)
+
+        self.assertNotEqual(self._run_transfer(failing_send, hanging_receive), 0)
+
+    def test_rx_failure_returns_nonzero(self):
+        async def hanging_send(node, filepath):
+            await asyncio.sleep(300)
+
+        async def failing_receive(node, output_dir=None, timeout_s=300.0):
+            raise TransportError("RX died")
+
+        self.assertNotEqual(self._run_transfer(hanging_send, failing_receive), 0)
+
+    def test_success_returns_zero(self):
+        state = {}
+
+        async def ok_send(node, filepath):
+            with open(filepath, "rb") as f:
+                state["content"] = f.read()
+            return self._metrics()
+
+        # The source lives in cmd_test's scratch cwd; the received copy gets
+        # its own temp dir so the sender's input is never taken for its output.
+        with tempfile.TemporaryDirectory() as outdir:
+            async def ok_receive(node, output_dir=None, timeout_s=300.0):
+                rx_path = os.path.join(outdir, "received.bin")
+                with open(rx_path, "wb") as f:
+                    f.write(state["content"])
+                return rx_path
+
+            self.assertEqual(self._run_transfer(ok_send, ok_receive), 0)
+
+    def test_hash_mismatch_returns_one(self):
+        state = {}
+
+        async def ok_send(node, filepath):
+            with open(filepath, "rb") as f:
+                state["content"] = f.read()
+            return self._metrics()
+
+        with tempfile.TemporaryDirectory() as outdir:
+            async def corrupt_receive(node, output_dir=None, timeout_s=300.0):
+                rx_path = os.path.join(outdir, "received.bin")
+                with open(rx_path, "wb") as f:
+                    f.write(state["content"] + b"corrupted")
+                return rx_path
+
+            self.assertEqual(self._run_transfer(ok_send, corrupt_receive), 1)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  Card #77 — YAML hmac_key must reach the nodes (the config HMAC was a lie)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCard77HmacConfigWiring(unittest.TestCase):
+    """A hmac_key in ptac_config.yaml printed "HMAC: enabled" yet every transfer
+    ran unsigned and unverified: the only key source was the --hmac-key CLI flag
+    and no code path passed cfg.HMAC_KEY to PTACNode.  The effective key must be
+    the CLI flag when given and the YAML key otherwise, it must reach every node
+    main.py builds (send/receive/test), no key anywhere must keep HMAC off, and
+    the config status must never claim "enabled" when nothing will be signed."""
+
+    YAML_KEY_HEX = "a1b2c3d4e5f60718"
+
+    def setUp(self):
+        from ptac import config
+        self._saved_hmac = (config.HMAC_ENABLED, config.HMAC_KEY)
+        config.HMAC_ENABLED = False
+        config.HMAC_KEY = b""
+
+    def tearDown(self):
+        from ptac import config
+        config.HMAC_ENABLED, config.HMAC_KEY = self._saved_hmac
+
+    @staticmethod
+    def _load_yaml_app(application_yaml):
+        """load_config() with only an 'application:' block, from a scratch file."""
+        from ptac import config
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            f.write("application:\n" + application_yaml)
+            path = f.name
+        try:
+            config.load_config(path)
+        finally:
+            os.unlink(path)
+
+    @staticmethod
+    def _send_args(hmac_key=""):
+        import argparse
+        return argparse.Namespace(
+            loopback=False, port="/dev/null", baudrate=115200,
+            loopback_port=0, db=":memory:", compression="none",
+            hmac_key=hmac_key, skip_syn=False, no_size_limit=False,
+        )
+
+    @staticmethod
+    def _receive_args(hmac_key=""):
+        import argparse
+        return argparse.Namespace(
+            loopback=False, port="/dev/null", baudrate=115200,
+            loopback_port=0, db=":memory:", compression="none",
+            hmac_key=hmac_key, skip_syn=False, output_dir=".",
+        )
+
+    @staticmethod
+    def _node_key_from_cmd(cmd, args):
+        """Run cmd_send/cmd_receive with a PTACNode stand-in that records the
+        hmac_key it is built with, then aborts before any transfer starts."""
+        from unittest import mock
+        import main as ptac_main
+
+        recorded = []
+
+        class _StubRadio:
+            async def initialize(self):
+                pass
+
+            async def close(self):
+                pass
+
+        class _Recorder:
+            def __init__(self, **kwargs):
+                recorded.append(kwargs.get("hmac_key"))
+                raise RuntimeError("stop after node construction")
+
+        with mock.patch.object(ptac_main, "create_radio", lambda **kw: (_StubRadio(), None)), \
+                mock.patch.object(ptac_main, "PTACNode", _Recorder):
+            asyncio.run(cmd(args))
+        return recorded[0]
+
+    @staticmethod
+    def _cmd_test_node_keys():
+        """Run cmd_test with stub transfers; capture both real nodes' hmac_key."""
+        from unittest import mock
+        import main as ptac_main
+
+        seen = {}
+
+        async def capture_send(node, filepath):
+            seen["tx"] = node.hmac_key
+            raise TransportError("stop after node construction")
+
+        async def capture_receive(node, output_dir=None, timeout_s=300.0):
+            seen["rx"] = node.hmac_key
+            raise TransportError("stop after node construction")
+
+        with mock.patch.object(ptac_main.PTACNode, "send_file", capture_send), \
+                mock.patch.object(ptac_main.PTACNode, "receive_file", capture_receive):
+            _run_cmd_test(_cmd_test_args())
+        return seen
+
+    @staticmethod
+    def _hmac_status():
+        """First token of the HMAC line cmd_config prints (its real state)."""
+        import argparse
+        import contextlib
+        import io
+        import main as ptac_main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ptac_main.cmd_config(argparse.Namespace(generate=False, path=None))
+        line = next(ln for ln in out.getvalue().splitlines() if "HMAC:" in ln)
+        return line.split("HMAC:")[1].strip(), line
+
+    def test_yaml_key_reaches_send_and_receive_nodes_without_flags(self):
+        import main as ptac_main
+        self._load_yaml_app(f'  hmac_key: "{self.YAML_KEY_HEX}"\n')
+        expected = bytes.fromhex(self.YAML_KEY_HEX)
+        self.assertEqual(self._node_key_from_cmd(ptac_main.cmd_send, self._send_args()), expected)
+        self.assertEqual(self._node_key_from_cmd(ptac_main.cmd_receive, self._receive_args()), expected)
+
+    def test_yaml_key_reaches_cmd_test_nodes_without_flags(self):
+        self._load_yaml_app(f'  hmac_key: "{self.YAML_KEY_HEX}"\n')
+        expected = bytes.fromhex(self.YAML_KEY_HEX)
+        seen = self._cmd_test_node_keys()
+        self.assertEqual(seen["tx"], expected)
+        self.assertEqual(seen["rx"], expected)
+
+    def test_cli_flag_beats_yaml_key(self):
+        import main as ptac_main
+        self._load_yaml_app(f'  hmac_key: "{self.YAML_KEY_HEX}"\n')
+        flag_hex = "0102030405060708"
+        self.assertEqual(
+            self._node_key_from_cmd(ptac_main.cmd_send, self._send_args(hmac_key=flag_hex)),
+            bytes.fromhex(flag_hex))
+        self.assertEqual(
+            self._node_key_from_cmd(ptac_main.cmd_receive, self._receive_args(hmac_key=flag_hex)),
+            bytes.fromhex(flag_hex))
+
+    def test_no_key_anywhere_keeps_hmac_off(self):
+        import main as ptac_main
+        self._load_yaml_app("  hmac_enabled: true\n")  # claims on, ships no key
+        self.assertEqual(self._node_key_from_cmd(ptac_main.cmd_send, self._send_args()), b"")
+        seen = self._cmd_test_node_keys()
+        self.assertEqual(seen["tx"], b"")
+        self.assertEqual(seen["rx"], b"")
+
+    def test_config_status_reports_yaml_key_as_enabled(self):
+        self._load_yaml_app(f'  hmac_key: "{self.YAML_KEY_HEX}"\n')
+        state, line = self._hmac_status()
+        self.assertTrue(state.startswith("enabled"), line)
+        self.assertIn("config", line)  # the YAML source is stated, not hidden
+
+    def test_config_status_never_claims_enabled_without_key(self):
+        from ptac import config
+        self._load_yaml_app("  hmac_enabled: true\n")
+        state, line = self._hmac_status()
+        self.assertTrue(state.startswith("disabled"), line)
+        config.HMAC_ENABLED = False  # plain defaults: still no key, still off
+        state, line = self._hmac_status()
+        self.assertTrue(state.startswith("disabled"), line)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-34: SessionManager.close() must release worker-thread connections
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug34CloseReleasesWorkerConnections(unittest.TestCase):
+    """SessionManager.close() only ever released the calling thread's
+    connection: sqlite3's default check_same_thread=True made every cross-thread
+    conn.close() raise ProgrammingError, which close() swallowed with
+    `except sqlite3.Error: pass`, so worker-thread connections stayed live after
+    close() — still answering queries and still handed back by _get_conn() —
+    while the registry showed nothing left to release.  close() must really
+    close worker connections and invalidate every thread's cached handle, so a
+    later _get_conn() opens a fresh connection instead of returning a closed
+    one (which would wrap 'Cannot operate on a closed database' in SessionError).
+    """
+
+    def setUp(self):
+        from ptac.sessions.manager import SessionManager
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        os.unlink(self.db_path)  # SQLite creates the file itself
+        self.mgr = SessionManager(db_path=self.db_path)
+
+    def tearDown(self):
+        self.mgr.close()
+        self.mgr.close()  # atexit repeats close(); it must stay harmless
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.unlink(self.db_path + suffix)
+            except OSError:
+                pass
+
+    def _close_from_main_with_worker_conn(self, after_close):
+        """Worker thread opens its own connection, the main thread calls
+        close(), then after_close(conn, mgr, out) runs *inside the worker* on
+        that same connection — the thread that owns it, so the result can only        be about close()'s behaviour, never about check_same_thread."""
+        import threading
+
+        opened = threading.Event()
+        proceed = threading.Event()
+        out = {}
+        boom = []
+
+        def worker():
+            try:
+                conn = self.mgr._get_conn()
+                out["conn"] = conn
+                opened.set()
+                proceed.wait()
+                after_close(conn, self.mgr, out)
+            except BaseException as exc:  # re-raised in the main thread below
+                boom.append(exc)
+            finally:
+                opened.set()
+
+        t = threading.Thread(target=worker)
+        t.start()
+        self.assertTrue(opened.wait(5.0), "worker never opened its connection")
+        self.mgr.close()
+        proceed.set()
+        t.join(5.0)
+        self.assertFalse(t.is_alive(), "worker thread did not finish")
+        if boom:
+            raise boom[0]
+        return out
+
+    def test_close_makes_worker_connection_stop_answering_queries(self):
+        """The leak: the worker's connection kept answering queries after
+        close().  From inside the worker it must now refuse them."""
+        def after_close(conn, mgr, out):
+            try:
+                conn.execute("SELECT 1").fetchone()
+                out["still_alive"] = True
+            except sqlite3.ProgrammingError as exc:
+                out["still_alive"] = False
+                out["error"] = str(exc)
+
+        out = self._close_from_main_with_worker_conn(after_close)
+        self.assertFalse(out.get("still_alive"),
+                         "worker connection still answered queries after close()")
+        self.assertIn("closed", out.get("error", ""))  # closed-DB, not check_same_thread
+
+    def test_get_conn_after_close_reopens_fresh_functional_connection(self):
+        """After close(), _get_conn() must reopen a fresh working connection —
+        not hand the worker its closed handle back (the aggravating bug)."""
+        def after_close(conn, mgr, out):
+            fresh = mgr._get_conn()
+            out["same_object"] = fresh is conn
+            out["select1"] = fresh.execute("SELECT 1").fetchone()[0]
+
+        out = self._close_from_main_with_worker_conn(after_close)
+        self.assertFalse(out["same_object"],
+                         "_get_conn() returned the closed connection to the worker")
+        self.assertEqual(out["select1"], 1)
+        # the calling thread's cache is invalidated the same way
+        main_conn = self.mgr._get_conn()
+        self.assertEqual(main_conn.execute("SELECT 1").fetchone()[0], 1)
+        self.mgr.close()
+
+    def test_close_really_closes_worker_connections_without_leak(self):
+        """close() must actually close other threads' connections and leave the        registry empty — no swallowed error hiding a leak."""
+        def after_close(conn, mgr, out):
+            out["registry_after_close"] = list(mgr._all_conns)
+            try:
+                conn.execute("SELECT 1").fetchone()
+                out["worker_conn_closed"] = False
+            except sqlite3.ProgrammingError:
+                out["worker_conn_closed"] = True
+
+        out = self._close_from_main_with_worker_conn(after_close)
+        self.assertTrue(out["worker_conn_closed"],
+                        "worker connection leaked past close()")
+        self.assertEqual(out["registry_after_close"], [],
+                         "registry still holds connections after close()")
+
+    def test_close_is_idempotent_and_later_use_reopens(self):
+        """close() is called twice by the atexit safety net; both calls must be
+        harmless and a later _get_conn() must still work."""
+        before = self.mgr._get_conn()
+        self.mgr.close()
+        self.mgr.close()
+        after = self.mgr._get_conn()
+        self.assertIsNot(after, before)
+        self.assertEqual(after.execute("SELECT 1").fetchone()[0], 1)
+        self.mgr.close()
+
+    def test_single_thread_session_lifecycle_still_works(self):
+        """Regression: the normal one-thread create/update/close path is
+        unchanged by the cross-thread fix."""
+        sid = "bug34-single-thread"
+        self.mgr.create_session(sid, peer_address="CC1101-LOCAL")
+        self.mgr.update_session(sid, file_name="payload.bin", file_size=8)
+        self.assertEqual(self.mgr.get_session(sid).file_name, "payload.bin")
+        self.mgr.close_session(sid, status="complete")
+        self.assertEqual(self.mgr.get_session(sid).status, "complete")
+        self.assertEqual([s.session_id for s in self.mgr.list_sessions()], [sid])
+        self.mgr.close()
+        self.mgr.close()  # idempotent through the normal path too
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-42: FILE_META budget must count JSON escaping, not raw name bytes
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug42FileMetaEscapingBudget(unittest.TestCase):
+    """json.dumps *escapes* the filename (a quote or backslash becomes a
+    2-byte escape, a control char a 2- or 6-byte \\n / \\u00XX escape), so a
+    legal name cost up to 6 wire bytes per raw byte while
+    the budget assumed 1:1 and send_file aborted the whole send with
+    ValueError instead of truncating (160 '"' = 160 raw bytes that fit the old
+    budget, but 320 bytes in the JSON).  The budget must be the real
+    serialised length: the name gets truncated — on UTF-8 boundaries and with
+    the extension kept (BUG-33) — but always stays valid, sendable and within
+    PAYLOAD_MAX_SIZE."""
+
+    def _transfer(self, tmpdir, file_name, station=""):
+        """Full loopback transfer; returns (FILE_META wire bytes, outpath)."""
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        radio_tx, radio_rx = create_loopback_pair()
+        node_tx = ptac_main.PTACNode(
+            radio=radio_tx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        node_rx = ptac_main.PTACNode(
+            radio=radio_rx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+        )
+        captured = {}
+        orig_send = node_tx._send_link_frame
+
+        async def capturing_send(frame):
+            if frame.frame_type == FrameType.FILE_META and "meta" not in captured:
+                captured["meta"] = bytes(frame.payload)  # the serialised metadata
+            await orig_send(frame)
+
+        node_tx._send_link_frame = capturing_send
+        content = os.urandom(1024)
+        src = os.path.join(tmpdir, file_name)
+        with open(src, "wb") as f:
+            f.write(content)
+
+        async def run():
+            await radio_tx.initialize()
+            await radio_rx.initialize()
+            return await asyncio.gather(
+                node_tx.send_file(src, station=station),
+                node_rx.receive_file(output_dir=os.path.join(tmpdir, "recv"),
+                                     timeout_s=15.0),
+            )
+
+        try:
+            _, outpath = asyncio.run(run())
+        finally:
+            node_tx.close()
+            node_rx.close()
+        with open(outpath, "rb") as f:
+            self.assertEqual(f.read(), content)
+        return captured["meta"], outpath
+
+    def _assert_meta_fits(self, meta_bytes):
+        self.assertLessEqual(len(meta_bytes), PAYLOAD_MAX_SIZE)
+        return json.loads(meta_bytes.decode("utf-8"))
+
+    def test_160_quotes_name_proceeds_and_meta_fits(self):
+        """160 '"' = 160 raw bytes (fit the old byte-equivalent budget) but
+        320 bytes after JSON escaping: send_file used to raise ValueError and
+        abort the whole send.  It must proceed and the serialised FILE_META
+        must fit PAYLOAD_MAX_SIZE."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, _ = self._transfer(tmpdir, '"' * 160)
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertTrue(meta["f"], "truncated name must not be empty")
+            self.assertLess(len(meta["f"]), 160)  # it was truncated, not sent raw
+
+    def test_backslash_name_proceeds_and_meta_fits(self):
+        """Backslashes escape to \\ — same 2x inflation as quotes."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, _ = self._transfer(tmpdir, "\\" * 120 + "respaldo.bin")
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertTrue(meta["f"].endswith(".bin"), meta["f"])
+
+    def test_control_char_name_proceeds_and_meta_fits(self):
+        """\n and \t cost 2 wire bytes each (\\u00XX costs 6) — the budget must
+        count the escaped form, not the raw byte."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, _ = self._transfer(tmpdir, "acta\n\t" * 30)
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertTrue(meta["f"].startswith("acta"), meta["f"])
+
+    def test_multibyte_name_keeps_utf8_boundary_and_extension(self):
+        """BUG-33 regression: ñ/emoji must never be cut mid-character (no
+        U+FFFD in the decoded name) and the extension must survive."""
+        name = "informe_médico_🚑_" + "ñ" * 60 + ".pdf"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, outpath = self._transfer(tmpdir, name)
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertTrue(meta["f"].endswith(".pdf"), meta["f"])
+            self.assertNotIn("\ufffd", meta["f"])  # never a split multibyte char
+            self.assertLess(len(meta["f"].encode("utf-8")), len(name.encode("utf-8")))
+            self.assertTrue(os.path.basename(outpath).endswith(".pdf"))
+
+    def test_plain_name_is_not_truncated(self):
+        """A name that fits must travel untouched — the escaping fix may not
+        over-truncate the normal case."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, outpath = self._transfer(tmpdir, "mapa_del_terreno.pdf")
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertEqual(meta["f"], "mapa_del_terreno.pdf")
+            self.assertEqual(os.path.basename(outpath), "mapa_del_terreno.pdf")
+
+    def test_hostile_station_name_keeps_meta_within_budget(self):
+        """The optional "o" (station) is escaped too: 16 '"' cost 32 wire
+        bytes, not 16.  With a hostile station AND a hostile filename the
+        FILE_META must still fit and the send must proceed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_bytes, _ = self._transfer(tmpdir, '"' * 160, station='"' * 16)
+            meta = self._assert_meta_fits(meta_bytes)
+            self.assertEqual(meta.get("o"), '"' * 16)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-43: RX must validate the peer-declared chunk count at the parse boundary
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug43ChunkCountValidatedAtParse(unittest.TestCase):
+    """FILE_META arrives from an unauthenticated RF peer, yet its "c" was
+    turned straight into expected_chunks and the ChunkFileSink bitmap with no
+    range check: c=10**12 implied ~6.2e9 chunks → a ~770 MB bytearray on a
+    512 MB Pi Zero 2W, and a negative c died as a raw ValueError out of
+    bytearray().  The RX must reject "c" with MetadataError at the parse
+    boundary — integer, 0 < c <= MAX_FILE_SIZE, the same threshold the TX
+    enforces — before anything is allocated."""
+
+    def _receive_with_meta(self, tmpdir, meta):
+        """Feed one crafted FILE_META to receive_file; it must be rejected with
+        MetadataError on the very first frame, before ChunkFileSink is built."""
+        import main as ptac_main
+        import ptac.app.file_transfer as ft
+        from ptac.exceptions import MetadataError, RadioTimeoutError
+        from ptac.radio.loopback import create_loopback_pair
+        from ptac.transport.arq import ARQFrame
+
+        radio_rx, _radio_tx = create_loopback_pair()
+        node_rx = ptac_main.PTACNode(
+            radio=radio_rx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=1, meta_ack_timeout=0.1, receive_dir=tmpdir,
+        )
+        payload = json.dumps(meta, separators=(",", ":")).encode("utf-8")
+        frame = ARQFrame(FrameType.FILE_META, 0, payload, "evil-session")
+        calls = {"n": 0}
+
+        async def fake_recv(timeout_ms=2000):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return frame
+            raise RadioTimeoutError("no more frames")
+
+        node_rx._receive_link_frame = fake_recv
+
+        def sink_bomb(*args, **kwargs):
+            raise AssertionError("ChunkFileSink must not be built for a rejected 'c'")
+
+        orig_sink = ft.ChunkFileSink
+        ft.ChunkFileSink = sink_bomb
+        try:
+            async def run():
+                await radio_rx.initialize()
+                return await asyncio.wait_for(
+                    node_rx.receive_file(output_dir=tmpdir, timeout_s=2.0),
+                    timeout=10.0,
+                )
+            with self.assertRaises(MetadataError):
+                asyncio.run(run())
+        finally:
+            ft.ChunkFileSink = orig_sink
+            node_rx.close()
+        self.assertEqual(calls["n"], 1)  # rejected on the very first frame
+
+    def test_huge_chunk_count_rejected_before_allocation(self):
+        """c = 10**12 implied a ~770 MB bitmap on a 512 MB Pi — it must be
+        rejected with MetadataError before any allocation happens."""
+        base = {"f": "x.bin", "s": 100, "h": "ab" * 32}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._receive_with_meta(tmpdir, {**base, "c": 10**12})
+
+    def test_negative_chunk_count_rejected_cleanly(self):
+        """A negative c used to reach bytearray(negative) and die as a raw
+        ValueError; it must be a clean MetadataError instead (and c=0 is not
+        a legal count either)."""
+        base = {"f": "x.bin", "s": 100, "h": "ab" * 32}
+        for bad in (-1_000_000, -1, 0):
+            with self.subTest(c=bad):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    self._receive_with_meta(tmpdir, {**base, "c": bad})
+
+    def test_non_integer_chunk_count_rejected_cleanly(self):
+        """string / null / float / bool "c" must be rejected with
+        MetadataError, not TypeError or ValueError from downstream arithmetic."""
+        base = {"f": "x.bin", "s": 100, "h": "ab" * 32}
+        for bad in ("1234", None, 3.5, True):
+            with self.subTest(c=bad):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    self._receive_with_meta(tmpdir, {**base, "c": bad})
+
+    def test_valid_chunk_count_still_transfers(self):
+        """Regression: a well-formed FILE_META (valid "c") still completes a
+        normal end-to-end transfer."""
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            radio_tx, radio_rx = create_loopback_pair()
+            node_tx = ptac_main.PTACNode(
+                radio=radio_tx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            node_rx = ptac_main.PTACNode(
+                radio=radio_rx, db_path=":memory:", skip_syn=True,
+                meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=tmpdir,
+            )
+            content = os.urandom(512)
+            src = os.path.join(tmpdir, "valid_c.bin")
+            with open(src, "wb") as f:
+                f.write(content)
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                return await asyncio.gather(
+                    node_tx.send_file(src),
+                    node_rx.receive_file(output_dir=tmpdir, timeout_s=15.0),
+                )
+
+            try:
+                _, outpath = asyncio.run(run())
+            finally:
+                node_tx.close()
+                node_rx.close()
+            with open(outpath, "rb") as f:
+                self.assertEqual(f.read(), content)

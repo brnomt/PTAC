@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: ~165 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
+PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 262 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
 
 ---
 

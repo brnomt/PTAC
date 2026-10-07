@@ -180,6 +180,10 @@ python3 main.py send a.pdf --no-telemetry        # desactiva el log en esta corr
 python3 main.py send a.pdf --telemetry-file /tmp/t.jsonl
 ```
 
+En el subcomando `test`, el código de salida es `0` sólo si la transferencia
+completa y el SHA-256 coincide; un fallo de transferencia (error TX/RX) o un
+hash mismatch devuelve `!= 0`.
+
 En la CLI el panel de consola va **apagado** (`console=False`): el dashboard
 `rich` ya es dueño de la terminal y dos escritores se pisarían. El log es lo que
 importa aquí; el panel se ve con `tools/telemetry_demo.py`. En el subcomando

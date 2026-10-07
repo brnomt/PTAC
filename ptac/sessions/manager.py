@@ -113,6 +113,10 @@ class SessionManager:
         # calling thread's.
         self._all_conns: list[sqlite3.Connection] = []
         self._conns_lock = threading.Lock()
+        # BUG-34: close() bumps this so every thread's cached connection is
+        # treated as stale and _get_conn() reopens instead of returning a
+        # closed handle.
+        self._generation = 0
         self.initialize()
         atexit.register(self.close)  # safety net for crash/forget-to-close paths
 
@@ -128,16 +132,28 @@ class SessionManager:
     # ── Connection helpers ───────────────────────────────────────
 
     def _get_conn(self) -> sqlite3.Connection:
-        """Return a thread-local connection (registered for later cleanup)."""
-        if not hasattr(self._local, "conn") or self._local.conn is None:
-            conn = sqlite3.connect(self.db_path)
+        """Return a thread-local connection (registered for later cleanup).
+
+        Each cached connection is stamped with the manager generation it was
+        opened in; close() bumps the generation, so every thread's cache goes
+        stale at once and the next call here reopens a fresh connection
+        instead of handing back one close() already closed (BUG-34).
+        """
+        with self._conns_lock:
+            conn = getattr(self._local, "conn", None)
+            if conn is not None and self._local.generation == self._generation:
+                return conn
+            # check_same_thread=False lets close() release connections created
+            # by other threads; safe here because each thread only ever uses
+            # its own thread-local connection (BUG-34).
+            conn = sqlite3.connect(self.db_path, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
-            with self._conns_lock:
-                self._all_conns.append(conn)
+            self._all_conns.append(conn)
             self._local.conn = conn
-        return self._local.conn
+            self._local.generation = self._generation
+            return conn
 
     def _execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         """Execute SQL on a thread-local connection."""
@@ -368,18 +384,21 @@ class SessionManager:
     def close(self) -> None:
         """Close ALL database connections opened by this manager (BUG-15).
 
-        Releases worker-thread connections as well as the calling thread's.
+        Releases worker-thread connections as well as the calling thread's —
+        check_same_thread=False plus the registry make the cross-thread
+        close() actually work — and bumps the generation so every thread's
+        cached connection goes stale (BUG-34): the next _get_conn() opens a
+        fresh connection instead of returning a closed handle.
         Idempotent — safe to call multiple times (atexit safety net).
         """
-        if hasattr(self._local, "conn") and self._local.conn is not None:
-            self._local.conn = None
         with self._conns_lock:
+            self._generation += 1
             conns, self._all_conns = self._all_conns, []
+        # The registry was drained above, so each connection is closed exactly
+        # once here and a repeated close() has nothing left to do — idempotent
+        # without swallowing errors, which is what used to hide the leak.
         for conn in conns:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass  # already closed / invalid — nothing left to release
+            conn.close()
 
 
 # =====================================================================

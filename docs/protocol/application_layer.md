@@ -36,7 +36,8 @@ Before transmission, files are compressed using **LZ4** in block-linked mode:
 ## 🔑 Sender Authentication: HMAC-SHA256/64 (Optional)
 
 To ensure messages originate from authorized emergency personnel without violating radio encryption prohibitions:
-- Uses a Pre-Shared Key (PSK).
+- Uses a Pre-Shared Key (PSK). The effective key comes from `hmac_key` in `ptac_config.yaml` or from the `--hmac-key` CLI flag; the CLI flag takes precedence. A key in the YAML, without any flags, activates HMAC end-to-end.
+- HMAC is active **if and only if** an effective key exists. `hmac_enabled` on its own authenticates nothing, and `main.py config` never reports "enabled" without an applicable key.
 - Computes standard HMAC-SHA256 over original file bytes and truncates output to **64 bits (8 bytes / 16 hex characters)**.
 - Transmitted inside metadata field `m`. Receiver validates sender authenticity before writing file to disk.
 
@@ -60,8 +61,8 @@ JSON structure encoded in UTF-8 with compact keys to fit within standard ARQ pay
 |---|---|---|
 | `f` | Sanitized filename (no directory paths) | String |
 | `s` | Original uncompressed file size | Integer (bytes) |
-| `c` | Compressed file size | Integer (bytes) |
+| `c` | Compressed file size. Validated by the receiver at the parse boundary: must be an integer with `0 < c <= MAX_FILE_SIZE`, otherwise the metadata is rejected with `MetadataError` before any memory is allocated | Integer (bytes) |
 | `h` | Full 256-bit SHA-256 hash | 64 Hex Characters |
 | `m` | Optional HMAC-SHA256/64 signature | 16 Hex Characters |
 
-**Filename budget.** The metadata must fit one ARQ payload (`PAYLOAD_MAX_SIZE` = 162 B), so an over-long `f` is shortened (BYTES, not chars — BUG-33). The shortening keeps the **extension**: `fit_filename()` truncates the stem and appends the suffix, e.g. `una_cancion_con_un_nombre_muy_largo.mp3` → `una_cancion_con_un.mp3`. Cutting the tail instead dropped `.mp3`/`.pdf` and left the receiver with an untyped file. The budget shrinks further when `m` and/or `o` (origin station) are present, down to ~21 B with both.
+**Filename budget.** The metadata must fit one ARQ payload (`PAYLOAD_MAX_SIZE` = 162 B), and the budget for `f` is measured over the **serialized JSON**, not over the raw name — JSON escaping (`"` → `\"`, `\` → `\\`, control characters → `\n` / `\u00XX`) means one name byte can cost several bytes on the wire. The name is shortened until the serialized JSON actually fits (BUG-33); a legal name is always sent, truncated if necessary, keeping the **extension** and never cutting a UTF-8 character in half. `fit_filename()` truncates the stem and appends the suffix, e.g. `una_cancion_con_un_nombre_muy_largo.mp3` → `una_cancion_con_un.mp3`. Cutting the tail instead dropped `.mp3`/`.pdf` and left the receiver with an untyped file. The budget shrinks further when `m` and/or `o` (origin station) are present, down to ~21 B with both.

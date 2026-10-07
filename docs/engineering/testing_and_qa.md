@@ -21,7 +21,7 @@ PTAC enforces a 4-tier verification model aligned with the V-Model development l
 ## 🚀 Running the Automated Test Suite
 
 ```bash
-# 1. Run full unit test suite (~165 tests)
+# 1. Run full unit test suite (262 tests, incl. BUG-34/35/41/42/43 regressions)
 pytest tests/ -v
 
 # 2. Run Layer-specific sandboxes

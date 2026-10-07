@@ -14,7 +14,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **PoC experimental funcional** de un **sistema embebido hardware-software**: protocolo de 4 capas + plataforma de hardware base (Pi Zero 2W, Pico, CC1101), con validación RF de laboratorio (≤100 m a 0 dBm), para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: ~165 tests + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: 262 tests + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
 
 La coordinación en catástrofes es la **motivación y el trabajo futuro**, no el producto de esta entrega. No se atribuyen a PTAC resultados de rescate ni eficacia institucional.
 
@@ -532,6 +532,8 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 ### Autenticación: HMAC-SHA256/64 (opcional)
 
 - **Clave pre-compartida** (PSK) entre emisor y receptor
+- La clave efectiva puede venir de `ptac_config.yaml` (`hmac_key`) o de `--hmac-key`; el flag de CLI tiene prioridad. Una clave en el YAML, sin flags, activa HMAC de extremo a extremo
+- HMAC queda activo **sí y sólo si** existe clave efectiva: `hmac_enabled` por sí solo no autentica nada, y `main.py config` nunca reporta "enabled" sin clave aplicable
 - Autentica al emisor **sin cifrar** el contenido
 - Postura campo/aficionado (DS 523/2006): el payload sigue siendo legible; lab es SRD (RE 1985)
 - Longitud: 64 bits (8 bytes) de tag HMAC
@@ -548,9 +550,11 @@ Esquema canónico por cable (claves cortas para caber en el payload ARQ):
 |---|---|
 | `f` | Nombre de archivo (sanitizado, sin path) |
 | `s` | Tamaño original en bytes |
-| `c` | Tamaño comprimido en bytes |
+| `c` | Tamaño comprimido en bytes (el RX lo valida al parsear: entero y `0 < c <= MAX_FILE_SIZE`; si no, `MetadataError` antes de asignar memoria) |
 | `h` | SHA-256 completo del original (64 hex) |
 | `m` | Tag HMAC-SHA256/64 (opcional) |
+
+**Presupuesto del nombre.** El metadata debe caber en un payload ARQ (`PAYLOAD_MAX_SIZE` = 162 B) y el presupuesto de `f` se mide sobre el **JSON serializado** (las comillas, backslashes y caracteres de control se escapan, así que un byte del nombre puede costar varios bytes en el aire). El nombre se recorta hasta que el JSON serializado cabe de verdad; un nombre legal siempre se envía, truncado si hace falta, con la extensión conservada y sin cortar caracteres UTF-8 a la mitad.
 
 ### Límite de tamaño de archivo
 
