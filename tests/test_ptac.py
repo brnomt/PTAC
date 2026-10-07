@@ -567,6 +567,23 @@ class TestSessionManager(unittest.TestCase):
         fetched = self.sm.get_session("sess-004")
         self.assertEqual(fetched.status, "completed")
 
+    def test_session_status_vocabulary(self):
+        """BUG-45: one canonical success string; no 'complete' alias."""
+        import inspect
+        import main as ptac_main
+        import ptac.sessions.manager as mgr_mod
+
+        allowed = {"open", "transferring", "completed", "failed"}
+        src = inspect.getsource(mgr_mod.SessionManager.close_session)
+        self.assertIn('status: str = "completed"', src)
+        self.assertNotIn('status: str = "complete"', src)
+        # Production writers in main.py must not invent a fifth spelling.
+        main_src = inspect.getsource(ptac_main.PTACNode)
+        for bad in ('status="complete"', "status='complete'"):
+            self.assertNotIn(bad, main_src)
+        self.assertIn('status="completed"', main_src)
+        self.assertTrue(allowed >= {"completed", "failed", "transferring", "open"})
+
     def test_list_sessions(self):
         self.sm.create_session("s1", "p1")
         self.sm.create_session("s2", "p2")
@@ -3668,8 +3685,8 @@ class TestBug34CloseReleasesWorkerConnections(unittest.TestCase):
         self.mgr.create_session(sid, peer_address="CC1101-LOCAL")
         self.mgr.update_session(sid, file_name="payload.bin", file_size=8)
         self.assertEqual(self.mgr.get_session(sid).file_name, "payload.bin")
-        self.mgr.close_session(sid, status="complete")
-        self.assertEqual(self.mgr.get_session(sid).status, "complete")
+        self.mgr.close_session(sid)  # default must be "completed" (BUG-45)
+        self.assertEqual(self.mgr.get_session(sid).status, "completed")
         self.assertEqual([s.session_id for s in self.mgr.list_sessions()], [sid])
         self.mgr.close()
         self.mgr.close()  # idempotent through the normal path too

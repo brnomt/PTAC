@@ -265,8 +265,8 @@ class SessionManager:
             values,
         )
 
-    def close_session(self, session_id: str, status: str = "complete") -> None:
-        """Mark a session as closed with the given *status* (BUG-08)."""
+    def close_session(self, session_id: str, status: str = "completed") -> None:
+        """Mark a session as closed with the given *status* (BUG-08 / BUG-45)."""
         now = time.time()
         self._execute(
             "UPDATE sessions SET status = ?, ended_at = ? WHERE session_id = ?",
@@ -478,9 +478,9 @@ if __name__ == "__main__":
         print(f"[Metrics] ✓ Saved & retrieved: {fetched_m.to_dict()}")
 
         # --- Close session ---
-        sm.close_session(sid, status="complete")
+        sm.close_session(sid, status="completed")
         closed = sm.get_session(sid)
-        assert closed.status == "complete"
+        assert closed.status == "completed"
         print(f"[Session] ✓ Closed with status={closed.status}")
 
         sm.close()

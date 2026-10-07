@@ -205,7 +205,7 @@ class SessionInfo:
     file_name: str = ""
     file_size: int = 0
     file_hash: str = ""
-    status: str = "open"  # open | transferring | complete | aborted
+    status: str = "open"  # open | transferring | completed | failed
 
 
 @dataclass
