@@ -101,9 +101,16 @@ def compute_hmac(data: bytes, key: bytes) -> bytes:
     return full_hmac[:8]  # Truncate to 64 bits
 
 
-def verify_hmac(data: bytes, tag: bytes, key: bytes) -> bool:
-    """Verify an HMAC-SHA256/64 tag. Returns True on match."""
-    expected = compute_hmac(data, key)
+def verify_hmac(data, tag: bytes, key: bytes) -> bool:
+    """Verify an HMAC-SHA256/64 tag. Returns True on match.
+
+    ``data`` is the authenticated bytes, or an ``hmac.HMAC`` already fed with
+    them (the RX streams the file through it; ``key`` is then unused).
+    """
+    if isinstance(data, hmac_module.HMAC):
+        expected = data.digest()[:8]
+    else:
+        expected = compute_hmac(data, key)
     return hmac_module.compare_digest(expected, tag)
 
 
@@ -770,6 +777,19 @@ class PTACNode:
                             f"got {len(metadata['h'])} chars"
                         )
                     int(metadata["h"], 16)  # validate hex
+                    # Card #77: a malformed tag is an authentication failure (0x06),
+                    # not a TypeError/ValueError from deep inside verification.
+                    m_val = metadata.get("m")
+                    if m_val is not None:
+                        try:
+                            if type(m_val) is not str or len(m_val) != 16:
+                                raise ValueError
+                            bytes.fromhex(m_val)
+                        except ValueError:
+                            raise IntegrityError(
+                                f"Invalid HMAC tag 'm' in FILE_META: expected 16 hex "
+                                f"chars, got {m_val!r} (Error 0x06)"
+                            ) from None
                 except (ValueError, UnicodeDecodeError) as exc:
                     logger.warning("Rejected malformed FILE_META (%s) — waiting for retry", exc)
                     continue
@@ -948,7 +968,7 @@ class PTACNode:
                         "has no HMAC key — tag ignored, sender NOT authenticated"
                     )
                 elif mac_ctx is not None:
-                    if hmac_module.compare_digest(mac_ctx.digest()[:8], bytes.fromhex(hmac_tag_hex)):
+                    if verify_hmac(mac_ctx, bytes.fromhex(hmac_tag_hex), self.hmac_key):
                         logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")
                     else:
                         logger.warning(
@@ -1774,10 +1794,13 @@ async def cmd_test(args) -> int:
     print(f"  Medium:       {'half-duplex shared (collisions on)' if args.half_duplex else 'full-duplex (no collisions)'}")
     print()
 
-    # Card #77: the YAML key applies here too ('test' has no --hmac-key flag).
-    hmac_key = resolve_hmac_key()
+    # Card #77: --hmac-key (else the YAML key) signs on TX and verifies on RX;
+    # --rx-hmac-key overrides the RX side ("" = keyless receiver).
+    hmac_key = resolve_hmac_key(getattr(args, "hmac_key", ""))
+    rx_flag = getattr(args, "rx_hmac_key", None)
+    rx_key = hmac_key if rx_flag is None else bytes.fromhex(rx_flag)
     node_tx = PTACNode(radio=radio_a, compression=args.compression, hmac_key=hmac_key, db_path=":memory:")
-    node_rx = PTACNode(radio=radio_b, compression=args.compression, hmac_key=hmac_key, db_path=":memory:")
+    node_rx = PTACNode(radio=radio_b, compression=args.compression, hmac_key=rx_key, db_path=":memory:")
     # Telemetría de ambos extremos en archivos separados (sólo lectura).
     tel_file = getattr(args, "telemetry_file", "ptac_telemetry.jsonl")
     tel_tx = _start_telemetry(node_tx, args, path=tel_file)
@@ -1891,6 +1914,16 @@ def cmd_info(_args) -> int:
 #  Argument Parser
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _hex_key(value: str) -> str:
+    """argparse type: an HMAC key must be hex (card #77) — fail at parse time."""
+    try:
+        bytes.fromhex(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"HMAC key must be an even-length hex string, got {value!r}") from None
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -1950,7 +1983,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_p.add_argument("--baudrate", type=int, default=cfg.PICO_UART_BAUDRATE, help="UART baudrate")
     send_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
-    send_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
+    send_p.add_argument("--hmac-key", type=_hex_key, default="", help="HMAC-SHA256/64 key (hex)")
     send_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
     send_p.add_argument("--metrics-dir", type=str, default=cfg.METRICS_DIR, help="Metrics output dir")
     send_p.add_argument("--skip-syn", action="store_true",
@@ -1978,7 +2011,7 @@ def build_parser() -> argparse.ArgumentParser:
     recv_p.add_argument("--baudrate", type=int, default=cfg.PICO_UART_BAUDRATE, help="UART baudrate")
     recv_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
-    recv_p.add_argument("--hmac-key", type=str, default="", help="HMAC-SHA256/64 key (hex)")
+    recv_p.add_argument("--hmac-key", type=_hex_key, default="", help="HMAC-SHA256/64 key (hex)")
     recv_p.add_argument("--db", type=str, default=cfg.DEFAULT_DB_PATH, help="SQLite DB path")
     recv_p.add_argument("--skip-syn", action="store_true",
                         help="Simplex mode: listen directly for FILE_META, no SYN handshake")
@@ -2015,6 +2048,10 @@ def build_parser() -> argparse.ArgumentParser:
                              "(BUG-25). Default is full-duplex (no collisions)")
     test_p.add_argument("--compression", type=str, default=cfg.COMPRESSION_ALGO,
                          choices=["lz4", "none"], help="Compression algorithm")
+    test_p.add_argument("--hmac-key", type=_hex_key, default="",
+                        help="HMAC-SHA256/64 key (hex) for both nodes (default: YAML hmac_key)")
+    test_p.add_argument("--rx-hmac-key", type=_hex_key, default=None,
+                        help="Receiver key override (hex); \"\" = keyless receiver")
     _add_telemetry_args(test_p)
 
     # ── info ──

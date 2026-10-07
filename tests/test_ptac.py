@@ -3553,6 +3553,161 @@ class TestCard77UnsignedReceiverWarns(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  Card #77 — 'main.py test' HMAC end-to-end, verify_hmac as the only comparison,
+#  malformed "m" → Error 0x06
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCard77HmacEndToEnd(unittest.TestCase):
+    """Real loopback transfers through cmd_test: same key accepted, different
+    RX key discarded with Error 0x06, keyless RX accepted with a warning, and a
+    YAML-only key signs and verifies without any flag."""
+
+    KEY_HEX = "a1b2c3d4e5f60718"
+    OTHER_HEX = "0102030405060708"
+
+    def setUp(self):
+        from ptac import config
+        self._saved_hmac = (config.HMAC_ENABLED, config.HMAC_KEY)
+        config.HMAC_KEY = b""
+
+    def tearDown(self):
+        from ptac import config
+        config.HMAC_ENABLED, config.HMAC_KEY = self._saved_hmac
+
+    def _cmd_test(self, **hmac_args):
+        """Run the real cmd_test; return (exit_code, stdout, log_messages)."""
+        import contextlib
+        import io
+        import logging
+
+        class _Collector(logging.Handler):
+            def __init__(self):
+                super().__init__(level=logging.INFO)
+                self.messages = []
+
+            def emit(self, record):
+                self.messages.append(record.getMessage())
+
+        args = _cmd_test_args()
+        for k, v in hmac_args.items():
+            setattr(args, k, v)
+        collector = _Collector()
+        root = logging.getLogger()
+        old_level = root.level
+        root.setLevel(logging.INFO)
+        root.addHandler(collector)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                code = _run_cmd_test(args)
+        finally:
+            root.removeHandler(collector)
+            root.setLevel(old_level)
+        return code, out.getvalue(), collector.messages
+
+    def test_same_key_transfers_and_goes_through_verify_hmac(self):
+        from unittest import mock
+        import main as ptac_main
+        with mock.patch.object(ptac_main, "verify_hmac", wraps=ptac_main.verify_hmac) as spy:
+            code, out, logs = self._cmd_test(hmac_key=self.KEY_HEX)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(spy.called)
+        self.assertTrue(any("sender authenticated" in m for m in logs), logs)
+
+    def test_different_rx_key_is_rejected_with_0x06(self):
+        code, out, _ = self._cmd_test(hmac_key=self.KEY_HEX, rx_hmac_key=self.OTHER_HEX)
+        self.assertNotEqual(code, 0)
+        self.assertIn("RX ERROR", out)
+        self.assertIn("0x06", out)
+
+    def test_keyless_rx_accepts_but_warns(self):
+        code, out, logs = self._cmd_test(hmac_key=self.KEY_HEX, rx_hmac_key="")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(any("NOT authenticated" in m for m in logs), logs)
+
+    def test_yaml_key_signs_and_verifies_without_flags(self):
+        TestCard77HmacConfigWiring._load_yaml_app(f'  hmac_key: "{self.KEY_HEX}"\n')
+        code, out, logs = self._cmd_test()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(any("sender authenticated" in m for m in logs), logs)
+        # The YAML key really signed: an RX holding another key must reject it.
+        code, out, _ = self._cmd_test(rx_hmac_key=self.OTHER_HEX)
+        self.assertNotEqual(code, 0)
+        self.assertIn("0x06", out)
+
+    def test_invalid_hex_key_flag_rejected_by_parser(self):
+        import contextlib
+        import io
+        import main as ptac_main
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            ptac_main.build_parser().parse_args(["test", "--hmac-key", "zz"])
+
+    def test_verify_hmac_accepts_streaming_context(self):
+        import hashlib
+        import hmac
+        from main import compute_hmac, verify_hmac
+        key, data = b"k" * 16, b"payload" * 100
+        ctx = hmac.new(key, digestmod=hashlib.sha256)
+        ctx.update(data)
+        self.assertTrue(verify_hmac(ctx, compute_hmac(data, key), key))
+        self.assertFalse(verify_hmac(ctx, compute_hmac(b"other", key), key))
+
+
+class TestCard77MalformedTagIs0x06(unittest.TestCase):
+    """A FILE_META "m" that is not 16 hex chars used to blow up as
+    TypeError/ValueError inside verification; it must be Error 0x06."""
+
+    def _receive_with_tag(self, tag_value):
+        import types
+        from unittest import mock
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        with tempfile.TemporaryDirectory() as tmp:
+            radio_tx, radio_rx = create_loopback_pair()
+            kw = dict(db_path=":memory:", skip_syn=True, meta_max_retries=2,
+                      meta_ack_timeout=0.2, receive_dir=tmp, hmac_key=b"k" * 8)
+            node_tx = ptac_main.PTACNode(radio=radio_tx, **kw)
+            node_rx = ptac_main.PTACNode(radio=radio_rx, **kw)
+            src = os.path.join(tmp, "payload.bin")
+            with open(src, "wb") as f:
+                f.write(os.urandom(256))
+            bad = types.SimpleNamespace(hex=lambda: tag_value)
+
+            async def run():
+                await radio_tx.initialize()
+                await radio_rx.initialize()
+                return await asyncio.gather(
+                    node_tx.send_file(src),
+                    node_rx.receive_file(output_dir=os.path.join(tmp, "recv"),
+                                         timeout_s=5.0),
+                    return_exceptions=True,
+                )
+
+            try:
+                with mock.patch.object(ptac_main, "compute_hmac", lambda d, k: bad):
+                    return asyncio.run(run())[1]
+            finally:
+                node_tx.close()
+                node_rx.close()
+
+    def test_non_hex_tag(self):
+        err = self._receive_with_tag("zzzzzzzzzzzzzzzz")
+        self.assertIsInstance(err, IntegrityError)
+        self.assertIn("0x06", str(err))
+
+    def test_wrong_type_tag(self):
+        err = self._receive_with_tag(12345)
+        self.assertIsInstance(err, IntegrityError)
+        self.assertIn("0x06", str(err))
+
+    def test_wrong_length_tag(self):
+        err = self._receive_with_tag("abcd")
+        self.assertIsInstance(err, IntegrityError)
+        self.assertIn("0x06", str(err))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  BUG-34: SessionManager.close() must release worker-thread connections
 # ═══════════════════════════════════════════════════════════════════════════════
 

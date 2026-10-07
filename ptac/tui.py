@@ -218,7 +218,7 @@ if TEXTUAL_AVAILABLE:
 
                     with Horizontal(classes="row"):
                         yield Label("HMAC Key (Hex):", classes="label-title")
-                        yield Input(placeholder="Optional security key", id="input_hmac")
+                        yield Input(placeholder="Optional, hex (e.g. a1b2c3d4...)", id="input_hmac")
 
                     with Horizontal(classes="row"):
                         yield Label("SQLite DB Path:", classes="label-title")
@@ -313,6 +313,14 @@ if TEXTUAL_AVAILABLE:
             except ValueError:
                 baud = 921600
                 timeout_val = 300.0
+
+            hmac_input = self.query_one("#input_hmac", Input)
+            try:
+                bytes.fromhex(hmac_input.value.strip())
+            except ValueError:
+                self.notify("HMAC key must be even-length hex (0-9, a-f)", severity="error")
+                hmac_input.focus()
+                return
 
             comp_id = self.query_one("#comp_select", RadioSet).pressed_button.id
             compression = "lz4" if comp_id == "comp_lz4" else "none"
