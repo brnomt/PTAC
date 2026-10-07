@@ -50,7 +50,7 @@
 
   <ellipse cx="660" cy="300" rx="95" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
   <text x="660" y="297" text-anchor="middle" font-size="10" fill="#555">Codificar</text>
-  <text x="660" y="311" text-anchor="middle" font-size="10" fill="#555">RS(255,193)</text>
+  <text x="660" y="311" text-anchor="middle" font-size="10" fill="#555">RS(240,178)</text>
 
   <ellipse cx="420" cy="400" rx="105" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
   <text x="420" y="397" text-anchor="middle" font-size="10" fill="#555">Transmitir</text>

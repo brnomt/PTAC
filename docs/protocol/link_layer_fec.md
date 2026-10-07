@@ -1,21 +1,21 @@
 # 🔗 Data Link Layer & FEC Specification (Layer 2)
 
-Layer 2 provides Forward Error Correction (FEC), software CRC detection, and byte permutation to recover corrupted symbols over noisy RF channels without triggering immediate retransmissions.
+Layer 2 provides Forward Error Correction (FEC), software CRC detection, and intra-codeword block interleaving over noisy RF channels without triggering immediate retransmissions. A frame whose damage exceeds the FEC capacity is dropped as a *loss* and recovered by ARQ retransmission — no error code goes on air for it.
 
 ---
 
 ## 🧮 Reed-Solomon Code `RS(240, 178)`
 
-PTAC implements a shortened Reed-Solomon code derived from standard NASA/CCSDS $GF(2^8)$ algebra:
+PTAC implements a shortened Reed-Solomon code over $GF(2^8)$ on top of the `reedsolo` Python library with its default parameters (`RSCodec(nsym=62, nsize=240)`): the mother code `RS(255, 193)` shortened to 240 symbols.
 
 | Parameter | Symbol | Value | Description |
 |---|---|---|---|
-| **Codeword Length** | $n$ | 240 bytes | Total block length transmitted on the wire. |
+| **Codeword Length** | $n$ | 240 bytes | Total RS codeword (data + parity). On the wire the frame is 243 B: 240 B codeword + 3 B envelope. |
 | **Data Payload** | $k$ | 178 bytes | 176 bytes payload + 2 bytes in-FEC CRC-16. |
 | **Parity Symbols** | $2t$ | 62 bytes | Redundancy appended to data block. |
 | **Correction Capacity**| $t$ | 31 bytes | Maximum corrupt bytes completely repairable per block. |
-| **Code Overhead** | — | **34.8%** | $(240 - 178) / 178$. |
-| **Coding Gain** | — | **~6 dB** | Allows reception with $4\times$ less transmission power. |
+| **Code Overhead** | — | **34.8%** | $(240 - 178) / 178 = 62/178$ relative to the data block (equivalently 25.8% of the 240 B codeword). |
+| **Coding Gain** | — | **~6 dB** | Theoretical estimate of what the redundancy buys ($4\times$ less transmission power for the same block error rate). **Not measured** on PTAC hardware. |
 
 ### Shortened Code & Virtual Padding
 The natural Galois field length is $N=255$. To fit within CC1101 packet boundaries ($\le 255$ B), the codec uses $15$ virtual zero bytes during encoding and decoding:
@@ -29,11 +29,13 @@ Unlike traditional networking stacks that place the CRC outside the FEC block, P
 
 ```
 [Transmission Pipeline]
-Payload (<= 176 B) -> [Append CRC-16] -> RS(240,178) Encode (+62 B Parity) -> Interleave -> Envelope -> Radio
+ARQ frame (<= 176 B) -> [Append CRC-16] -> RS(240,178) Encode (+62 B Parity) -> Interleave -> Envelope -> Radio
 
 [Reception Pipeline]
-Radio -> De-envelope -> De-interleave -> RS Decode (repairs <= 31 B) -> Validate CRC-16 -> Payload
+Radio -> De-envelope -> De-interleave -> RS Decode (repairs <= 31 B) -> Validate CRC-16 -> ARQ frame
 ```
+
+The 176 B information block is the serialised ARQ frame: 6 B ARQ header + 8 B session ID + ≤ 162 B application payload.
 
 > **Why CRC-Inside-FEC?**
 > If the CRC were placed outside, a single corrupted bit would cause the CRC check to fail and discard the packet *before* Reed-Solomon has the opportunity to repair it. Placing CRC inside ensures FEC always attempts recovery first.
@@ -48,7 +50,7 @@ PTAC applies a matrix block interleaver inside each RS codeword:
 - **No header and no padding.** The permutation is defined by the codeword length L alone, so the output is exactly L bytes. The old 2-byte `orig_len` header travelled outside RS, and a single bad byte there discarded frames RS could repair. The receiver also takes the codeword from the real packet length and treats `SOH`/`len` as hints. See `packet_specification.md` and PTAC.md §Interleaving for the FER comparison.
 
 > **Engineering Note (BUG-39):**
-> Current implementation operates *intra-codeword* (1 codeword per frame). Because RS corrects symbol errors regardless of their index within the block, intra-codeword interleaving does not enhance burst tolerance for single-codeword packets. Multi-codeword interleaving is scheduled for protocol v2.0.
+> Current implementation operates *intra-codeword* (1 codeword per frame). Because RS corrects symbol errors regardless of their index within the block, intra-codeword interleaving does not enhance burst tolerance for single-codeword packets. A multi-codeword interleaver was proposed for protocol v2.0, evaluated in detail and **rejected for this delivery**, pending channel-error measurement.
 >
 > A rigorous feasibility analysis of the proposed **D=4 multi-codeword interleaver** (theoretical burst gain, embedded footprint, latency, failure modes under severe fading, wire-format v2.0) is documented in [`future_multicodeword_interleaving.md`](future_multicodeword_interleaving.md). **Summary:** the change is *cheap in CPU/RAM* but has an *adverse failure mode* (a single lost packet corrupts all 4 codewords of the block), so it is deferred pending channel-error measurement; ARQ already recovers packet loss at optimal granularity.
 

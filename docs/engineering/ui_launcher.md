@@ -43,8 +43,9 @@ GUI/TUI ──► dict de lanzamiento ──► setattr(args, ...) ──► cmd
   `loopback_port`, `metrics_dir`, `reply_guard_ms`, telemetría
   (`telemetry_file`, `telemetry_interval_ms`, `no_telemetry`), logging
   (`log_level`, `log_file`) y config YAML; parámetros del modo `test`
-  (`size`, `error_rate`, `ber`, `burst_errors`, `latency`, `half_duplex`); y una
-  sección **Herramientas** que reutiliza los scripts del repo:
+  (`size`, `error_rate`, `ber`, `latency`, `half_duplex` y la longitud de ráfaga —
+  flag CLI `--burst-errors`, que llega al `LoopbackRadio` como `burst_error_len`);
+  y una sección **Herramientas** que reutiliza los scripts del repo:
   * *Analizar telemetría (.jsonl)* → `tools/telemetry_analyze.py` y abre el
     reporte HTML;
   * *Ver sesiones* → `main.py status`;

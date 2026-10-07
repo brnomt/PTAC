@@ -49,33 +49,33 @@
 
   <!-- Artifacts inside Pi Zero 2W -->
   <rect x="80" y="180" width="180" height="52" class="artifact-box" rx="4"/>
-  <text x="92" y="196" class="artifact-title">«artifact» PTAC-Node-App</text>
+  <text x="92" y="196" class="artifact-title">«artifact» main.py + ptac/</text>
   <text x="92" y="210" class="artifact-text">Python 3.x package</text>
-  <text x="92" y="224" class="artifact-text">main.py, lib/*</text>
+  <text x="92" y="224" class="artifact-text">main.py, ptac/*</text>
 
   <rect x="275" y="180" width="140" height="52" class="artifact-box" rx="4"/>
   <text x="287" y="196" class="artifact-title">«artifact» Tests</text>
-  <text x="287" y="210" class="artifact-text">Smoke tests / CI</text>
+  <text x="287" y="210" class="artifact-text">pytest · tests/</text>
   <text x="287" y="224" class="artifact-text">pytest</text>
 
   <rect x="200" y="245" width="130" height="28" class="artifact-box" rx="4"/>
   <text x="215" y="262" class="artifact-title">«DB» SQLite</text>
-  <text x="340" y="262" class="artifact-text">ptac.db</text>
+  <text x="340" y="262" class="artifact-text">ptac_sessions.db</text>
 
   <!-- Device 2: RP2040 -->
   <rect x="65" y="325" width="430" height="155" class="dev-box2" rx="5"/>
   <text x="78" y="345" class="dev-title">«device» Raspberry Pi Pico (RP2040)</text>
-  <text x="78" y="360" class="dev-meta">MicroPython / C++ — Puente UART</text>
+  <text x="78" y="360" class="dev-meta">MicroPython — Puente UART</text>
 
   <rect x="80" y="375" width="195" height="48" class="artifact-box" rx="4"/>
   <text x="92" y="391" class="artifact-title">«artifact» Firmware</text>
-  <text x="92" y="405" class="artifact-text">MicroPython / C++</text>
+  <text x="92" y="405" class="artifact-text">MicroPython</text>
   <text x="92" y="419" class="artifact-text">UART bridge protocol</text>
 
   <rect x="290" y="375" width="185" height="48" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
   <text x="302" y="391" class="dev-title" font-size="9">Configuración UART</text>
-  <text x="302" y="405" class="dev-meta">115200 bps, 8N1</text>
-  <text x="302" y="419" class="dev-meta">Buffer 256 bytes</text>
+  <text x="302" y="405" class="dev-meta">921600 bps, 8N1</text>
+  <text x="302" y="419" class="dev-meta">Protocolo binario</text>
 
   <!-- Device 3: CC1101 -->
   <rect x="65" y="500" width="430" height="100" class="dev-box" rx="5"/>
@@ -88,7 +88,7 @@
   <rect x="290" y="548" width="185" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
   <text x="302" y="563" class="dev-title" font-size="9">Modo</text>
   <text x="302" y="577" class="dev-meta">TDD (Time Division Duplex)</text>
-  <text x="302" y="591" class="dev-meta">Payload ≤ 64 bytes</text>
+  <text x="302" y="591" class="dev-meta">Payload ≤ 255 B (FIFO 64 B)</text>
 
   <!-- Device 4: Antena -->
   <rect x="65" y="615" width="430" height="28" class="dev-box2" rx="5"/>
@@ -107,33 +107,33 @@
   <text x="608" y="165" class="dev-meta">OS: Raspbian Lite — Python 3.x</text>
 
   <rect x="610" y="180" width="180" height="52" class="artifact-box" rx="4"/>
-  <text x="622" y="196" class="artifact-title">«artifact» PTAC-Node-App</text>
+  <text x="622" y="196" class="artifact-title">«artifact» main.py + ptac/</text>
   <text x="622" y="210" class="artifact-text">Python 3.x package</text>
-  <text x="622" y="224" class="artifact-text">main.py, lib/*</text>
+  <text x="622" y="224" class="artifact-text">main.py, ptac/*</text>
 
   <rect x="805" y="180" width="140" height="52" class="artifact-box" rx="4"/>
   <text x="817" y="196" class="artifact-title">«artifact» Tests</text>
-  <text x="817" y="210" class="artifact-text">Smoke tests / CI</text>
+  <text x="817" y="210" class="artifact-text">pytest · tests/</text>
   <text x="817" y="224" class="artifact-text">pytest</text>
 
   <rect x="730" y="245" width="130" height="28" class="artifact-box" rx="4"/>
   <text x="745" y="262" class="artifact-title">«DB» SQLite</text>
-  <text x="870" y="262" class="artifact-text">ptac.db</text>
+  <text x="870" y="262" class="artifact-text">ptac_sessions.db</text>
 
   <!-- Device 2: RP2040 -->
   <rect x="595" y="325" width="430" height="155" class="dev-box2" rx="5"/>
   <text x="608" y="345" class="dev-title">«device» Raspberry Pi Pico (RP2040)</text>
-  <text x="608" y="360" class="dev-meta">MicroPython / C++ — Puente UART</text>
+  <text x="608" y="360" class="dev-meta">MicroPython — Puente UART</text>
 
   <rect x="610" y="375" width="195" height="48" class="artifact-box" rx="4"/>
   <text x="622" y="391" class="artifact-title">«artifact» Firmware</text>
-  <text x="622" y="405" class="artifact-text">MicroPython / C++</text>
+  <text x="622" y="405" class="artifact-text">MicroPython</text>
   <text x="622" y="419" class="artifact-text">UART bridge protocol</text>
 
   <rect x="820" y="375" width="185" height="48" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
   <text x="832" y="391" class="dev-title" font-size="9">Configuración UART</text>
-  <text x="832" y="405" class="dev-meta">115200 bps, 8N1</text>
-  <text x="832" y="419" class="dev-meta">Buffer 256 bytes</text>
+  <text x="832" y="405" class="dev-meta">921600 bps, 8N1</text>
+  <text x="832" y="419" class="dev-meta">Protocolo binario</text>
 
   <!-- Device 3: CC1101 -->
   <rect x="595" y="500" width="430" height="100" class="dev-box" rx="5"/>
@@ -146,7 +146,7 @@
   <rect x="820" y="548" width="185" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
   <text x="832" y="563" class="dev-title" font-size="9">Modo</text>
   <text x="832" y="577" class="dev-meta">TDD (Time Division Duplex)</text>
-  <text x="832" y="591" class="dev-meta">Payload ≤ 64 bytes</text>
+  <text x="832" y="591" class="dev-meta">Payload ≤ 255 B (FIFO 64 B)</text>
 
   <!-- Device 4: Antena -->
   <rect x="595" y="615" width="430" height="28" class="dev-box2" rx="5"/>
@@ -155,21 +155,21 @@
   <!-- ==================== CONNECTIONS WITHIN NODES ==================== -->
   <!-- Emisor: Pi Zero 2W ↔ RP2040 -->
   <text x="55" y="285" class="conn-label">«UART»</text>
-  <text x="55" y="296" class="conn-detail">115200 bps</text>
+  <text x="55" y="296" class="conn-detail">921600 bps</text>
   <path d="M 55 288 L 48 288 L 48 345 L 55 345" stroke="#555" stroke-width="0.8" fill="none"/>
 
   <!-- Emisor: RP2040 ↔ CC1101 -->
   <text x="55" y="435" class="conn-label">«SPI»</text>
-  <text x="55" y="446" class="conn-detail">≤ 4 MHz</text>
+  <text x="55" y="446" class="conn-detail">8 MHz</text>
   <path d="M 55 448 L 48 448 L 48 550 L 55 550" stroke="#555" stroke-width="0.8" fill="none"/>
 
   <!-- Receptor: same internal connections -->
   <text x="535" y="285" class="conn-label">«UART»</text>
-  <text x="535" y="296" class="conn-detail">115200 bps</text>
+  <text x="535" y="296" class="conn-detail">921600 bps</text>
   <path d="M 535 288 L 542 288 L 542 345 L 535 345" stroke="#555" stroke-width="0.8" fill="none"/>
 
   <text x="535" y="435" class="conn-label">«SPI»</text>
-  <text x="535" y="446" class="conn-detail">≤ 4 MHz</text>
+  <text x="535" y="446" class="conn-detail">8 MHz</text>
   <path d="M 535 448 L 542 448 L 542 550 L 535 550" stroke="#555" stroke-width="0.8" fill="none"/>
 
   <!-- ==================== CROSS-NODE RF LINK ==================== -->

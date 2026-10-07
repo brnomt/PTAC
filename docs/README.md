@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 262 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
+PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 264 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
 
 ---
 
@@ -29,10 +29,10 @@ docs/
 │
 ├── hardware/                       # Physical implementation and microcontroller firmware
 │   ├── bom_and_wiring.md           # Bill of Materials (<$30/nodo), Pinout Pico ↔ CC1101, Power
-│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.4.2 binary UART @ 921600)
+│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.6.0 binary UART @ 921600)
 │
 ├── BITACORA_2026-09-23_bringup_RF.md   # RF bring-up: 10 root causes with their measurements
-├── BITACORA_2026-10-05_throughput_telemetry_gui.md  # 14.9→65.5 kbps, telemetry + GUI launcher
+├── BITACORA_2026-10-05_throughput_telemetry_gui.md  # 14.9→~32 kbps RF (bench 65.5 kbps, not a peak), telemetry + GUI launcher
 ├── BUG-40-cmd_rx-cdc-wedge.md          # The Ctrl-C/CMD_RX opcode collision (diagnosis corrected)
 │
 ├── engineering/                    # Standards, verification and performance evaluation
@@ -41,9 +41,6 @@ docs/
 │   ├── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
 │   ├── telemetry.md                # Live telemetry: JSONL schema, ANSI panel, non-invasive integration
 │   └── ui_launcher.md              # Operator launcher: TUI vs GUI routing, basic/advanced modes (card #78)
-│
-└── assets/
-    └── slides/                     # Technical presentation decks (PPTX/PDF) and generation scripts
 ```
 
 ---
@@ -54,7 +51,7 @@ docs/
 |---|---|---|
 | **RF Band & Modulation** | 433.95 MHz ISM · 2-GFSK · 250 kbps raw bitrate · TDD | [`protocol/physical_layer.md`](protocol/physical_layer.md) |
 | **Error Correction (FEC)** | Reed-Solomon RS(240,178) · Corrects $\le 31$ bytes · 34.8% overhead | [`protocol/link_layer_fec.md`](protocol/link_layer_fec.md) |
-| **Flow Control** | Selective-Repeat ARQ · Window size 8 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
+| **Flow Control** | Selective-Repeat ARQ · Window size 16 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
 | **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [`protocol/application_layer.md`](protocol/application_layer.md) |
 | **Hardware BOM** | Radio stack &lt; USD 30; nodo completo &lt; USD 60 (Pi Zero 2W + Pico + CC1101 + SD/alimentación) | [`hardware/bom_and_wiring.md`](hardware/bom_and_wiring.md) |
 | **Effective Net Throughput** | **Measured over the air 2026-09-23: 14.9 kbps** end-to-end (200 KB incompressible, 1452 frames, 0 retransmissions, SHA-256 verified). ~4% of the 250 kbps channel: per-byte USB-CDC framing + half-duplex ACK round trip | [`BITACORA_2026-09-23_bringup_RF.md`](BITACORA_2026-09-23_bringup_RF.md) · [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |

@@ -32,18 +32,18 @@
   <text x="600" y="39" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Capa Física (Physical Layer)</text>
 
   <!-- Boxes at y=55, w=180, h=140, gap=20 — start x=110 -->
-  <!-- [1] CC1101Config  x=110 -->
+  <!-- [1] ptac.config  x=110 -->
   <rect x="110" y="55" width="180" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
   <rect x="110" y="55" width="180" height="26" rx="5" fill="#1E3A5F"/>
   <rect x="110" y="73" width="180" height="8" fill="#1E3A5F"/>
-  <text x="200" y="73" text-anchor="middle" font-size="12" font-weight="bold" fill="white">CC1101Config</text>
+  <text x="200" y="73" text-anchor="middle" font-size="12" font-weight="bold" fill="white">ptac.config</text>
   <line x1="110" y1="81" x2="290" y2="81" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="120" y="98" font-size="9.5" fill="#37474F">+ frequency: float</text>
-  <text x="120" y="114" font-size="9.5" fill="#37474F">+ modulation: Modulation</text>
-  <text x="120" y="130" font-size="9.5" fill="#37474F">+ data_rate: int</text>
+  <text x="120" y="98" font-size="9.5" fill="#37474F">RF_FREQUENCY_HZ: float</text>
+  <text x="120" y="114" font-size="9.5" fill="#37474F">RF_MODULATION: str</text>
+  <text x="120" y="130" font-size="9.5" fill="#37474F">RF_DATA_RATE_BPS: int</text>
   <line x1="110" y1="139" x2="290" y2="139" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="120" y="156" font-size="9.5" fill="#546E7A">+ from_dict(d) → Config</text>
-  <text x="120" y="172" font-size="9.5" fill="#546E7A">+ to_dict() → dict</text>
+  <text x="120" y="156" font-size="9.5" fill="#546E7A">+ load_config(path) → dict</text>
+  <text x="120" y="172" font-size="9.5" fill="#546E7A">+ generate_default_config(p)</text>
 
   <!-- [2] CC1101RadioBase «abstract»  x=310 -->
   <rect x="310" y="55" width="180" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -52,11 +52,11 @@
   <text x="400" y="68" text-anchor="middle" font-size="9.5" font-style="italic" fill="#795548">«abstract»</text>
   <text x="400" y="78" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">CC1101RadioBase</text>
   <line x1="310" y1="81" x2="490" y2="81" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="320" y="98" font-size="9.5" fill="#37474F"># spi: SPI</text>
-  <text x="320" y="114" font-size="9.5" fill="#37474F"># config: CC1101Config</text>
-  <text x="320" y="130" font-size="9.5" fill="#37474F"># _lock: Lock</text>
+  <text x="320" y="98" font-size="9.5" fill="#37474F">+ initialize()</text>
+  <text x="320" y="114" font-size="9.5" fill="#37474F">+ send(data) · receive(t)</text>
+  <text x="320" y="130" font-size="9.5" fill="#37474F">+ get_rssi() · get_stats()</text>
   <line x1="310" y1="139" x2="490" y2="139" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="320" y="156" font-size="9.5" fill="#546E7A">+ transmit(data) → bool</text>
+  <text x="320" y="156" font-size="9.5" fill="#546E7A">+ close() · send_morse()</text>
   <text x="320" y="172" font-size="9" fill="#546E7A" font-style="italic">  {abstract}</text>
 
   <!-- [3] LoopbackRadio  x=510 -->
@@ -65,12 +65,12 @@
   <rect x="510" y="73" width="180" height="8" fill="#1E3A5F"/>
   <text x="600" y="73" text-anchor="middle" font-size="12" font-weight="bold" fill="white">LoopbackRadio</text>
   <line x1="510" y1="81" x2="690" y2="81" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="520" y="98" font-size="9.5" fill="#37474F">- buffer: bytearray</text>
-  <text x="520" y="114" font-size="9.5" fill="#37474F">- _lock: Lock</text>
+  <text x="520" y="98" font-size="9.5" fill="#37474F">- medium: SharedMedium</text>
+  <text x="520" y="114" font-size="9.5" fill="#37474F">- tx_queue: asyncio.Queue</text>
   <line x1="510" y1="126" x2="690" y2="126" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="520" y="143" font-size="9.5" fill="#546E7A">+ transmit(data) → bool</text>
-  <text x="520" y="159" font-size="9.5" fill="#546E7A">+ receive() → bytes</text>
-  <text x="520" y="175" font-size="9.5" fill="#546E7A">+ clear()</text>
+  <text x="520" y="143" font-size="9.5" fill="#546E7A">+ send(data) → None</text>
+  <text x="520" y="159" font-size="9.5" fill="#546E7A">+ receive(t) → bytes</text>
+  <text x="520" y="175" font-size="9.5" fill="#546E7A">+ get_stats() → dict</text>
 
   <!-- [4] PicoCC1101Radio  x=710 -->
   <rect x="710" y="55" width="180" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -78,11 +78,11 @@
   <rect x="710" y="73" width="180" height="8" fill="#1E3A5F"/>
   <text x="800" y="73" text-anchor="middle" font-size="12" font-weight="bold" fill="white">PicoCC1101Radio</text>
   <line x1="710" y1="81" x2="890" y2="81" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="720" y="98" font-size="9.5" fill="#37474F">- _gd0_pin: Pin</text>
-  <text x="720" y="114" font-size="9.5" fill="#37474F">- _cs_pin: Pin</text>
-  <text x="720" y="130" font-size="9.5" fill="#37474F">- _irq: Callable</text>
+  <text x="720" y="98" font-size="9.5" fill="#37474F">- _transport: PicoSerialTransport</text>
+  <text x="720" y="114" font-size="9.5" fill="#37474F">- last_rx_quality: dict</text>
+  <text x="720" y="130" font-size="9.5" fill="#37474F">- continuous_rx: bool</text>
   <line x1="710" y1="139" x2="890" y2="139" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="720" y="156" font-size="9.5" fill="#546E7A">+ transmit(data) → bool</text>
+  <text x="720" y="156" font-size="9.5" fill="#546E7A">+ send(data) → None</text>
   <text x="720" y="172" font-size="9.5" fill="#546E7A">+ receive(t) → bytes</text>
 
   <!-- [5] RadioManager  x=910 -->
@@ -92,11 +92,11 @@
   <text x="1000" y="73" text-anchor="middle" font-size="12" font-weight="bold" fill="white">RadioManager</text>
   <line x1="910" y1="81" x2="1090" y2="81" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="920" y="98" font-size="9.5" fill="#37474F">- radio: CC1101RadioBase</text>
-  <text x="920" y="114" font-size="9.5" fill="#37474F">- config: CC1101Config</text>
+  <text x="920" y="114" font-size="9.5" fill="#37474F">- _initialized: bool</text>
   <line x1="910" y1="126" x2="1090" y2="126" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="920" y="143" font-size="9.5" fill="#546E7A">+ send_frame(f) → bool</text>
-  <text x="920" y="159" font-size="9.5" fill="#546E7A">+ recv_frame(t) → bytes</text>
-  <text x="920" y="175" font-size="9.5" fill="#546E7A">+ reconfigure(cfg)</text>
+  <text x="920" y="143" font-size="9.5" fill="#546E7A">+ send_raw(data) → None</text>
+  <text x="920" y="159" font-size="9.5" fill="#546E7A">+ recv_raw(t) → bytes</text>
+  <text x="920" y="175" font-size="9.5" fill="#546E7A">+ initialize() · close()</text>
 
   <!-- Band 1 Relationships -->
   <!-- Inheritance: LoopbackRadio → CC1101RadioBase -->
@@ -114,7 +114,7 @@
   <line x1="910" y1="42" x2="490" y2="42" stroke="#1E3A5F" stroke-width="1.3"/>
   <line x1="490" y1="42" x2="490" y2="55" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow-diamond)"/>
 
-  <!-- Dependency: RadioManager - - → CC1101Config -->
+  <!-- Dependency: RadioManager - - → ptac.config -->
   <line x1="910" y1="90" x2="910" y2="36" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="910" y1="36" x2="290" y2="36" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="290" y1="36" x2="290" y2="55" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
@@ -135,7 +135,7 @@
   <text x="360" y="263" text-anchor="middle" font-size="12" font-weight="bold" fill="white">ReedSolomonCodec</text>
   <line x1="250" y1="271" x2="470" y2="271" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="260" y="288" font-size="9.5" fill="#37474F">- nsym: int</text>
-  <text x="260" y="304" font-size="9.5" fill="#37474F">- gf_log, gf_exp: list[int]</text>
+  <text x="260" y="304" font-size="9.5" fill="#37474F">- _rs: reedsolo.RSCodec</text>
   <line x1="250" y1="316" x2="470" y2="316" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="260" y="333" font-size="9.5" fill="#546E7A">+ encode(data) → bytes</text>
   <text x="260" y="349" font-size="9.5" fill="#546E7A">+ decode(data) → bytes</text>
@@ -146,8 +146,8 @@
   <rect x="490" y="263" width="220" height="8" fill="#1E3A5F"/>
   <text x="600" y="263" text-anchor="middle" font-size="12" font-weight="bold" fill="white">Interleaver</text>
   <line x1="490" y1="271" x2="710" y2="271" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="500" y="288" font-size="9.5" fill="#37474F">- rows: int</text>
-  <text x="500" y="304" font-size="9.5" fill="#37474F">- cols: int</text>
+  <text x="500" y="288" font-size="9.5" fill="#37474F">- depth: int (16)</text>
+  <text x="500" y="304" font-size="9.5" fill="#37474F">(cols = ceil(L / depth))</text>
   <line x1="490" y1="316" x2="710" y2="316" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="500" y="333" font-size="9.5" fill="#546E7A">+ interleave(data) → bytes</text>
   <text x="500" y="349" font-size="9.5" fill="#546E7A">+ deinterleave(d) → bytes</text>
@@ -158,12 +158,12 @@
   <rect x="730" y="263" width="220" height="8" fill="#1E3A5F"/>
   <text x="840" y="263" text-anchor="middle" font-size="12" font-weight="bold" fill="white">LinkFrame</text>
   <line x1="730" y1="271" x2="950" y2="271" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="740" y="288" font-size="9.5" fill="#37474F">+ sync_word: bytes</text>
+  <text x="740" y="288" font-size="9.5" fill="#37474F">+ frame_type: FrameType</text>
   <text x="740" y="304" font-size="9.5" fill="#37474F">+ payload: bytes</text>
-  <text x="740" y="320" font-size="9.5" fill="#37474F">+ length: int</text>
+  <text x="740" y="320" font-size="9.5" fill="#37474F">+ seq: int</text>
   <line x1="730" y1="329" x2="950" y2="329" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="740" y="346" font-size="9.5" fill="#546E7A">+ pack(payload) → bytes</text>
-  <text x="740" y="362" font-size="9.5" fill="#546E7A">+ unpack(data) → LinkFrame</text>
+  <text x="740" y="346" font-size="9.5" fill="#546E7A">+ to_bytes() · from_bytes()</text>
+  <text x="740" y="362" font-size="9.5" fill="#546E7A">+ encode_for_tx(p) · decode_from_rx(r)</text>
 
   <!-- ============================================== -->
   <!-- BAND 3: CAPA TRANSPORTE  y=400..570            -->
@@ -180,12 +180,12 @@
   <rect x="85" y="453" width="190" height="8" fill="#1E3A5F"/>
   <text x="180" y="453" text-anchor="middle" font-size="12" font-weight="bold" fill="white">ARQFrame</text>
   <line x1="85" y1="461" x2="275" y2="461" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="95" y="478" font-size="9.5" fill="#37474F">+ seq_num: int</text>
+  <text x="95" y="478" font-size="9.5" fill="#37474F">+ seq: int</text>
   <text x="95" y="494" font-size="9.5" fill="#37474F">+ frame_type: FrameType</text>
   <text x="95" y="510" font-size="9.5" fill="#37474F">+ session_id: str</text>
   <line x1="85" y1="522" x2="275" y2="522" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="95" y="539" font-size="9.5" fill="#546E7A">+ serialize() → bytes</text>
-  <text x="95" y="555" font-size="9.5" fill="#546E7A">+ deserialize(b) → ARQFrame</text>
+  <text x="95" y="539" font-size="9.5" fill="#546E7A">+ to_bytes() → bytes</text>
+  <text x="95" y="555" font-size="9.5" fill="#546E7A">+ from_bytes(b) → ARQFrame</text>
 
   <!-- [2] SelectiveRepeatARQ  x=295 -->
   <rect x="295" y="435" width="190" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -194,11 +194,11 @@
   <text x="390" y="453" text-anchor="middle" font-size="11" font-weight="bold" fill="white">SelectiveRepeatARQ</text>
   <line x1="295" y1="461" x2="485" y2="461" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="305" y="478" font-size="9.5" fill="#37474F">- window_size: int</text>
-  <text x="305" y="494" font-size="9.5" fill="#37474F">- send_base: int</text>
-  <text x="305" y="510" font-size="9.5" fill="#37474F">- outstanding: dict</text>
+  <text x="305" y="494" font-size="9.5" fill="#37474F">- _send_base: int</text>
+  <text x="305" y="510" font-size="9.5" fill="#37474F">- _outstanding: dict</text>
   <line x1="295" y1="522" x2="485" y2="522" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="305" y="539" font-size="9.5" fill="#546E7A">+ send(chunk, sid)</text>
-  <text x="305" y="555" font-size="9.5" fill="#546E7A">+ recv(frame) → bytes</text>
+  <text x="305" y="539" font-size="9.5" fill="#546E7A">+ send(payloads, sid)</text>
+  <text x="305" y="555" font-size="9.5" fill="#546E7A">+ receive(...) → list[bytes]</text>
 
   <!-- [3] FlowController  x=505 -->
   <rect x="505" y="435" width="190" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -206,12 +206,12 @@
   <rect x="505" y="453" width="190" height="8" fill="#1E3A5F"/>
   <text x="600" y="453" text-anchor="middle" font-size="12" font-weight="bold" fill="white">FlowController</text>
   <line x1="505" y1="461" x2="695" y2="461" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="515" y="478" font-size="9.5" fill="#37474F">- max_chunk_size: int</text>
-  <text x="515" y="494" font-size="9.5" fill="#37474F">- session_state: SessionState</text>
-  <text x="515" y="510" font-size="9.5" fill="#37474F">- credit_window: int</text>
+  <text x="515" y="478" font-size="9.5" fill="#37474F">- window_size: int</text>
+  <text x="515" y="494" font-size="9.5" fill="#37474F">- max_frame_size: int</text>
+  <text x="515" y="510" font-size="9.5" fill="#37474F">(solo fragmenta — BUG-40)</text>
   <line x1="505" y1="522" x2="695" y2="522" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="515" y="539" font-size="9.5" fill="#546E7A">+ update_ewma(rtt)</text>
-  <text x="515" y="555" font-size="9.5" fill="#546E7A">+ can_send() → bool</text>
+  <text x="515" y="539" font-size="9.5" fill="#546E7A">+ fragment(data) → list</text>
+  <text x="515" y="555" font-size="9.5" fill="#546E7A">EWMA → SelectiveRepeatARQ._update_rtt</text>
 
   <!-- [4] SessionState «enum»  x=715 -->
   <rect x="715" y="435" width="190" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -221,10 +221,10 @@
   <text x="810" y="458" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">SessionState</text>
   <line x1="715" y1="461" x2="905" y2="461" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="725" y="482" font-size="10" fill="#37474F">IDLE</text>
-  <text x="725" y="502" font-size="10" fill="#37474F">ACTIVE</text>
+  <text x="725" y="502" font-size="10" fill="#37474F">TX_DATA</text>
   <text x="725" y="522" font-size="10" fill="#37474F">COMPLETED</text>
   <line x1="715" y1="536" x2="905" y2="536" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="725" y="553" font-size="9.5" fill="#546E7A">+ from_str(s) → State</text>
+  <text x="725" y="553" font-size="9.5" fill="#546E7A">+ TX_END · FAILED · 3 reservados</text>
 
   <!-- [5] FrameType «enum»  x=925 -->
   <rect x="925" y="435" width="190" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -237,7 +237,7 @@
   <text x="935" y="502" font-size="10" fill="#37474F">ACK</text>
   <text x="935" y="522" font-size="10" fill="#37474F">NACK</text>
   <line x1="925" y1="536" x2="1115" y2="536" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="935" y="553" font-size="9.5" fill="#546E7A">+ from_str(s) → Type</text>
+  <text x="935" y="553" font-size="9.5" fill="#546E7A">+ FILE_META · FILE_END · FILE_ACK · …</text>
 
   <!-- ==== Band 3 Relationships ==== -->
   <!-- Dependency: SelectiveRepeatARQ - - → ARQFrame -->
@@ -275,18 +275,18 @@
   <rect x="170" y="643" width="200" height="8" fill="#1E3A5F"/>
   <text x="270" y="643" text-anchor="middle" font-size="12" font-weight="bold" fill="white">FileMetadata</text>
   <line x1="170" y1="651" x2="370" y2="651" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="180" y="668" font-size="9.5" fill="#37474F">+ filename: str</text>
+  <text x="180" y="668" font-size="9.5" fill="#37474F">+ name: str</text>
   <text x="180" y="684" font-size="9.5" fill="#37474F">+ size: int</text>
-  <text x="180" y="700" font-size="9.5" fill="#37474F">+ sha256_hash: str</text>
+  <text x="180" y="700" font-size="9.5" fill="#37474F">+ sha256: str</text>
   <line x1="170" y1="712" x2="370" y2="712" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="180" y="729" font-size="9.5" fill="#546E7A">+ to_dict() → dict</text>
   <text x="180" y="745" font-size="9.5" fill="#546E7A">+ from_dict(d) → Meta</text>
 
-  <!-- [2] FileTransfer  x=390 -->
+  <!-- [2] PTACNode  x=390 -->
   <rect x="390" y="625" width="200" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
   <rect x="390" y="625" width="200" height="26" rx="5" fill="#1E3A5F"/>
   <rect x="390" y="643" width="200" height="8" fill="#1E3A5F"/>
-  <text x="490" y="643" text-anchor="middle" font-size="12" font-weight="bold" fill="white">FileTransfer</text>
+  <text x="490" y="643" text-anchor="middle" font-size="12" font-weight="bold" fill="white">PTACNode</text>
   <line x1="390" y1="651" x2="590" y2="651" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="400" y="668" font-size="9.5" fill="#37474F">- session_id: str</text>
   <text x="400" y="684" font-size="9.5" fill="#37474F">- metadata: FileMetadata</text>
@@ -304,7 +304,7 @@
   <line x1="610" y1="651" x2="810" y2="651" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="620" y="672" font-size="9.5" fill="#546E7A">+ compress(data) → bytes</text>
   <text x="620" y="692" font-size="9.5" fill="#546E7A">+ decompress(d) → bytes</text>
-  <text x="620" y="712" font-size="9.5" fill="#546E7A">+ compress_bound(n) → int</text>
+  <text x="620" y="712" font-size="9.5" fill="#546E7A">+ safe_output_path(dir, name)</text>
 
   <!-- [4] SHA256 «utility»  x=830 -->
   <rect x="830" y="625" width="200" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -313,26 +313,26 @@
   <text x="930" y="638" text-anchor="middle" font-size="9.5" font-style="italic" fill="#5C6BC0">«utility»</text>
   <text x="930" y="648" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">SHA256</text>
   <line x1="830" y1="651" x2="1030" y2="651" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="840" y="672" font-size="9.5" fill="#546E7A">+ hash_file(path) → str</text>
-  <text x="840" y="692" font-size="9.5" fill="#546E7A">+ hash_bytes(d) → str</text>
-  <text x="840" y="712" font-size="9.5" fill="#546E7A">+ verify(h, d) → bool</text>
+  <text x="840" y="672" font-size="9.5" fill="#546E7A">+ compute_file_hash(path) → str</text>
+  <text x="840" y="692" font-size="9.5" fill="#546E7A">+ compute_hash(data) → str</text>
+  <text x="840" y="712" font-size="9.5" fill="#546E7A">+ verify_hash(data, h) → bool</text>
 
   <!-- ==== Band 4 Relationships ==== -->
-  <!-- Composition: FileTransfer ◆→ FileMetadata -->
+  <!-- Composition: PTACNode ◆→ FileMetadata -->
   <line x1="390" y1="688" x2="375" y2="688" stroke="#1E3A5F" stroke-width="1.3"/>
   <line x1="375" y1="688" x2="375" y2="688" stroke="#1E3A5F" stroke-width="1.3"/>
   <line x1="375" y1="688" x2="370" y2="688" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow-diamond)"/>
 
-  <!-- Dependency: FileTransfer - - → SelectiveRepeatARQ (cross-layer up to Band 3) -->
+  <!-- Dependency: PTACNode - - → SelectiveRepeatARQ (cross-layer up to Band 3) -->
   <line x1="490" y1="625" x2="490" y2="584" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="490" y1="584" x2="390" y2="584" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="390" y1="584" x2="390" y2="575" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
 
-  <!-- Dependency: FileTransfer - - → LZ4 -->
+  <!-- Dependency: PTACNode - - → LZ4 -->
   <line x1="590" y1="668" x2="605" y2="668" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="605" y1="668" x2="610" y2="668" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
 
-  <!-- Dependency: FileTransfer - - → SHA256 -->
+  <!-- Dependency: PTACNode - - → SHA256 -->
   <line x1="590" y1="698" x2="605" y2="698" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="605" y1="698" x2="605" y2="682" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="605" y1="682" x2="830" y2="682" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
@@ -354,8 +354,8 @@
   <text x="500" y="858" font-size="9.5" fill="#37474F">- conn: sqlite3.Connection</text>
   <text x="500" y="874" font-size="9.5" fill="#37474F">- db_path: str</text>
   <line x1="490" y1="886" x2="710" y2="886" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="500" y="903" font-size="9.5" fill="#546E7A">+ save_session(meta) → int</text>
-  <text x="500" y="919" font-size="9.5" fill="#546E7A">+ load_session(id) → dict</text>
+  <text x="500" y="903" font-size="9.5" fill="#546E7A">+ create_session(id, peer)</text>
+  <text x="500" y="919" font-size="9.5" fill="#546E7A">+ get_session(id) → SessionInfo</text>
   <text x="500" y="935" font-size="9.5" fill="#546E7A">+ list_sessions() → list</text>
 
   <!-- External dependency note beside SessionManager -->
@@ -368,7 +368,7 @@
   <line x1="710" y1="863" x2="735" y2="863" stroke="#546E7A" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="735" y1="863" x2="750" y2="863" stroke="#546E7A" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
 
-  <!-- Cross-layer: FileTransfer - - → SessionManager -->
+  <!-- Cross-layer: PTACNode - - → SessionManager -->
   <line x1="490" y1="765" x2="490" y2="775" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="490" y1="775" x2="600" y2="775" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4"/>
   <line x1="600" y1="775" x2="600" y2="815" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>

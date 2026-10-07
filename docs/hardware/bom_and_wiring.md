@@ -27,7 +27,7 @@ This document details the hardware components, physical pin connections, and pow
 
 | Pico Pin (RP2040) | Physical Pin | CC1101 Pin | Signal Name | Description |
 |---|---|---|---|---|
-| `GP2` | Pin 4 | `SCLK` | SPI Clock | SPI Clock ($\le 4$ MHz) |
+| `GP2` | Pin 4 | `SCLK` | SPI Clock | SPI Clock (8 MHz) |
 | `GP3` | Pin 5 | `MOSI` | SPI MOSI | Master Out Slave In |
 | `GP4` | Pin 6 | `MISO` | SPI MISO | Master In Slave Out |
 | `GP5` | Pin 7 | `CSN` | Chip Select | Active-low chip select |
@@ -36,7 +36,7 @@ This document details the hardware components, physical pin connections, and pow
 | `GND` | Pin 38 | `GND` | Ground | Common Ground Reference |
 
 ### 2. Raspberry Pi Zero 2W $\leftrightarrow$ Raspberry Pi Pico (Serial UART)
-Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.4.2)**.
+Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.6.0)**.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -49,7 +49,7 @@ Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins a
 │  └──────────────────┘         │ Raspberry Pi Pico    │  │
 │                               │ (MicroPython FW)     │  │
 │                               └──────────┬───────────┘  │
-│                                          │ SPI ≤ 4 MHz  │
+│                                          │ SPI 8 MHz    │
 │                               ┌──────────▼───────────┐  │
 │                               │ CC1101 Transceiver   │  │
 │                               │ (433.95 MHz 2-GFSK)  │  │

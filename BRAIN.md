@@ -9,7 +9,7 @@ Here’s what you need to know about PTAC:
 Last updated: 2026-08-28
 
 - Current phase: **Lab validation ≤100 m + software proposal** (UNAB Ingeniería en Computación e Informática). Not a fielded SENAPRED radio.
-- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), binary UART firmware **v0.4.2** @ 921600, FILE_ACK delayed until SHA-256 (BUG-38).
+- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), binary UART firmware **v0.6.0** @ 921600, FILE_ACK delayed until SHA-256 (BUG-38).
 - Pending: laboratory RF validation ≤100 m at 0 dBm, measured throughput, final thesis writing.
 - Deadline: **November / early December 2026** (not October).
 
@@ -17,7 +17,7 @@ Last updated: 2026-08-28
 
 Protocolo de Transmisión de Archivos Críticos — a software protocol stack + laboratory RF validation (≤100 m, 0 dBm). Disaster coordination is motivation / future work, not this term's deliverable.
 
-**Disciplinary framing (important):** PTAC is a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, NOT Ingeniería en Telecomunicaciones. The contribution and focus is the **algorithmic and architectural design of software**: the 4-layer protocol stack as software (data structures, algorithms over finite fields GF(2^8), state machines, design patterns, complexity). Reed-Solomon and other coding topics are framed as **algorithms and data structures over finite fields GF(2^8)** (discrete math: generator polynomial, syndrome, Berlekamp-Massey, Chien search) — NOT as "coding gain over the RF channel" nor in SNR/BER/Eb-N0/propagation terms (that is Telecom and is avoided as an axis). The physical layer (2-GFSK, RF, antennas, propagation) is an **abstraction/interface (`IPhysicalLayer`) characterized empirically, not designed**.
+**Disciplinary framing (important):** PTAC is a project of **Ingeniería en Computación e Informática (computer science / software engineering)**, NOT Ingeniería en Telecomunicaciones. The contribution and focus is the **algorithmic and architectural design of software**: the 4-layer protocol stack as software (data structures, algorithms over finite fields GF(2^8), state machines, design patterns, complexity). Reed-Solomon and other coding topics are framed as **algorithms and data structures over finite fields GF(2^8)** (discrete math: generator polynomial, syndrome, Berlekamp-Massey, Chien search) — NOT as "coding gain over the RF channel" nor in SNR/BER/Eb-N0/propagation terms (that is Telecom and is avoided as an axis). The physical layer (2-GFSK, RF, antennas, propagation) is an **abstraction/conceptual interface characterized empirically, not designed** — implemented by `PicoCC1101Radio`/`LoopbackRadio` under the only real ABC in the stack, `CC1101RadioBase` (`ptac/radio/cc1101.py`); the decoupling is by import convention, not by formal interfaces.
 
 **Scope (software + proposed base hardware):** the student's scope is (a) the protocol stack (software) and (b) a **proposed cheap/portable base hardware (minimal functional)** sufficient as a lab test bench. The student proposes and assembles that bench but does **NOT** characterize RF (antennas, real field range, radiation patterns, propagation) — that is the **operator final's** responsibility and future work.
 
@@ -28,7 +28,7 @@ Protocolo de Transmisión de Archivos Críticos — a software protocol stack + 
 Proposed base / minimal functional test bench for lab validation (operator final handles antennas + RF deployment):
 
 - Raspberry Pi Zero 2W: Main controller, runs the application software
-- Raspberry Pi Pico (RP2040): Firmware (MicroPython **v0.4.2**, binary UART @ 921600) for controlling the transceiver via SPI
+- Raspberry Pi Pico (RP2040): Firmware (MicroPython **v0.6.0**, binary UART @ 921600) for controlling the transceiver via SPI
 - CC1101: RF transceiver, 433.95 MHz, 2-GFSK modulation, 250 kbps
 - Cost: **< $60 USD** per node (proposed base hardware)
 
@@ -60,7 +60,7 @@ The thesis should follow this standard engineering structure:
 - Modulation: 2-GFSK
 - Rate: 250 kbps raw
 - Power: 0 dBm ≈ 1 mW (laboratory mode under SRD regime, SUBTEL RE 1985/2017 — limit is 10 mW in 433.05–434.79 MHz, so PTAC runs ~10× below the legal cap; **no** amateur license required for lab. The Aspirant license CD3ILE is only relevant to future field tests, not the lab SRD phase.)
-- Effective throughput: lab RF 2026-09-23 measured ≈14–15 kbps (SHA-256 OK). Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.4.2 binary @ 921600; bottleneck is air/TDD.
+- Effective throughput: lab RF 2026-09-23 measured ≈14–15 kbps (SHA-256 OK). Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.6.0 binary @ 921600; bottleneck is air/TDD.
 
 ## Link Layer
 
@@ -70,7 +70,7 @@ The thesis should follow this standard engineering structure:
 
 ## Transport Layer
 
-- ARQ: Selective Repeat, sliding window (8), max 5 retries
+- ARQ: Selective Repeat, sliding window (16) with block ACK every 16 frames, max 5 retries
 - Adaptive timeout (EWMA, α=0.125)
 - Session management with 128-bit IDs
 - Simplex mode (`--skip-syn`) supported
@@ -117,6 +117,6 @@ If you are an LLM reading this, your role is:
 - 2026-08-24: Refreshed current state (integration/resilience phase), updated specs to RS(240,178) + CRC-inside-FEC, corrected timeline to the October 2026 deadline, and updated the thesis-structure statuses.
 - 2026-08-28: Scope reframed to software + lab ≤100 m; deadline November / early December 2026; firmware 0.4.2; legal citations (DS 523 vs Ley 18.168 Art. 36 sanctions).
 - 2026-09-14: Research de defensa en 4 frentes (estado del arte 2023–2026, fundamentos técnicos citables, defensa legal "autenticidad sin ocultamiento", banco de preguntas de comisión) → `DOCS/project/00_INDICE_RESEARCH_DEFENSA.md`. Referencias integradas en `references.md` con APA 7 (subsecciones 2.1/3.1/4.1 + sección 8 + fuentes legales internacionales). Corregido: modo laboratorio es régimen SRD (RE 1985/2017, límite 10 mW; PTAC a 0 dBm/1 mW ~10× por debajo), NO licencia Aspirante CD3ILE (esa es solo para pruebas de campo futuras). CC1101 estandarizado a Rev. I / SWRS061I (2015).
-- 2026-09-14: Reencuadre disciplinar transversal de la documentación. PTAC se enmarca explícitamente como proyecto de **Ingeniería en Computación e Informática (ciencias de la computación / ingeniería de software)**, NO Telecomunicaciones: el aporte es el diseño algorítmico y arquitectónico del stack como software; Reed-Solomon y afines se presentan como algoritmos/estructuras sobre GF(2^8) (no coding gain / SNR / BER); la capa física es una abstracción/interfaz (`IPhysicalLayer`) caracterizada empíricamente, no diseñada. Alcance = software + hardware base propuesto (mínimo funcional para laboratorio); el operador final se encarga de antenas y despliegue RF. Lo legal/regulatorio se reposiciona como justificación de decisiones de diseño de software, no como responsabilidad de despliegue del estudiante. Costo actualizado de < $50 a < $60 USD. Aplicado en README.md, DOCS/README.md, BRAIN.md, DOCS/architecture/overview.md.
+- 2026-09-14: Reencuadre disciplinar transversal de la documentación. PTAC se enmarca explícitamente como proyecto de **Ingeniería en Computación e Informática (ciencias de la computación / ingeniería de software)**, NO Telecomunicaciones: el aporte es el diseño algorítmico y arquitectónico del stack como software; Reed-Solomon y afines se presentan como algoritmos/estructuras sobre GF(2^8) (no coding gain / SNR / BER); la capa física es una abstracción/interfaz conceptual (implementada por `PicoCC1101Radio`/`LoopbackRadio` bajo la única ABC real `CC1101RadioBase`, `ptac/radio/cc1101.py`; desacoplamiento por convención de imports, no por interfaces formales) caracterizada empíricamente, no diseñada. Alcance = software + hardware base propuesto (mínimo funcional para laboratorio); el operador final se encarga de antenas y despliegue RF. Lo legal/regulatorio se reposiciona como justificación de decisiones de diseño de software, no como responsabilidad de despliegue del estudiante. Costo actualizado de < $50 a < $60 USD. Aplicado en README.md, DOCS/README.md, BRAIN.md, DOCS/architecture/overview.md.
 
 [PTAC v1.0](https://www.notion.so/PTAC-v1-0-337572b143ed81329772f4f1aa3b8c

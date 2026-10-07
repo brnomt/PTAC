@@ -84,7 +84,7 @@ def seq_diff(a: int, b: int) -> int:
 # the old behaviour.
 
 _NACK_GAP_TAG = b"G"
-_NACK_MAX_SEQS = 60  # 1 + 1 + 60*2 = 122 B ≤ PAYLOAD_MAX_SIZE (154)
+_NACK_MAX_SEQS = 60  # 1 + 1 + 60*2 = 122 B ≤ PAYLOAD_MAX_SIZE (162)
 
 
 def encode_gap_nack(missing: list[int]) -> bytes:
@@ -178,10 +178,11 @@ class ARQFrame:
 
     Minimum header size = 6 bytes (no session ID).
 
-    ``session_len`` bit 7 (``_SID_BINARY``) says the ID travels as raw bytes
-    instead of UTF-8 text.  The canonical ID is 32 lowercase hex characters, so
-    sending its 16 bytes saves 16 B of every frame — ACKs included — which is
-    ~12% more payload per RS block (card #69).  Any other string (tests, foreign
+    ``session_len`` bit 7 (``_SID_BINARY``, 0x80) says the ID travels as raw
+    bytes instead of UTF-8 text.  The canonical ID is 16 lowercase hex
+    characters (SESSION_ID_BYTES = 8 random bytes), so sending its 8 binary
+    bytes saves 8 B of every frame — ACKs included — payload room the RS
+    block gets back (card #69).  Any other string (tests, foreign
     peers) still goes as text, unchanged.
     """
 
@@ -259,7 +260,7 @@ class SelectiveRepeatARQ:
         Called to receive raw bytes from the radio link.
         Must raise :class:`ARQTimeoutError` on timeout.
     window_size : int
-        Maximum number of unacknowledged frames (default 8).
+        Maximum number of unacknowledged frames (default 16, ARQ_WINDOW_SIZE).
     max_retries : int
         Max retransmission attempts per frame before giving up.
     ack_timeout : float
@@ -1491,8 +1492,10 @@ class FlowController:
 
         Returns a list of payload chunks ready for ARQ transmission.
         The last chunk may be shorter than *max_payload* bytes.
-        Padding to exact RS block size is handled by the interleaver during
-        link-layer encoding (which stores the original length in its header).
+        No padding to an exact RS block size is needed: the shortened RS
+        codeword simply ends at the actual data length, and the interleaver
+        adds no header and no padding (BUG-01 removed the old orig_len
+        header; BUG-39 documents the intra-codeword permutation).
         """
         if max_payload < 1:
             raise TransportError("max_payload must be >= 1")
@@ -1532,8 +1535,8 @@ if __name__ == "__main__":
     # --- FlowController ---
     fc = FlowController()
     data = b"A" * 500
-    chunks = fc.fragment(data)  # default max_payload = PAYLOAD_MAX_SIZE (154)
-    assert len(chunks) == 4  # 154 + 154 + 154 + 38
+    chunks = fc.fragment(data)  # default max_payload = PAYLOAD_MAX_SIZE (162)
+    assert len(chunks) == 4  # 162 + 162 + 162 + 14
     assert chunks[0] == b"A" * PAYLOAD_MAX_SIZE
     assert chunks[-1] == b"A" * (500 - 3 * PAYLOAD_MAX_SIZE)
     print(f"\n[FlowCtrl]  Fragmented {len(data)} bytes → {len(chunks)} chunks")

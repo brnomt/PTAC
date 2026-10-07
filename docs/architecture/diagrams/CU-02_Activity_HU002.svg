@@ -50,12 +50,12 @@
   <text x="378" y="187" font-size="9" fill="#C0392B">No</text>
   <line x1="375" y1="190" x2="415" y2="222" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
   <rect x="375" y="225" width="95" height="28" rx="6" fill="#FFF5F5" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="422" y="238" text-anchor="middle" font-size="8" fill="#C0392B">Descartar + NACK</text>
+  <text x="422" y="238" text-anchor="middle" font-size="8" fill="#C0392B">Descartar (pérdida)</text>
   <text x="422" y="250" text-anchor="middle" font-size="7" fill="#C0392B">(CRC HW fail)</text>
 
   <circle cx="422" cy="268" r="6" fill="#C0392B"/>
   <circle cx="422" cy="268" r="8" fill="none" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="422" y="284" text-anchor="middle" font-size="7" fill="#C0392B">Fin (error)</text>
+  <text x="422" y="284" text-anchor="middle" font-size="7" fill="#C0392B">Recupera RTO / gap-NACK</text>
   <line x1="422" y1="253" x2="422" y2="260" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
 
   <text x="420" y="143" font-size="9" fill="#27AE60">Si</text>
@@ -74,12 +74,12 @@
   <text x="534" y="246" font-size="9" fill="#C0392B">No</text>
   <line x1="532" y1="240" x2="440" y2="300" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
   <rect x="395" y="303" width="95" height="28" rx="6" fill="#FFF5F5" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="442" y="316" text-anchor="middle" font-size="8" fill="#C0392B">Enviar NACK</text>
+  <text x="442" y="316" text-anchor="middle" font-size="8" fill="#C0392B">Descartar (pérdida)</text>
   <text x="442" y="328" text-anchor="middle" font-size="7" fill="#C0392B">(CRC-16 fail)</text>
 
   <circle cx="442" cy="345" r="6" fill="#C0392B"/>
   <circle cx="442" cy="345" r="8" fill="none" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="442" y="361" text-anchor="middle" font-size="7" fill="#C0392B">Fin (error)</text>
+  <text x="442" y="361" text-anchor="middle" font-size="7" fill="#C0392B">Recupera RTO / gap-NACK</text>
   <line x1="442" y1="331" x2="442" y2="337" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
 
   <text x="588" y="219" font-size="9" fill="#27AE60">Si</text>
@@ -104,12 +104,12 @@
   <text x="645" y="379" font-size="9" fill="#C0392B">No</text>
   <line x1="642" y1="372" x2="530" y2="410" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
   <rect x="478" y="413" width="110" height="28" rx="6" fill="#FFF5F5" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="533" y="426" text-anchor="middle" font-size="8" fill="#C0392B">Error 0x04 + NACK</text>
+  <text x="533" y="426" text-anchor="middle" font-size="8" fill="#C0392B">Descartar (pérdida)</text>
   <text x="533" y="438" text-anchor="middle" font-size="7" fill="#C0392B">(RS uncorrectable)</text>
 
   <circle cx="533" cy="456" r="6" fill="#C0392B"/>
   <circle cx="533" cy="456" r="8" fill="none" stroke="#C0392B" stroke-width="1.2"/>
-  <text x="533" y="472" text-anchor="middle" font-size="7" fill="#C0392B">Fin (error)</text>
+  <text x="533" y="472" text-anchor="middle" font-size="7" fill="#C0392B">Recupera RTO / gap-NACK</text>
   <line x1="533" y1="441" x2="533" y2="448" stroke="#C0392B" stroke-width="1.2" marker-end="url(#arrowRed)"/>
 
   <!-- ====== CAPA TRANSPORTE ====== -->
@@ -180,7 +180,7 @@
   <rect x="18" y="784" width="8" height="8" fill="#FFF" stroke="#1E3A5F" stroke-width="1"/>
   <text x="30" y="792" font-size="7" fill="#555">Accion</text>
   <rect x="60" y="784" width="8" height="8" fill="#FFF5F5" stroke="#C0392B" stroke-width="1"/>
-  <text x="72" y="792" font-size="7" fill="#555">Error/NACK</text>
+  <text x="72" y="792" font-size="7" fill="#555">Error/pérdida</text>
   <rect x="135" y="784" width="8" height="8" fill="#FFF" stroke="#1E3A5F" stroke-width="0.5"/>
   <text x="147" y="792" font-size="7" fill="#555">Decision</text>
   <rect x="195" y="784" width="8" height="8" rx="2" fill="#D4EDDA" stroke="#27AE60" stroke-width="0.5"/>

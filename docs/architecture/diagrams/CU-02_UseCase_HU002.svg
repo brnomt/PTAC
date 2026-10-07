@@ -120,23 +120,23 @@
   <!-- «extend» USE CASES (y=510)                                  -->
   <!-- ============================================================ -->
 
-  <!-- Emitir Error 0x05 -->
+  <!-- Emitir Error 0x04 -->
   <ellipse cx="340" cy="510" rx="75" ry="28" fill="#FFF3F3" stroke="#7B1FA2" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="340" y="504" text-anchor="middle" font-size="8" fill="#7B1FA2">«extend»</text>
-  <text x="340" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x05</text>
+  <text x="340" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x04</text>
 
-  <!-- Emitir Error 0x04 -->
+  <!-- Emitir Error 0x05 -->
   <ellipse cx="610" cy="510" rx="75" ry="28" fill="#FFF3F3" stroke="#7B1FA2" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="610" y="504" text-anchor="middle" font-size="8" fill="#7B1FA2">«extend»</text>
-  <text x="610" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x04</text>
+  <text x="610" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x05</text>
 
-  <!-- «extend» arrow: RS → Error 0x05 (L-shaped path, avoids LZ4) -->
+  <!-- «extend» arrow: RS → Error 0x04 (L-shaped path, avoids LZ4) -->
   <line x1="480" y1="308" x2="480" y2="443" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3"/>
   <line x1="480" y1="443" x2="340" y2="443" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3"/>
   <line x1="340" y1="443" x2="340" y2="477" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowExt)"/>
   <text x="405" y="437" text-anchor="middle" font-size="8" fill="#7B1FA2">[RS no puede corregir]</text>
 
-  <!-- «extend» arrow: SHA-256 → Error 0x04 (short near-vertical) -->
+  <!-- «extend» arrow: SHA-256 → Error 0x05 (short near-vertical) -->
   <line x1="575" y1="418" x2="610" y2="477" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowExt)"/>
   <text x="610" y="450" font-size="8" fill="#7B1FA2">[Integridad no verificada]</text>
 

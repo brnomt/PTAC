@@ -30,8 +30,8 @@ PTAC prioritizes bit-level integrity and channel robustness over transmission sp
 │  Responsibility: Compression, end-to-end file integrity.   │
 ├────────────────────────────────────────────────────────────┤
 │  LAYER 3 — TRANSPORT                                       │
-│  Selective-Repeat ARQ · Sliding Window (8) · Session FSM   │
-│  Adaptive EWMA Timeout · Fragmentation (≤ 138 B Chunks)    │
+│  Selective-Repeat ARQ · Sliding Window (16) · SessionState │
+│  Adaptive EWMA Timeout · Fragmentation (≤ 162 B Chunks)    │
 │  Responsibility: Flow control, selective retransmission.   │
 ├────────────────────────────────────────────────────────────┤
 │  LAYER 2 — DATA LINK                                       │
@@ -50,14 +50,14 @@ PTAC prioritizes bit-level integrity and channel robustness over transmission sp
 
 ## 🔌 Inter-Layer Interfaces
 
-PTAC enforces strict decoupling through abstract base classes (ABCs) in Python. In particular, **`IPhysicalLayer` is an abstraction/interface**: Layer 1 exposes a contract (`send`/`receive`/`get_rssi`/`configure`) whose RF behavior (2-GFSK, modulation, propagation) is **characterized empirically**, not designed as part of this project. This lets the software stack be developed, tested and reasoned about (e.g. via the `LoopbackRadio` simulator) independently of any physical radio.
+PTAC decouples its layers **by import convention, not by interface classes**: no layer module imports another layer — `ptac.app`, `ptac.transport`, `ptac.link`, `ptac.radio` and `ptac.sessions` import only the shared `ptac.config` and `ptac.exceptions`. The only abstract base class (ABC) in the repository is **`CC1101RadioBase`** (`ptac/radio/cc1101.py`), the Layer 1 contract (`initialize`/`send`/`receive`/`close`/`get_rssi`/`get_stats`/`send_morse`), implemented by `PicoCC1101Radio` (real hardware, over `PicoSerialTransport`) and by the simulators `LoopbackRadio`/`TCPLoopbackRadio`. Layers are wired together only in the orchestrator **`PTACNode`** (`main.py`), which passes plain callables across the boundary — e.g. `SelectiveRepeatARQ` takes `async send_callback`/`recv_callback` functions instead of a layer object. RF behavior (2-GFSK, modulation, propagation) is **characterized empirically**, not designed as part of this project, so the software stack can be developed, tested and reasoned about (e.g. via the `LoopbackRadio` simulator) independently of any physical radio.
 
-| Interface | Provider | Consumers | Core Methods |
+| Layer | Module | Real Symbols (core API) | Wired by `PTACNode` (`main.py`) |
 |---|---|---|---|
-| `IPhysicalLayer` | Layer 1 (`ptac.radio`) | Layer 2, Layer 3 | `send(data)`, `receive(timeout)`, `get_rssi()`, `configure()` |
-| `ILinkLayer` | Layer 2 (`ptac.link`) | Layer 3 | `encode_frame(payload)`, `decode_frame(frame)`, `apply_fec()` |
-| `ITransportLayer`| Layer 3 (`ptac.transport`)| Layer 4, Orchestrator | `send_file_chunks()`, `receive_file_chunks()`, `handle_ack()` |
-| `IApplicationLayer`| Layer 4 (`ptac.app`) | CLI / TUI | `compress()`, `decompress()`, `verify_hash()`, `build_metadata()` |
+| Layer 1 — Physical | `ptac.radio` | `CC1101RadioBase` (ABC), `PicoCC1101Radio`, `PicoSerialTransport`, `LoopbackRadio`, `RadioManager` (`initialize`, `send_raw`, `recv_raw`, `close`) | `_radio_send` / `_radio_recv` |
+| Layer 2 — Data Link | `ptac.link` | `LinkFrame.encode_for_tx(payload)` / `decode_from_rx(raw)`, `LinkFrame.to_bytes()` / `from_bytes()`, `ReedSolomonCodec`, `Interleaver`, `crc16()` / `crc16_append()` / `crc16_check()` | `_send_link_frame` / `_receive_link_frame` |
+| Layer 3 — Transport | `ptac.transport` | `SelectiveRepeatARQ.send(payloads)` / `.receive()`, `ARQFrame.to_bytes()` / `from_bytes()`, `FlowController.fragment()`, `SessionState` (IntEnum) | `SelectiveRepeatARQ` + `FlowController` |
+| Layer 4 — Application | `ptac.app` | `compress()` / `decompress()`, `compute_hash()` / `verify_hash()` / `compute_file_hash()`, `FileMetadata`, `ChunkFileSink` | `send_file(path)` / `receive_file()` |
 
 ---
 
@@ -65,5 +65,5 @@ PTAC enforces strict decoupling through abstract base classes (ABCs) in Python. 
 
 - **Layered Architecture:** Clear separation of concerns; each layer is testable in total isolation.
 - **Pipe-and-Filter (Pipeline):** TX and RX flows are linear data transformations where filters can be swapped or injected with fault simulators (e.g., `LoopbackRadio`).
-- **Observer Pattern:** The ARQ engine registers callbacks for incoming ACKs/NACKs, decoupling frame transmission from acknowledgment processing.
+- **Pull Loop (no observer callbacks) for ACK/NACK handling:** `SelectiveRepeatARQ._ack_listener` is an asyncio task that *polls* the radio (`_recv_async`), parses `ARQFrame`s and dispatches them to `_handle_ack`/`_handle_nack`. A corrupted or unparseable frame is treated as *loss* (never a protocol error): the retransmission timers (RTO) or a gap-NACK recover it. The only callback in the transport layer is `on_progress(done, total)`, a UI progress hook — no protocol-level observer registration exists.
 - **Repository Pattern:** `SessionManager` encapsulates all persistence logic (SQLite WAL mode), abstracting database schemas from protocol logic. SQLite connections are thread-local; `close()` also releases worker-thread connections and invalidates the per-thread cache, so later use reopens a fresh connection, and it is idempotent.

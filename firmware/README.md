@@ -2,6 +2,8 @@
 
 Este directorio contiene el firmware en MicroPython para el Raspberry Pi Pico (RP2040), diseñado para actuar como controlador de radio (interfaz entre la Pi Zero 2W y el módulo CC1101) dentro del proyecto PTAC.
 
+Constantes físicas del driver (`cc1101_spi.py`): **2-GFSK** a **250 kbps**, desviación **±127 kHz**, banda de 433 MHz, bus **SPI a 8 MHz**.
+
 ## Requisitos Hardware
 
 - Raspberry Pi Pico (RP2040)
@@ -10,7 +12,8 @@ Este directorio contiene el firmware en MicroPython para el Raspberry Pi Pico (R
 
 ## Conexiones (Pinout)
 
-Las conexiones SPI entre el Pi Pico y el módulo CC1101 son:
+Las conexiones SPI entre el Pi Pico y el módulo CC1101 son (bus **SPI a 8 MHz**,
+`baudrate=8_000_000` en `cc1101_spi.py`; el CC1101 admite hasta ~10 MHz):
 
 | Raspberry Pi Pico | CC1101 | Función |
 |-------------------|--------|---------|
@@ -57,7 +60,11 @@ Formato (todos los enteros little-endian):
 
     Host -> Pico:  [CMD:1][LEN:2][PAYLOAD:LEN]
     Pico -> Host:  [STATUS:1][LEN:2][PAYLOAD:LEN]
-       STATUS: 0x00 OK, 0x01 ERR, 0x02 TIMEOUT (pérdida de trama RX, BUG-37)
+       STATUS: 0x00 OK, 0x01 ERR, 0x02 TIMEOUT (pérdida de trama RX, BUG-37),
+               0x03 CRCFAIL (el CRC del CC1101 falló; el payload se entrega igual
+               para que el RS(240,178) del host lo repare),
+               0x80 QUALITY (flag que se ORa a OK/CRCFAIL en CMD_RX: el payload
+               termina con 3 bytes de calidad [RSSI raw][LQI|CRC_OK<<7][FREQEST])
 
 Comandos:
 
@@ -71,7 +78,7 @@ Comandos:
 | 0x06| RESET   | —                                      | `RESET`                         |
 | 0x07| SLEEP   | —                                      | `SLEEP`                         |
 | 0x08| WAKE    | —                                      | `WAKE`                          |
-| 0x09| VER     | —                                      | versión (p.ej. `0.4.3`)         |
+| 0x09| VER     | —                                      | versión (p.ej. `0.6.0`)         |
 | 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
 | 0x0B| REPL    | —                                      | `REPL` (sale del loop al `>>>`) |
 | 0x0C| RXINFO  | —                                      | `RXINFO rssi_raw=.. lqi=.. crc_ok=.. freqest=.. foff_hz=..` (último paquete oído) |

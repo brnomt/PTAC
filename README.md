@@ -4,7 +4,7 @@
 >
 > **Encuadre:** el **objeto principal** es PTAC (arquitectura, capas, integridad, trazabilidad, comportamiento). El hardware (Pi Zero 2W + Pico + CC1101) es la **plataforma experimental** de implementación y validación —dentro del alcance—, no un producto industrial certificado. No se diseña RF de antenas/propagación de campo (trabajo futuro). Disciplina: computación / ingeniería de software; RS como algoritmo sobre GF(2⁸).
 >
-> **Naturaleza:** no es radio operacional SENAPRED. Evidencia: 262 tests + E2E 9 escenarios (loopback); lab RF ≈14–15 kbps, SHA-256 OK (2026-09-23). Campañas FER/PDR/alcance de campo siguen abiertas. Catástrofes = motivación / trabajo futuro.
+> **Naturaleza:** no es radio operacional SENAPRED. Evidencia: 264 tests + E2E 9 escenarios (loopback); lab RF ≈14–15 kbps, SHA-256 OK (2026-09-23). Campañas FER/PDR/alcance de campo siguen abiertas. Catástrofes = motivación / trabajo futuro.
 >
 > **Normativo:** restricciones legales informan el diseño (p. ej. sin cifrado; HMAC opcional). Certificación/habilitación comercial = fuera de esta etapa. Lab: RE 1985/2017 SRD ≤10 mW / 0 dBm. Campo futuro: permiso experimental SUBTEL (`compliance/`).
 >
@@ -33,9 +33,9 @@
 
 Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack prioritizes integrity over speed. A received file is accepted only if its **SHA-256 matches the original bit-for-bit**; otherwise it is **discarded**. Reed-Solomon FEC and Selective-Repeat ARQ protect the link.
 
-> 🔬 **Validated vs. open.** Loopback: 262 tests + 9-scenario E2E. Lab RF (2026-09-23): ≈14–15 kbps, SHA-256 OK. Field range and systematic RF FER/PDR campaigns remain open — not product guarantees.
+> 🔬 **Validated vs. open.** Loopback: 264 tests + 9-scenario E2E. Lab RF (2026-09-23): ≈14–15 kbps, SHA-256 OK. Field range and systematic RF FER/PDR campaigns remain open — not product guarantees.
 
-> ⚡ Firmware **v0.4.2** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF (2026-09-23) measured ≈**14–15 kbps** with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
+> ⚡ Firmware **v0.6.0** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF (2026-09-23) measured ≈**14–15 kbps** with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
 
 ---
 
@@ -46,7 +46,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 | Component | Role | Specifications |
 |---|---|---|
 | **Raspberry Pi Zero 2W** | Main Host / Orchestrator | Runs the Python PTAC stack, SQLite, and CLI. |
-| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (**v0.4.2**) to manage real-time SPI communication with the radio. |
+| **Raspberry Pi Pico (RP2040)** | Radio Controller | Runs MicroPython firmware (**v0.6.0**) to manage real-time SPI communication with the radio. |
 | **CC1101 (Texas Instruments)** | RF Transceiver | 433.95 MHz, 2-GFSK, 250 kbps, 0 dBm (lab mode). |
 
 ### Wiring Diagram (Pico ↔ CC1101)
@@ -61,7 +61,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 | `3V3(OUT)` (Pin 36)| `VCC` | Power (3.3V, **DO NOT USE 5V!**) |
 | `GND` (Pin 38)    | `GND`  | Common Ground |
 
-*The Pi Zero 2W connects to the Pi Pico via USB (binary Serial/UART at **921600** bps, firmware v0.4.2).*
+*The Pi Zero 2W connects to the Pi Pico via USB (binary Serial/UART at **921600** bps, firmware v0.6.0).*
 
 ---
 
@@ -84,7 +84,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 
 ### Firmware Setup (Raspberry Pi Pico)
 
-The Pico runs a custom MicroPython firmware (**v0.4.2**, binary UART @ 921600) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
+The Pico runs a custom MicroPython firmware (**v0.6.0**, binary UART @ 921600) that acts as a UART-to-SPI bridge for the CC1101, including 64-byte FIFO streaming for packets larger than 64 B (BUG-37).
 
 1. **Install MicroPython on the Pico**:
    - Hold the `BOOTSEL` button on the Pico while plugging it into your computer via USB.
@@ -179,8 +179,8 @@ PTAC implements a custom 4-layer OSI-inspired stack tailored for critical RF env
 - **Metadata**: JSON metadata (name, size, hash) is sent in a dedicated `FILE_META` frame.
 
 ### 2. Transport Layer (ARQ)
-- **Fragmentation**: The compressed file is fragmented into small chunks (≤138 bytes).
-- **Selective-Repeat ARQ**: Uses a sliding window (size 8). If a packet is lost, only that specific packet is retransmitted (NACK), up to 5 times.
+- **Fragmentation**: The compressed file is fragmented into small chunks (≤162 bytes).
+- **Selective-Repeat ARQ**: Uses a sliding window (size 16, block ACK every 16 frames). If a packet is lost, only that specific packet is retransmitted (NACK), up to 5 times.
 - **Adaptive Timeout**: Uses an Exponentially Weighted Moving Average (EWMA) based on the round-trip time (RTT) to dynamically adjust ACK timeouts.
 
 ### 3. Link Layer (FEC & Interleaving)
@@ -200,7 +200,7 @@ This layer ensures that corrupted bits over the air can be repaired without need
 We use `pytest` for rigorous unit and integration testing.
 
 ```bash
-# Run the full test suite (262 tests; run it on tests/ — the loose test_*.py
+# Run the full test suite (264 tests; run it on tests/ — the loose test_*.py
 # scripts in the repo root are not part of the suite and fail on import)
 python3 -m pytest tests/ -v
 

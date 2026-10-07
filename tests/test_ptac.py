@@ -159,12 +159,13 @@ class TestReedSolomon(unittest.TestCase):
             self.rs.decode(b"x" * (RS_NSymbols + 10))  # too long
 
     def test_short_payload_padding(self):
-        """Short payloads should be padded to RS_NDATA."""
+        """Short payloads are NOT padded to RS_NDATA: the codeword is simply
+        shortened (len(data) + RS_PARITY) and round-trips unchanged."""
         data = b"SHORT"
         encoded = self.rs.encode(data)
         self.assertEqual(len(encoded), len(data) + RS_PARITY)
         decoded = self.rs.decode(encoded)
-        # Decoded should be padded to RS_NDATA
+        # Decoded comes back unpadded — exactly the original short data
         self.assertTrue(decoded.startswith(b"SHORT"))
 
     def test_max_correctable_property(self):

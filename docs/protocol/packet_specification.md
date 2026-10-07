@@ -16,6 +16,11 @@ Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`)
 └──────────────┴──────────────┴──────────────┴────────────────────────┴──────────────┘
 ```
 
+`PKTCTRL1 = 0x04` appends the 2 status bytes (RSSI, LQI|CRC_OK) and leaves CRC
+autoflush **off**: a frame that fails the hardware CRC is still delivered to the
+host and reported as `ST_CRCFAIL`, so the host's Reed-Solomon decoder can still
+repair it.
+
 ---
 
 ## 2. Link Layer Frame Envelope (Wire Format)
@@ -49,31 +54,47 @@ PTAC.md §Interleaving).
 
 ## 3. Transport Layer ARQ Packet Format
 
-The unencoded payload before Link Layer processing:
+The unencoded payload before Link Layer processing — the `ARQFrame` wire format
+(all fields big-endian):
 
 ```
-┌──────────────┬──────────────┬────────────────────────────────┬─────────────────────┐
-│ Frame Type   │ Sequence Num │ Session UUID                   │ Fragment Data       │
-│ (1 Byte)     │ (2 B Big-End)│ (32 Bytes ASCII Hex)           │ (Variable <= 138 B) │
-│ e.g. 0x01    │ uint16       │ 128-bit Random UUID string     │ Raw / LZ4 Chunks    │
-└──────────────┴──────────────┴────────────────────────────────┴─────────────────────┘
+┌──────────────┬──────────────┬────────────────┬──────────────────┬─────────────────┬─────────────────────┐
+│ Frame Type   │ Sequence Num │ Session ID Len │ Session ID       │ Payload Length  │ Fragment Data       │
+│ (1 Byte)     │ (2 B Big-End)│ (1 Byte)       │ (8 B binary)     │ (2 B Big-End)   │ (Variable <= 162 B) │
+│ e.g. 0x01    │ uint16       │ 0x88           │ raw random bytes │ uint16          │ Raw / LZ4 Chunks    │
+└──────────────┴──────────────┴────────────────┴──────────────────┴─────────────────┴─────────────────────┘
 ```
+
+- **Header = 6 bytes + session ID**: `[type:1][seq:2][sid_len:1][payload_len:2]`.
+- **`sid_len` bit 7** flags a binary session ID (canonical form: `0x80 | 8`); the
+  low 7 bits are the ID length. The canonical ID is 8 random bytes
+  (`SESSION_ID_BYTES` = 8, 16 hex characters in the host API), sent raw so it
+  costs 8 B per frame instead of 16.
+- **Payload ≤ 162 B** (`PAYLOAD_MAX_SIZE` = 178 − 2 CRC − 6 header − 8 ID).
+- The whole frame (176 B for a full DATA frame) is what the link layer feeds to
+  CRC-16 + RS(240,178).
 
 ---
 
 ## 4. Host ↔ MCU UART Bridge Protocol
 
-Firmware **v0.4.2** uses a **binary** command protocol over serial at **921600 8N1** (text/hex @ 115200 retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]` (0x00 OK, 0x01 ERR, 0x02 TIMEOUT). Historical hex table below is obsolete; commands are now 0x01 INIT … 0x0A MORSE, VER returns `0.4.2`.
+Firmware **v0.6.0** uses a **binary** command protocol over serial at **921600 8N1** (the text/hex protocol @ 115200 is retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]`. Responses are binary — the old text command/response table is obsolete.
 
-| Command | Arguments | MCU Response | Description |
-|---|---|---|---|
-| `INIT` | None | `OK` / `ERR` | Resets and configures CC1101 registers for 2-GFSK 250 kbps. |
-| `TX` | `<len> <hex_data>` | `OK` / `ERR` | Streams `<len>` bytes to CC1101 TX FIFO and modulates carrier. |
-| `RX` | `<timeout_ms>` | `RX <len> <hex_data>` / `TIMEOUT` | Enters receive mode and drains RX FIFO upon packet arrival. |
-| `RSSI` | None | `RSSI <dBm>` | Returns latest Received Signal Strength Indicator in dBm. |
-| `STATUS` | None | `STATE <IDLE/TX/RX>` | Returns current radio state machine state. |
-| `MORSE` | `<callsign> <wpm>` | `OK` | Transmits CW station identification in Morse code. |
-| `VER` | None | `0.4.2` (binary protocol) | Queries firmware version string. |
-| `RESET`| None | `OK` | Performs hardware reset of CC1101. |
-| `SLEEP`| None | `OK` | Puts radio into low-power sleep state. |
-| `WAKE` | None | `OK` | Wakes radio from sleep state. |
+**Status bytes:** `0x00` OK · `0x01` ERR (payload = ASCII message) · `0x02` TIMEOUT (loss-class) · `0x03` CRCFAIL (bad hardware CRC; payload still delivered so the host FEC can repair it) · `0x80` QUALITY flag, OR-able onto OK/CRCFAIL: the payload then ends with 3 quality bytes `[RSSI raw][LQI | CRC_OK<<7][FREQEST signed, 1587 Hz/LSB]`.
+
+| Command | Code | Payload | Response | Description |
+|---|---|---|---|---|
+| `INIT` | `0x01` | — | `OK` `INIT partnum=… version=… marcstate=…` / `ERR` | Resets and configures CC1101 registers for 2-GFSK 250 kbps; re-applies the stored `FREQOFF`. |
+| `TX` | `0x02` | raw bytes (≤ 255) | `OK` `TX n bytes` / `ERR` | Streams payload bytes to the CC1101 TX FIFO and modulates carrier. |
+| `RX` | `0x13` | `timeout_ms:2 LE` | `OK`+`QUALITY` `packet + quality` / `CRCFAIL`+`QUALITY` / `TIMEOUT` / `ERR` | Enters receive mode for up to the timeout and returns the packet heard (`0x13`, not `0x03` — `0x03` is Ctrl-C to MicroPython). |
+| `RSSI` | `0x04` | — | `OK` `RSSI raw=… dbm=…` | Returns current Received Signal Strength Indicator. |
+| `STATUS` | `0x05` | — | `OK` `STATUS marcstate=NAME (id)` | Returns the CC1101 MARCSTATE. |
+| `RESET` | `0x06` | — | `OK` `RESET` | Performs hardware reset of CC1101. |
+| `SLEEP` | `0x07` | — | `OK` `SLEEP` | Puts radio into low-power sleep state. |
+| `WAKE` | `0x08` | — | `OK` `WAKE` | Wakes radio from sleep state (recalibrates). |
+| `VER` | `0x09` | — | `OK` `0.6.0` | Queries firmware version string. |
+| `MORSE` | `0x0A` | ASCII text | `OK` `MORSE` / `ERR` | Transmits CW station identification in Morse code (default 20 wpm). |
+| `REPL` | `0x0B` | — | (drops to MicroPython `>>>`) | Lets `mpremote`/`flash.sh` copy files; restores Ctrl-C handling on exit. |
+| `RXINFO` | `0x0C` | — | `OK` `RXINFO rssi_raw=… lqi=… crc_ok=… freqest=… foff_hz=…` | Quality of the last packet heard (RSSI, LQI, CRC, FREQEST @ 1587 Hz/LSB). |
+| `FREQOFF` | `0x0D` | `offset:1 signed` [`save:1`] | `OK` `FREQOFF v (Hz)` / `ERR` | Static carrier correction written to `FSCTRL0`; `save=1` persists it to `freqoff.txt` and it is re-applied after every `INIT`. |
+| `ECHO` | `0x0E` | raw bytes | `OK` payload verbatim | Host↔Pico link BER test. |

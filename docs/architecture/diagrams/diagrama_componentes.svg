@@ -14,31 +14,31 @@
 
   <!-- Main App Box -->
   <rect x="40" y="60" width="720" height="380" fill="#ffffff" rx="8" stroke="#334155" stroke-width="2" filter="url(#shadow)"/>
-  <text x="400" y="85" text-anchor="middle" font-size="14" font-weight="700" fill="#334155">PTAC-Node-App</text>
+  <text x="400" y="85" text-anchor="middle" font-size="14" font-weight="700" fill="#334155">main.py + ptac/</text>
 
   <!-- Three layer boxes top row -->
-  <!-- lib-application -->
+  <!-- ptac/app -->
   <rect x="60" y="110" width="180" height="90" fill="#dbeafe" rx="6" stroke="#3b82f6" stroke-width="1.5"/>
-  <text x="150" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#1e40af">lib-application</text>
-  <text x="150" y="155" text-anchor="middle" font-size="9" fill="#3b82f6">IApplicationLayer</text>
+  <text x="150" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#1e40af">ptac/app</text>
+  <text x="150" y="155" text-anchor="middle" font-size="9" fill="#3b82f6">app/file_transfer.py</text>
   <text x="150" y="175" text-anchor="middle" font-size="8" fill="#64748b">LZ4, hashlib, FileMetadata</text>
-  <text x="150" y="190" text-anchor="middle" font-size="8" fill="#64748b">IntegrityVerifier</text>
+  <text x="150" y="190" text-anchor="middle" font-size="8" fill="#64748b">compute_hash / verify_hash</text>
 
-  <!-- lib-transport -->
+  <!-- ptac/transport -->
   <rect x="310" y="110" width="180" height="90" fill="#d1fae5" rx="6" stroke="#10b981" stroke-width="1.5"/>
-  <text x="400" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#065f46">lib-transport</text>
-  <text x="400" y="155" text-anchor="middle" font-size="9" fill="#10b981">ITransportLayer</text>
+  <text x="400" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#065f46">ptac/transport</text>
+  <text x="400" y="155" text-anchor="middle" font-size="9" fill="#10b981">transport/arq.py</text>
   <text x="400" y="175" text-anchor="middle" font-size="8" fill="#64748b">SelectiveRepeatARQ</text>
   <text x="400" y="190" text-anchor="middle" font-size="8" fill="#64748b">FlowController</text>
 
-  <!-- lib-link -->
+  <!-- ptac/link -->
   <rect x="560" y="110" width="180" height="90" fill="#fef3c7" rx="6" stroke="#f59e0b" stroke-width="1.5"/>
-  <text x="650" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#92400e">lib-link</text>
-  <text x="650" y="155" text-anchor="middle" font-size="9" fill="#f59e0b">ILinkLayer</text>
+  <text x="650" y="135" text-anchor="middle" font-size="11" font-weight="600" fill="#92400e">ptac/link</text>
+  <text x="650" y="155" text-anchor="middle" font-size="9" fill="#f59e0b">link/codec.py</text>
   <text x="650" y="175" text-anchor="middle" font-size="8" fill="#64748b">ReedSolomonCodec</text>
-  <text x="650" y="190" text-anchor="middle" font-size="8" fill="#64748b">Interleaver, CRC16</text>
+  <text x="650" y="190" text-anchor="middle" font-size="8" fill="#64748b">Interleaver, crc16()/crc16_check()</text>
 
-  <!-- Arrows from top layer boxes down to RadioManager -->
+  <!-- Arrows from top layer boxes down to PTACNode -->
   <line x1="150" y1="200" x2="150" y2="240" stroke="#64748b" stroke-width="1.5"/>
   <line x1="150" y1="240" x2="400" y2="240" stroke="#64748b" stroke-width="1.5"/>
   <polygon points="395,236 400,242 405,236" fill="#64748b"/>
@@ -50,21 +50,21 @@
   <line x1="650" y1="240" x2="400" y2="240" stroke="#64748b" stroke-width="1.5"/>
   <polygon points="395,236 400,242 405,236" fill="#64748b"/>
 
-  <!-- RadioManager -->
+  <!-- PTACNode -->
   <rect x="280" y="240" width="240" height="70" fill="#ede9fe" rx="6" stroke="#8b5cf6" stroke-width="1.5"/>
-  <text x="400" y="265" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">RadioManager</text>
+  <text x="400" y="265" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">PTACNode</text>
   <text x="400" y="285" text-anchor="middle" font-size="9" fill="#7c3aed">(Orquestador del stack)</text>
   <text x="400" y="300" text-anchor="middle" font-size="8" fill="#64748b">Coordina TX/RX entre capas</text>
 
-  <!-- Arrow from RadioManager to lib-physical -->
+  <!-- Arrow from PTACNode to ptac/radio -->
   <line x1="400" y1="310" x2="400" y2="350" stroke="#64748b" stroke-width="1.5"/>
   <polygon points="395,345 400,352 405,345" fill="#64748b"/>
 
-  <!-- lib-physical -->
+  <!-- ptac/radio -->
   <rect x="280" y="350" width="240" height="70" fill="#fee2e2" rx="6" stroke="#ef4444" stroke-width="1.5"/>
-  <text x="400" y="375" text-anchor="middle" font-size="12" font-weight="600" fill="#991b1b">lib-physical</text>
-  <text x="400" y="395" text-anchor="middle" font-size="9" fill="#ef4444">IPhysicalLayer</text>
-  <text x="400" y="410" text-anchor="middle" font-size="8" fill="#64748b">CC1101Config, LoopbackRadio</text>
+  <text x="400" y="375" text-anchor="middle" font-size="12" font-weight="600" fill="#991b1b">ptac/radio</text>
+  <text x="400" y="395" text-anchor="middle" font-size="9" fill="#ef4444">CC1101RadioBase (ABC)</text>
+  <text x="400" y="410" text-anchor="middle" font-size="8" fill="#64748b">PicoCC1101Radio, LoopbackRadio</text>
 
   <!-- Hardware Layer -->
   <rect x="40" y="460" width="720" height="140" fill="#f1f5f9" rx="8" stroke="#475569" stroke-width="1.5"/>
@@ -74,7 +74,7 @@
   <rect x="80" y="500" width="160" height="80" fill="#e0f2fe" rx="6" stroke="#0ea5e9" stroke-width="1"/>
   <text x="160" y="525" text-anchor="middle" font-size="11" font-weight="600" fill="#075985">Pi Zero 2W</text>
   <text x="160" y="545" text-anchor="middle" font-size="9" fill="#0284c7">(Python Stack)</text>
-  <text x="160" y="565" text-anchor="middle" font-size="8" fill="#64748b">UART 115200 bps</text>
+  <text x="160" y="565" text-anchor="middle" font-size="8" fill="#64748b">UART 921600 bps</text>
 
   <!-- Arrow Pi Zero -> RP2040 -->
   <line x1="240" y1="540" x2="340" y2="540" stroke="#64748b" stroke-width="1.5"/>
@@ -96,8 +96,8 @@
   <rect x="600" y="500" width="140" height="80" fill="#fee2e2" rx="6" stroke="#ef4444" stroke-width="1"/>
   <text x="670" y="525" text-anchor="middle" font-size="11" font-weight="600" fill="#991b1b">CC1101</text>
   <text x="670" y="545" text-anchor="middle" font-size="9" fill="#dc2626">(RF 433MHz)</text>
-  <text x="670" y="565" text-anchor="middle" font-size="8" fill="#64748b">4-GFSK, 250kbps</text>
+  <text x="670" y="565" text-anchor="middle" font-size="8" fill="#64748b">2-GFSK, 250 kbps</text>
 
-  <!-- Arrow from lib-physical to Hardware -->
+  <!-- Arrow from ptac/radio to Hardware -->
   <line x1="400" y1="420" x2="400" y2="460" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4,2"/>
 </svg>

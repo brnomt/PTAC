@@ -5,7 +5,8 @@ PTAC Link Layer — Reed-Solomon FEC, Interleaving, CRC-16, Frame Codec
 Handles:
   - CRC-16-CCITT error detection
   - Reed-Solomon (240,178) forward error correction — shortened RS(255,193)
-  - Block interleaving to protect against burst errors
+  - Intra-codeword block interleaving (16×15, one codeword per frame —
+    NO real burst-error protection, BUG-39: RS corrects by symbol count)
   - Link-layer frame serialisation / deserialisation
 
 Wire format v1.2 (post BUG-01; header-less interleaver)::
@@ -337,7 +338,9 @@ class LinkFrame:
         protected = crc16_append(payload)
         # 2) RS-encode (information + CRC) — corrects up to 31 byte errors
         rs_encoded = rs.encode(protected)
-        # 3) Interleave for burst-error dispersal
+        # 3) Interleave (intra-codeword permutation only — the number of
+        #    corrupt symbols is invariant and RS corrects by count, so this
+        #    adds NO real burst-error protection, BUG-39)
         interleaved = il.interleave(rs_encoded)
         # 4) Minimal framing envelope: SOH + length.
         #    No outer CRC here — detection lives inside the FEC block.

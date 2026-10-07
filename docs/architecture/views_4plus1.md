@@ -10,7 +10,7 @@ The system behavior is driven by three primary operational user stories:
 
 | ID | Persona | User Need | Acceptance Criteria |
 |---|---|---|---|
-| **HU001** | Transmitting Operator | Send tactical binary files (maps, structural plans $\le 7.5$ MB) during a blackout. | File is compressed with LZ4, fragmented into $\le 138$ B chunks, and transmitted over RF. |
+| **HU001** | Transmitting Operator | Send tactical binary files (maps, structural plans $\le 7.5$ MB) during a blackout. | File is compressed with LZ4, fragmented into $\le 162$ B chunks, and transmitted over RF. |
 | **HU002** | Receiving Operator | Verify bit-exact integrity of received data without network access. | Automatic SHA-256 hash validation, RS error correction, and SQLite audit logging. |
 | **HU003** | System Administrator | Monitor channel health, packet loss, and automatic flow control. | Selective-Repeat ARQ with EWMA timeout adaptation; session metrics persisted. |
 
@@ -25,12 +25,12 @@ The object model reflects the strict 4-layer hierarchy:
 
 ```
 ptac/
-├── app/                  # Layer 4 (FileTransfer, LZ4Compressor, IntegrityVerifier)
-├── transport/            # Layer 3 (SelectiveRepeatARQ, FlowController, ARQFrame)
-├── link/                 # Layer 2 (ReedSolomonCodec, Interleaver, CRC16, LinkFrame)
-├── radio/                # Layer 1 (CC1101Radio, LoopbackRadio, SerialTransceiver)
+├── app/                  # Layer 4 (compress/decompress, compute_hash/verify_hash, FileMetadata, ChunkFileSink, telemetry)
+├── transport/            # Layer 3 (SelectiveRepeatARQ, FlowController, ARQFrame, SessionState)
+├── link/                 # Layer 2 (LinkFrame, ReedSolomonCodec, Interleaver, crc16/crc16_append/crc16_check)
+├── radio/                # Layer 1 (CC1101RadioBase ABC, PicoCC1101Radio, PicoSerialTransport, LoopbackRadio, RadioManager)
 ├── sessions/             # Persistence (SessionManager, SQLite database)
-└── config.py             # Global constants, FrameType, SessionState, error codes
+└── config.py             # Global constants, FrameType, ErrorCode, SessionInfo
 ```
 
 ### Class Diagram
@@ -61,7 +61,7 @@ sequenceDiagram
     L1->>L3: SYN-ACK received (or Simplex Fallback)
     L3->>L1: Transmit FILE_META (JSON)
     Peer-->>L1: META-ACK
-    loop For each chunk (<= 138 bytes)
+    loop For each chunk (<= 162 bytes)
         L3->>L2: encode(chunk, seq_num)
         L2->>L2: Append CRC-16 inside FEC
         L2->>L2: RS(240,178) encode (62 B parity)
@@ -88,11 +88,11 @@ sequenceDiagram
 
 ![Component Diagram](diagrams/Component_Diagram.svg)
 
-The application executable `ptac-node` coordinates four decoupled sub-libraries:
-- `lib-application`: LZ4 native bindings and SHA-256 hash engines.
-- `lib-transport`: Sequence numbering, sliding window buffer management, and EWMA estimator.
-- `lib-link`: C-accelerated Reed-Solomon codec and matrix permutation engine.
-- `lib-physical`: Asynchronous UART protocol driver interfacing with the Pico microcontroller.
+The application entry point is **`main.py`** (CLI/GUI/TUI, class `PTACNode`), which orchestrates the Python package **`ptac/`** — one module per layer, decoupled by import convention (a layer never imports another layer; `main.py` wires them):
+- `ptac/app`: LZ4 compression (`lz4.frame`, with a no-compression fallback) and SHA-256 hashing (`compute_hash` / `verify_hash`).
+- `ptac/transport`: Sequence numbering, sliding-window buffer management (16 frames), and the RFC 6298 EWMA estimator (`SelectiveRepeatARQ._update_rtt`).
+- `ptac/link`: Pure-Python Reed-Solomon codec (`ReedSolomonCodec`) and block interleaver (`Interleaver`, depth 16).
+- `ptac/radio`: UART protocol driver for the Pico microcontroller (`PicoSerialTransport`, `PicoCC1101Radio`) plus the loopback simulators.
 
 ---
 
@@ -102,6 +102,6 @@ The application executable `ptac-node` coordinates four decoupled sub-libraries:
 
 Each deployed PTAC station comprises:
 - **Host SBC:** Raspberry Pi Zero 2W running Linux OS, Python 3.x, and SQLite (WAL mode).
-- **MCU Controller:** Raspberry Pi Pico (RP2040) running MicroPython firmware **v0.4.2** (binary UART @ 921600).
-- **RF Front-End:** Texas Instruments CC1101 transceiver connected via hardware SPI ($\le 4$ MHz).
+- **MCU Controller:** Raspberry Pi Pico (RP2040) running MicroPython firmware **v0.6.0** (binary UART @ 921600).
+- **RF Front-End:** Texas Instruments CC1101 transceiver connected via hardware SPI (8 MHz).
 - **Antenna:** Tuned 433 MHz omnidirectional whip ($50\ \Omega$ impedance).

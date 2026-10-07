@@ -17,7 +17,7 @@
 
   <!-- PTAC-Node-App (compacto) -->
   <rect x="60" y="84" width="360" height="105" fill="white" rx="4" stroke="#93c5fd" stroke-width="1"/>
-  <text x="240" y="102" text-anchor="middle" font-size="9" font-weight="600" fill="#1e40af">PTAC-Node-App (Python 3.x)</text>
+  <text x="240" y="102" text-anchor="middle" font-size="9" font-weight="600" fill="#1e40af">main.py + ptac/ (Python 3.x)</text>
 
   <!-- 4 capas -->
   <rect x="72" y="112" width="72" height="34" fill="#dbeafe" rx="3" stroke="#93c5fd" stroke-width="0.8"/>
@@ -44,22 +44,22 @@
   <!-- UART -->
   <line x1="240" y1="189" x2="240" y2="205" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="236,200 240,208 244,200" fill="#6b7280"/>
-  <text x="240" y="222" text-anchor="middle" font-size="9" fill="#6b7280">UART 115200 bps</text>
+  <text x="240" y="222" text-anchor="middle" font-size="9" fill="#6b7280">UART 921600 bps</text>
 
   <!-- Raspberry Pi Pico -->
   <rect x="40" y="232" width="400" height="50" fill="#fef3c7" rx="5" stroke="#fcd34d" stroke-width="1"/>
   <text x="240" y="252" text-anchor="middle" font-size="10" font-weight="600" fill="#92400e">Raspberry Pi Pico (RP2040)</text>
-  <text x="240" y="267" text-anchor="middle" font-size="8" fill="#b45309">Firmware: MicroPython / C++ · SPI Master → CC1101</text>
+  <text x="240" y="267" text-anchor="middle" font-size="8" fill="#b45309">Firmware: MicroPython · SPI Master → CC1101</text>
 
   <!-- SPI -->
   <line x1="240" y1="282" x2="240" y2="296" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="236,291 240,299 244,291" fill="#6b7280"/>
-  <text x="240" y="312" text-anchor="middle" font-size="9" fill="#6b7280">SPI ≤4 MHz</text>
+  <text x="240" y="312" text-anchor="middle" font-size="9" fill="#6b7280">SPI 8 MHz</text>
 
   <!-- CC1101 -->
   <rect x="40" y="322" width="400" height="42" fill="#fee2e2" rx="5" stroke="#fca5a5" stroke-width="1"/>
   <text x="240" y="340" text-anchor="middle" font-size="10" font-weight="600" fill="#991b1b">CC1101 Transceiver</text>
-  <text x="240" y="355" text-anchor="middle" font-size="8" fill="#dc2626">433.95 MHz | 4-GFSK | 250 kbps</text>
+  <text x="240" y="355" text-anchor="middle" font-size="8" fill="#dc2626">433.95 MHz | 2-GFSK | 250 kbps</text>
 
   <!-- Antenna -->
   <line x1="240" y1="364" x2="240" y2="375" stroke="#6b7280" stroke-width="1.5"/>
@@ -77,7 +77,7 @@
 
   <!-- PTAC-Node-App -->
   <rect x="580" y="84" width="360" height="105" fill="white" rx="4" stroke="#93c5fd" stroke-width="1"/>
-  <text x="760" y="102" text-anchor="middle" font-size="9" font-weight="600" fill="#1e40af">PTAC-Node-App (Python 3.x)</text>
+  <text x="760" y="102" text-anchor="middle" font-size="9" font-weight="600" fill="#1e40af">main.py + ptac/ (Python 3.x)</text>
 
   <!-- 4 capas -->
   <rect x="592" y="112" width="72" height="34" fill="#dbeafe" rx="3" stroke="#93c5fd" stroke-width="0.8"/>
@@ -104,22 +104,22 @@
   <!-- UART -->
   <line x1="760" y1="189" x2="760" y2="205" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="756,200 760,208 764,200" fill="#6b7280"/>
-  <text x="760" y="222" text-anchor="middle" font-size="9" fill="#6b7280">UART 115200 bps</text>
+  <text x="760" y="222" text-anchor="middle" font-size="9" fill="#6b7280">UART 921600 bps</text>
 
   <!-- Raspberry Pi Pico -->
   <rect x="560" y="232" width="400" height="50" fill="#fef3c7" rx="5" stroke="#fcd34d" stroke-width="1"/>
   <text x="760" y="252" text-anchor="middle" font-size="10" font-weight="600" fill="#92400e">Raspberry Pi Pico (RP2040)</text>
-  <text x="760" y="267" text-anchor="middle" font-size="8" fill="#b45309">Firmware: MicroPython / C++ · SPI Master → CC1101</text>
+  <text x="760" y="267" text-anchor="middle" font-size="8" fill="#b45309">Firmware: MicroPython · SPI Master → CC1101</text>
 
   <!-- SPI -->
   <line x1="760" y1="282" x2="760" y2="296" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="756,291 760,299 764,291" fill="#6b7280"/>
-  <text x="760" y="312" text-anchor="middle" font-size="9" fill="#6b7280">SPI ≤4 MHz</text>
+  <text x="760" y="312" text-anchor="middle" font-size="9" fill="#6b7280">SPI 8 MHz</text>
 
   <!-- CC1101 -->
   <rect x="560" y="322" width="400" height="42" fill="#fee2e2" rx="5" stroke="#fca5a5" stroke-width="1"/>
   <text x="760" y="340" text-anchor="middle" font-size="10" font-weight="600" fill="#991b1b">CC1101 Transceiver</text>
-  <text x="760" y="355" text-anchor="middle" font-size="8" fill="#dc2626">433.95 MHz | 4-GFSK | 250 kbps</text>
+  <text x="760" y="355" text-anchor="middle" font-size="8" fill="#dc2626">433.95 MHz | 2-GFSK | 250 kbps</text>
 
   <!-- Antenna -->
   <line x1="760" y1="364" x2="760" y2="375" stroke="#6b7280" stroke-width="1.5"/>
@@ -149,20 +149,20 @@
   <rect x="90" y="540" width="820" height="18" fill="#f9fafb"/>
   <text x="220" y="553" text-anchor="middle" font-size="8" fill="#4b5563">Pi Zero 2W ↔ RP2040</text>
   <text x="420" y="553" text-anchor="middle" font-size="8" fill="#4b5563">UART</text>
-  <text x="600" y="553" text-anchor="middle" font-size="8" fill="#4b5563">115200 bps</text>
+  <text x="600" y="553" text-anchor="middle" font-size="8" fill="#4b5563">921600 bps</text>
   <text x="780" y="553" text-anchor="middle" font-size="8" fill="#4b5563">Bidireccional</text>
 
   <!-- Row 2 -->
   <rect x="90" y="558" width="820" height="18" fill="white"/>
   <text x="220" y="571" text-anchor="middle" font-size="8" fill="#4b5563">RP2040 ↔ CC1101</text>
   <text x="420" y="571" text-anchor="middle" font-size="8" fill="#4b5563">SPI</text>
-  <text x="600" y="571" text-anchor="middle" font-size="8" fill="#4b5563">≤4 MHz</text>
+  <text x="600" y="571" text-anchor="middle" font-size="8" fill="#4b5563">8 MHz</text>
   <text x="780" y="571" text-anchor="middle" font-size="8" fill="#4b5563">Bidireccional</text>
 
   <!-- Row 3 -->
   <rect x="90" y="576" width="820" height="18" fill="#f9fafb"/>
   <text x="220" y="589" text-anchor="middle" font-size="8" fill="#4b5563">CC1101 ↔ Aire</text>
-  <text x="420" y="589" text-anchor="middle" font-size="8" fill="#4b5563">RF 4-GFSK</text>
+  <text x="420" y="589" text-anchor="middle" font-size="8" fill="#4b5563">RF 2-GFSK</text>
   <text x="600" y="589" text-anchor="middle" font-size="8" fill="#4b5563">250 kbps</text>
   <text x="780" y="589" text-anchor="middle" font-size="8" fill="#4b5563">Semi-dúplex TDD</text>
 </svg>

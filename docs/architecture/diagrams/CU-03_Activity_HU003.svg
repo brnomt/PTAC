@@ -51,7 +51,7 @@
 
   <!-- Action: Transmit frame -->
   <rect x="177" y="284" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="303" text-anchor="middle" font-size="11" fill="#333">Transmitir trama vía RadioManager</text>
+  <text x="277" y="303" text-anchor="middle" font-size="11" fill="#333">Transmitir trama vía radio (CC1101)</text>
   <line x1="277" y1="314" x2="277" y2="332" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Store in outstanding[seq] -->
@@ -159,12 +159,12 @@
 
   <!-- Action: Receive frame -->
   <rect x="672" y="186" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="772" y="205" text-anchor="middle" font-size="11" fill="#333">Recibir trama (RadioManager)</text>
+  <text x="772" y="205" text-anchor="middle" font-size="11" fill="#333">Recibir trama (radio CC1101)</text>
   <line x1="772" y1="216" x2="772" y2="234" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Verify CRC + RS -->
   <rect x="672" y="236" width="200" height="36" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="772" y="251" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Verificar CRC16 + RS</text>
+  <text x="772" y="251" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">RS decode + crc16_check()</text>
   <text x="772" y="265" text-anchor="middle" font-size="9" fill="#555">(Reed-Solomon decode)</text>
   <line x1="772" y1="272" x2="772" y2="294" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
@@ -173,12 +173,12 @@
   <text x="772" y="326" text-anchor="middle" font-size="10" fill="#333">trama</text>
   <text x="772" y="339" text-anchor="middle" font-size="10" fill="#333">válida?</text>
 
-  <!-- [Error] branch → send NACK -->
+  <!-- [Error] branch → drop as loss -->
   <line x1="672" y1="328" x2="620" y2="328" stroke="#DC3545" stroke-width="1.2"/>
   <text x="650" y="320" font-size="9" fill="#DC3545">[error]</text>
 
   <rect x="535" y="314" width="130" height="30" rx="4" fill="#F8D7DA" stroke="#DC3545" stroke-width="1.5"/>
-  <text x="600" y="333" text-anchor="middle" font-size="11" fill="#DC3545">Enviar NACK</text>
+  <text x="600" y="333" text-anchor="middle" font-size="11" fill="#DC3545">Descartar (pérdida)</text>
 
   <!-- [Valid] branches -->
   <line x1="872" y1="328" x2="920" y2="328" stroke="#28A745" stroke-width="1.2"/>

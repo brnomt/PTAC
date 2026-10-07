@@ -54,7 +54,7 @@
   <rect x="25" y="500" width="340" height="24" rx="4" fill="#D4E6F1" stroke="#0F4C81" stroke-width="1" filter="url(#sh)"/>
   <text x="195" y="516" text-anchor="middle" font-size="10" font-weight="bold" fill="#0F4C81">INT-03 · Corrección de Errores Reed-Solomon</text>
   <rect x="25" y="528" width="340" height="84" rx="4" fill="#fff" stroke="#D4E6F1" stroke-width="0.5"/>
-  <text x="40" y="547" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Bloque RS(255,193) con 31 bytes erróneos (t máx.)</text>
+  <text x="40" y="547" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Bloque RS(240,178) con 31 bytes erróneos (t máx.)</text>
   <text x="40" y="562" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con errores aleatorios uniformes</text>
   <text x="40" y="577" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Decodificador RS corrige los 31 bytes</text>
   <text x="40" y="592" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% bloques corregidos si errores ≤ 31</text>
@@ -88,8 +88,8 @@
   <rect x="400" y="388" width="340" height="84" rx="4" fill="#fff" stroke="#D5F5E3" stroke-width="0.5"/>
   <text x="415" y="407" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Ráfaga de 100 bits erróneos consecutivos</text>
   <text x="415" y="422" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal RF con errores en ráfaga (burst)</text>
-  <text x="415" y="437" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Interleaving (depth=16) dispersa la ráfaga</text>
-  <text x="415" y="452" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> 100% recuperación de ráfagas ~100 símbolos</text>
+  <text x="415" y="437" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Interleaving 16×15 intra-codeword (BUG-39, no dispersa ráfagas)</text>
+  <text x="415" y="452" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Recuperable solo si ≤31 bytes erróneos por codeword; más → irrecuperable</text>
   <rect x="495" y="460" width="52" height="16" rx="3" fill="#27AB83"/>
   <text x="521" y="472" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Alta</text>
   <rect x="557" y="460" width="52" height="16" rx="3" fill="#F0B429"/>
@@ -120,8 +120,8 @@
   <rect x="775" y="246" width="340" height="84" rx="4" fill="#fff" stroke="#FADBD8" stroke-width="0.5"/>
   <text x="790" y="265" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Estímulo:</tspan> Archivo de 1 MB comprimido con LZ4</text>
   <text x="790" y="280" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Entorno:</tspan> Canal limpio (0% err), Pi Zero 2W + loopback</text>
-  <text x="790" y="295" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Throughput efectivo ≥150 kbps</text>
-  <text x="790" y="310" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Archivo de 1 MB en ≤4 minutos</text>
+  <text x="790" y="295" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Respuesta:</tspan> Throughput efectivo ≈14–15 kbps (medido, lab RF)</text>
+  <text x="790" y="310" font-size="8.5" fill="#334E68"><tspan font-weight="bold">Medida:</tspan> Hash SHA-256 OK; referencia medida ≈14,9 kbps</text>
   <rect x="870" y="318" width="52" height="16" rx="3" fill="#F0B429"/>
   <text x="896" y="330" text-anchor="middle" font-size="8" font-weight="bold" fill="#fff">P: Media</text>
   <rect x="932" y="318" width="52" height="16" rx="3" fill="#27AB83"/>
