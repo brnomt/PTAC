@@ -58,11 +58,11 @@ The unencoded payload before Link Layer processing — the `ARQFrame` wire forma
 (all fields big-endian):
 
 ```
-┌──────────────┬──────────────┬────────────────┬──────────────────┬─────────────────┬─────────────────────┐
-│ Frame Type   │ Sequence Num │ Session ID Len │ Session ID       │ Payload Length  │ Fragment Data       │
-│ (1 Byte)     │ (2 B Big-End)│ (1 Byte)       │ (8 B binary)     │ (2 B Big-End)   │ (Variable <= 162 B) │
-│ e.g. 0x01    │ uint16       │ 0x88           │ raw random bytes │ uint16          │ Raw / LZ4 Chunks    │
-└──────────────┴──────────────┴────────────────┴──────────────────┴─────────────────┴─────────────────────┘
+┌────────────┬───────────────┬────────────────┬────────────────┬──────────────────┬─────────────────────┐
+│ Frame Type │ Sequence Num  │ Session ID Len │ Payload Length │ Session ID       │ Fragment Data       │
+│ (1 Byte)   │ (2 B Big-End) │ (1 Byte)       │ (2 B Big-End)  │ (8 B binary)     │ (Variable <= 162 B) │
+│ e.g. 0x01  │ uint16        │ 0x88           │ uint16         │ raw random bytes │ Raw / LZ4 Chunks    │
+└────────────┴───────────────┴────────────────┴────────────────┴──────────────────┴─────────────────────┘
 ```
 
 - **Header = 6 bytes + session ID**: `[type:1][seq:2][sid_len:1][payload_len:2]`.

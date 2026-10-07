@@ -16,7 +16,7 @@
 | Capacidad corrección `t` | **31 B/codeword** | `RS_MAX_CORRECT` |
 | Payload ARQ útil | 162 B | `PAYLOAD_MAX_SIZE` (178 − 2 CRC − 6 cabecera ARQ − 8 session id) |
 | Paquete máx CC1101 | 255 B | `MAX_PACKET_SIZE` |
-| Ventana ARQ | 16 frames | `ARQ_WINDOW_SIZE` |
+| Ventana ARQ | 16 frames | `ARQ_WINDOW_SIZE` (el `ptac_config.yaml` entregado la fija en 8: `transport.window_size`) |
 | Airtime/frame @250 kbps | ~7.78 ms (243 B) | benchmarks |
 
 Punto de partida: **hoy 1 paquete físico = 1 codeword RS(240,178)**.
@@ -77,7 +77,7 @@ El interleaving multi-codeword solo es ganancia neta si el **patrón A domina so
 
 ## 5. Latencia y acople con el ARQ
 
-- **Atomicidad de bloque:** el RX no puede desintercalar/decodificar hasta tener los 4 paquetes → +~24 ms de buffering inicial por bloque y flujo rígido en bloques (hoy cada paquete se decodifica y ACKea de inmediato).
+- **Atomicidad de bloque:** el RX no puede desintercalar/decodificar hasta tener los 4 paquetes → +~24 ms de buffering inicial por bloque y flujo rígido en bloques (hoy cada paquete se decodifica de inmediato y el ACK se agrupa por bloque: block-ACK cada `ARQ_ACK_EVERY`, no por paquete).
 - **Ventana ARQ:** un bloque D=4 ocupa 4 de los 16 frames de la ventana (un cuarto, no la mitad). D=8 consumiría la mitad y D=16 la agotaría por completo → con W=16 el límite práctico sube a **D≤8** sin rediseñar también el control de flujo.
 
 ---

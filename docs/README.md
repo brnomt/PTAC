@@ -25,14 +25,18 @@ docs/
 │   ├── transport_layer_arq.md      # Selective-Repeat ARQ, EWMA timeout, Session FSM
 │   ├── application_layer.md        # LZ4 compression, SHA-256 integrity, HMAC-SHA256/64
 │   ├── packet_specification.md     # Byte-by-byte wire formats, envelopes & UART protocol
+│   ├── ptac_flujo.html             # Mapa visual del flujo completo (bytes, TX/RX, HMAC)
 │   └── future_multicodeword_interleaving.md  # v2.0 feasibility: D=4 interleaver trade-offs (deferred)
+│
+├── bitacora/                       # Lab logs (moved out of the docs root)
+│   ├── BITACORA_2026-09-23_bringup_RF.md
+│   ├── BITACORA_2026-10-05_throughput_telemetry_gui.md
+│   └── BITACORA_2026-10-07_fer_hmac_pipeline.md
 │
 ├── hardware/                       # Physical implementation and microcontroller firmware
 │   ├── bom_and_wiring.md           # Bill of Materials (<$30/nodo), Pinout Pico ↔ CC1101, Power
 │   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.6.0 binary UART @ 921600)
 │
-├── BITACORA_2026-09-23_bringup_RF.md   # RF bring-up: 10 root causes with their measurements
-├── BITACORA_2026-10-05_throughput_telemetry_gui.md  # 14.9→~32 kbps RF (bench 65.5 kbps, not a peak), telemetry + GUI launcher
 ├── BUG-40-cmd_rx-cdc-wedge.md          # The Ctrl-C/CMD_RX opcode collision (diagnosis corrected)
 │
 ├── engineering/                    # Standards, verification and performance evaluation
@@ -54,8 +58,8 @@ docs/
 | **Flow Control** | Selective-Repeat ARQ · Window size 16 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
 | **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [`protocol/application_layer.md`](protocol/application_layer.md) |
 | **Hardware BOM** | Radio stack &lt; USD 30; nodo completo &lt; USD 60 (Pi Zero 2W + Pico + CC1101 + SD/alimentación) | [`hardware/bom_and_wiring.md`](hardware/bom_and_wiring.md) |
-| **Effective Net Throughput** | **Measured over the air 2026-09-23: 14.9 kbps** end-to-end (200 KB incompressible, 1452 frames, 0 retransmissions, SHA-256 verified). ~4% of the 250 kbps channel: per-byte USB-CDC framing + half-duplex ACK round trip | [`BITACORA_2026-09-23_bringup_RF.md`](BITACORA_2026-09-23_bringup_RF.md) · [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
-| **Per-board RF calibration** | **Required.** The modules' crystals disagree by tens of kHz, which at 250 kbps flips bits wholesale while RSSI still reads -55 dBm. `tools/freq_calibrate.py`, persisted on the board | [`BITACORA_2026-09-23_bringup_RF.md`](BITACORA_2026-09-23_bringup_RF.md) |
+| **Effective Net Throughput** | **Measured over the air 2026-09-23: 14.9 kbps** end-to-end (200 KB incompressible, 1452 frames, 0 retransmissions, SHA-256 verified). ~4% of the 250 kbps channel: per-byte USB-CDC framing + half-duplex ACK round trip | [`BITACORA_2026-09-23_bringup_RF.md`](bitacora/BITACORA_2026-09-23_bringup_RF.md) · [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
+| **Per-board RF calibration** | **Required.** The modules' crystals disagree by tens of kHz, which at 250 kbps flips bits wholesale while RSSI still reads -55 dBm. `tools/freq_calibrate.py`, persisted on the board | [`BITACORA_2026-09-23_bringup_RF.md`](bitacora/BITACORA_2026-09-23_bringup_RF.md) |
 | **Legal Compliance** | Lab: RE 1985/2017 SRD. Amateur encoding ban: DS 523/2006. Ley 18.168 Art. 36 = **sanctions** | [`engineering/compliance_and_legal.md`](engineering/compliance_and_legal.md) |
 | **Academic Bibliography** | Complete APA 7th Edition citations (Legal, FEC, ARQ, Crypto, Systems) | [`references.md`](references.md) |
 

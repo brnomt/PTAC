@@ -19,7 +19,7 @@ This document details the throughput benchmarks, bottleneck analyses, and operat
 > **Root Cause Analysis:**
 > Firmware **v0.6.0** runs the **binary UART @ 921600** protocol that replaced the old ASCII hex @ 115200 path, removing the old UART bottleneck (~20–25 kbps hex estimate — obsolete). Measured lab air throughput is **≈14–15 kbps** (bitácora 2026-09-23: ≈14,4 kbps @ 20 KB; ≈14,9 kbps @ 200 KB; 0 retransmits in those runs). Bottleneck is **airtime / TDD**, not UART.
 
-> **Bench de banco (2026-10-05) — reserva explícita.** The **65,5 kbps** figure is a **bench** number (500 KB, SHA-256 OK, `perf: block ACK`, clean channel, commit `bea60bd`; 5 retx / 3104 frames — [`BITACORA_2026-10-05`](../BITACORA_2026-10-05_throughput_telemetry_gui.md)). **It must NOT be cited as peak throughput:** it was measured on a clean bench channel, and instantaneous `Δbytes/Δt` samples inflate under block-ACK. The same bitácora records the real RF runs of that day (18,5 kbps sustained @ 500 KB `continuous RX`; ~32 kbps operator-observed peak; 19,9 kbps average over a 2,72 MB transfer with FER 9,3 %).
+> **Bench de banco (2026-10-05) — reserva explícita.** The **65,5 kbps** figure is a **bench** number (500 KB, SHA-256 OK, `perf: block ACK`, clean channel, commit `bea60bd`; 5 retx / 3104 frames — [`BITACORA_2026-10-05`](../bitacora/BITACORA_2026-10-05_throughput_telemetry_gui.md)). **It must NOT be cited as peak throughput:** it was measured on a clean bench channel, and instantaneous `Δbytes/Δt` samples inflate under block-ACK. The same bitácora records the real RF runs of that day (18,5 kbps sustained @ 500 KB `continuous RX`; ~32 kbps operator-observed peak; 19,9 kbps average over a 2,72 MB transfer with FER 9,3 %).
 
 ---
 

@@ -41,7 +41,7 @@ and the firmware programs **`FREQ2/1/0 = 0x10 / 0xB1 / 0x4D` = `0x10B14D` = 1 09
 Everything stays inside the ISM band 433.05–434.79 MHz, so there is no compliance issue.
 
 ### 2. Frequency Offset Measurement & Correction
-- **`FREQEST` (status register 0x32):** signed per-frame carrier-offset estimate, **1587 Hz per LSB** with a 26 MHz crystal. The firmware returns it with every received packet (3 quality bytes appended to `CMD_RX` responses and to `CMD_RXINFO`: RSSI raw, LQI|CRC_OK, FREQEST).
+- **`FREQEST` (status register 0x32):** signed per-frame carrier-offset estimate, **1587 Hz per LSB** with a 26 MHz crystal. The firmware returns it with every received packet (3 quality bytes appended to `CMD_RX` responses: RSSI raw, LQI|CRC_OK, FREQEST). `CMD_RXINFO` reports the same fields for the last packet heard as a **text** response (`RXINFO rssi_raw=… lqi=… crc_ok=… freqest=… foff_hz=…`), not as appended bytes.
 - **`FREQOFF` → `FSCTRL0`:** static carrier correction in the same 1587 Hz/LSB units, programmed via `CMD_FREQOFF` (0x0D). With `save=1` the firmware persists it to `freqoff.txt` and re-applies it after every `INIT`, which rewrites the register table (`FSCTRL0` included). `tools/freq_calibrate.py` sweeps it.
 - **`FOCCFG = 0x16`:** automatic frequency-offset compensation enabled in RX.
 

@@ -8,8 +8,8 @@ The Transport Layer manages end-to-end file fragmentation, flow control, sequenc
 
 | Parameter | Value | Description |
 |---|---|---|
-| **Window Size ($W$)** | 16 frames | `ARQ_WINDOW_SIZE` — number of outstanding unacknowledged frames in flight. |
-| **Block ACK** | every 16 DATA frames | `ARQ_ACK_EVERY` — the receiver answers once per block (plus the last frame, repairs, and stream pauses) instead of ACKing every frame on the half-duplex link. `1` restores per-frame ACK. |
+| **Window Size ($W$)** | 16 frames | `ARQ_WINDOW_SIZE` — number of outstanding unacknowledged frames in flight. Note: the shipped `ptac_config.yaml` sets `transport.window_size: 8`, so runs with `--config ptac_config.yaml` use $W=8$. |
+| **Block ACK** | every 16 DATA frames | `ARQ_ACK_EVERY` — the receiver answers once per block (plus the last frame, repairs, and stream pauses) instead of ACKing every frame on the half-duplex link. `1` restores per-frame ACK. `ack_every` is clamped to the window size (`max(1, min(ack_every, window_size))`), so with the shipped YAML block ACKs fire every 8 frames. |
 | **Max Retransmissions** | 5 attempts | Maximum retransmit attempts per frame before the session fails. |
 | **Sequence Space** | 16-bit ($0 - 65535$) | Sequence numbers; a transfer of more than 65535 chunks is rejected, and `MAX_FILE_SIZE` = 7,864,320 B (~7.5 MB) keeps files below that ceiling. |
 | **Payload Chunk Size** | $\le 162$ bytes | `PAYLOAD_MAX_SIZE` = $178\text{ B (RS Data)} - 2\text{ B (CRC)} - 6\text{ B (ARQ Header)} - 8\text{ B (Session ID)}$. |
@@ -25,7 +25,7 @@ $$SRTT = (1 - \alpha) \cdot SRTT + \alpha \cdot RTT_{\text{sample}} \quad (\alph
 $$RTTVAR = (1 - \beta) \cdot RTTVAR + \beta \cdot |RTT_{\text{sample}} - SRTT| \quad (\beta = 0.250)$$
 $$RTO = SRTT + 4 \cdot RTTVAR$$
 
-- **SYN-ACK Timeout:** **fixed 2.0 s per attempt** — the handshake is not covered by the EWMA adaptation. The SYN is retransmitted up to 5 times (`ARQ_MAX_RETRIES`); if no SYN-ACK ever arrives, the transmitter proceeds anyway (simplex-style) with a warning (non-fatal).
+- **SYN-ACK Timeout:** **fixed 2.0 s per attempt** — the handshake is not covered by the EWMA adaptation. The SYN is transmitted up to 5 times in total (`ARQ_MAX_RETRIES`: 1 initial + 4 retransmissions); if no SYN-ACK ever arrives, the transmitter proceeds anyway (simplex-style) with a warning (non-fatal).
 - **FILE_META Handshake:** Transmitter retries `FILE_META` up to 5 times (2.0 s per attempt) until receiving `META-ACK`. `META-ACK` + `seq:2 BE` asks the sender to resume an interrupted transfer at `seq` (`send(..., start_seq=seq)`: chunks below it count as acknowledged).
 - **FILE_END Handshake:** Receiver confirms end of stream with `FILE_ACK`; the sender retransmits `FILE_END` until then, up to `ARQ_FILE_END_MAX_RETRIES` (5). On the application path `FILE_ACK` is sent only after SHA-256 (and HMAC, if configured) and the disk write succeed (BUG-38).
 
@@ -42,7 +42,7 @@ IDLE -> TX_DATA -> TX_END -> COMPLETED
            └──────────┴───> FAILED   (max retries / session timeout / FILE_END never acknowledged)
 ```
 
-**TX flow:** `SESSION_OPEN` (SYN, ≤ 5 attempts at a fixed 2.0 s; on timeout the transfer continues simplex-style) → `FILE_META` (≤ 5 attempts until `META-ACK`) → sliding-window data (`DATA` frames, block ACK every 16, selective repeat, gap-NACK repairs) → `FILE_END` (retransmitted until `FILE_ACK`) → `COMPLETED`.
+**TX flow:** `SESSION_OPEN` (SYN, ≤ 5 attempts at a fixed 2.0 s; on timeout the transfer continues simplex-style) → `FILE_META` (≤ 5 attempts until `META-ACK`) → sliding-window data (`DATA` frames, block ACK every `ARQ_ACK_EVERY` — 16 by default, 8 with the shipped `ptac_config.yaml` — selective repeat, gap-NACK repairs) → `FILE_END` (retransmitted until `FILE_ACK`) → `COMPLETED`.
 
 **RX flow (phases of `receive()` / `receive_file`, not states):** wait for SYN (skipped with `--skip-syn`) → answer `SYN-ACK` → wait for `FILE_META` and validate it → answer `META-ACK` (plus `seq:2 BE` when resuming) → accept `DATA`/`FILE_DATA` within the window → complete on `FILE_END` or on a contiguous expected chunk count → verify SHA-256 (and HMAC, if configured) and promote the file → **only then** send `FILE_ACK` (BUG-38). On integrity failure `FILE_ACK` is withheld and the session is marked failed.
 

@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PTAC — flujo completo</title>
+<style>
+  :root { --ink:#1a1d21; --muted:#5c6570; --line:#d8dee6; --bg:#f6f7f9; --card:#fff; --tx:#0b6e4f; --rx:#1d4e89; --warn:#8a5a00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 "Iowan Old Style", Palatino, Georgia, serif; color:var(--ink); background:var(--bg); }
+  main { max-width:920px; margin:0 auto; padding:2rem 1.25rem 4rem; }
+  h1 { font-size:1.8rem; line-height:1.2; margin:0 0 .4rem; }
+  h2 { font-size:1.25rem; margin:2.2rem 0 .6rem; border-bottom:1px solid var(--line); padding-bottom:.25rem; }
+  h3 { font-size:1.05rem; margin:1.4rem 0 .4rem; }
+  p, li { color:var(--ink); }
+  .lead { font-size:1.05rem; }
+  .muted { color:var(--muted); font-size:.92rem; }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size:.88em; }
+  table { width:100%; border-collapse:collapse; background:var(--card); font-size:.92rem; }
+  th, td { border:1px solid var(--line); padding:.4rem .55rem; text-align:left; vertical-align:top; }
+  th { background:#eef2f6; font-weight:600; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.9rem 1rem; margin:.8rem 0; }
+  .tx { color:var(--tx); font-weight:600; }
+  .rx { color:var(--rx); font-weight:600; }
+  .bar { display:flex; height:28px; border-radius:4px; overflow:hidden; font:12px/28px ui-monospace, Menlo, monospace; color:#fff; margin:.4rem 0 1rem; }
+  .bar span { text-align:center; overflow:hidden; white-space:nowrap; }
+  .b-pay { background:#0b6e4f; } .b-arq { background:#1d4e89; } .b-crc { background:#6b4c9a; }
+  .b-par { background:#8a5a00; } .b-env { background:#5c6570; } .b-rf { background:#333; }
+  ol.flow { padding-left:1.2rem; }
+  ol.flow li { margin:.35rem 0; }
+  .note { border-left:3px solid var(--warn); padding:.2rem .8rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>PTAC — qué hace y cómo viaja un archivo</h1>
+<p class="muted">Mapa del código vigente (host + firmware CC1101). Tamaños de trama medidos con <code>encode_for_tx</code>. PHY: 433.95 MHz, 2-GFSK, 250 kbps, sync 30/32 (4 B en el aire; <code>MDMCFG2=0x13</code>). <code>packet_specification.md</code> todavía dice sync de 2 B: está desactualizado.</p>
+
+<h2>1. En una frase</h2>
+<p class="lead">PTAC parte un archivo en trozos, los manda por radio con corrección de errores, y el receptor solo acepta el archivo si el SHA-256 coincide. Si hay clave HMAC, además exige que el archivo lo haya firmado alguien que conoce esa clave — no un interferente que inventó otro contenido.</p>
+
+<h2>2. Quién hace qué</h2>
+<table>
+<tr><th>Pieza</th><th>Rol</th></tr>
+<tr><td>Raspberry Pi (host, <code>main.py</code>)</td><td>Lee el archivo, comprime (LZ4), hash, HMAC opcional, arma tramas ARQ, Reed-Solomon, habla UART con el Pico.</td></tr>
+<tr><td>Pico (firmware)</td><td>No entiende el archivo. Recibe un blob por USB y lo pone en el aire (o al revés). FIFO de 64 B, trama ~243 B → hace streaming.</td></tr>
+<tr><td>CC1101</td><td>Modula 2-GFSK, preamble, sync, byte de largo, CRC de radio. No sabe de ARQ ni de archivos.</td></tr>
+</table>
+
+<h2>3. Flujo de una transferencia</h2>
+<p>Cada flecha es <strong>una trama de radio</strong> (half-duplex: uno habla, el otro escucha). Ventana y bloque actuales: 16. El TX no espera ACK en cada DATA: manda 16 y para.</p>
+<ol class="flow">
+<li><span class="tx">TX</span> <code>SESSION_OPEN</code> (SYN, lleva el id de sesión) → <span class="rx">RX</span> <code>ACK</code> payload <code>SYN-ACK</code>. Si <code>--skip-syn</code>, este paso no existe.</li>
+<li><span class="tx">TX</span> <code>FILE_META</code> (JSON: nombre, tamaño, tamaño comprimido, SHA-256, y si hay clave el tag HMAC <code>m</code>) → <span class="rx">RX</span> <code>ACK</code> <code>META-ACK</code> (+ 2 B si ya tiene un <code>.part</code> y pide resume).</li>
+<li><span class="tx">TX</span> manda hasta 16 <code>DATA</code> (trozos del archivo <em>comprimido</em>, ≤162 B útiles c/u). <span class="rx">RX</span> los escribe en un <code>.part</code> aunque lleguen desordenados.</li>
+<li>Al cierre del bloque (o si el stream pausa, o si llega un repair): <span class="rx">RX</span> manda un <code>ACK</code> con marca de agua (“tengo contiguo hasta el seq N”) y, si hay huecos, un <code>NACK</code> listando los seq que faltan. <span class="tx">TX</span> retransmite solo esos.</li>
+<li>Cuando todo está ACKeado: <span class="tx">TX</span> <code>FILE_END</code>. <span class="rx">RX</span> descomprime, verifica SHA-256 y HMAC (si hay clave). Solo entonces promueve el archivo y manda <code>FILE_ACK</code>. Si el hash o el HMAC fallan, no hay FILE_ACK y el archivo no aparece.</li>
+</ol>
+<div class="card">
+<p><span class="tx">TX</span> guarda la sesión en SQLite (<code>transferring</code> → <code>completed</code> o <code>failed</code>). <span class="rx">RX</span> igual, en su propia base. No comparten disco.</p>
+</div>
+
+<h2>4. Cómo se forma un paquete DATA (de adentro hacia afuera)</h2>
+<p>El archivo original se hashea (SHA-256) y, si hay clave, se firma (HMAC) <em>antes</em> de comprimir. Por el aire viaja el comprimido, partido en trozos.</p>
+
+<h3>Capa de aplicación — lo que cabe en un DATA lleno</h3>
+<table>
+<tr><th>Campo</th><th class="n">Bytes</th><th>Qué es</th></tr>
+<tr><td>Trozo de archivo comprimido</td><td class="n">≤ 162</td><td><code>PAYLOAD_MAX_SIZE</code>. Es LZ4 (o el archivo crudo si <code>compression=none</code>), no el archivo original.</td></tr>
+</table>
+
+<h3>Capa ARQ — 176 B cuando el DATA va lleno</h3>
+<table>
+<tr><th>Campo</th><th class="n">Bytes</th><th>Qué es</th></tr>
+<tr><td>Tipo</td><td class="n">1</td><td><code>DATA = 0x01</code></td></tr>
+<tr><td>Seq</td><td class="n">2</td><td>Número de trozo, 0…65534. Big-endian.</td></tr>
+<tr><td>Largo de sesión</td><td class="n">1</td><td><code>0x88</code> = bit 7 “id binario” + largo 8.</td></tr>
+<tr><td>Largo de payload</td><td class="n">2</td><td>Cuántos bytes de trozo siguen (≤162).</td></tr>
+<tr><td>Session id</td><td class="n">8</td><td>8 bytes aleatorios. Misma sesión en todas las tramas. Sirve para ignorar a otro par en el mismo canal.</td></tr>
+<tr><td>Payload</td><td class="n">162</td><td>El trozo.</td></tr>
+<tr><td><strong>Total ARQ</strong></td><td class="n"><strong>176</strong></td><td>6 de cabecera + 8 de id + 162 de datos.</td></tr>
+</table>
+<p class="muted">El orden real en el cable ARQ es <code>[tipo][seq][sid_len][payload_len][session_id][payload]</code> (<code>ARQFrame.to_bytes</code>). La tabla de <code>packet_specification.md</code> dibuja el id antes del largo de payload; el empaquetado no.</p>
+
+<h3>Capa de enlace — siempre 243 B en un DATA lleno</h3>
+<table>
+<tr><th>Campo</th><th class="n">Bytes</th><th>Qué es</th></tr>
+<tr><td>SOH + largo</td><td class="n">3</td><td><code>0x01</code> + largo del codeword (2 B). Van <em>fuera</em> de Reed-Solomon; el RX los trata como pista, no como candado.</td></tr>
+<tr><td>Datos + CRC-16</td><td class="n">178</td><td>Los 176 B ARQ + CRC-16-CCITT (2 B) <em>dentro</em> del bloque FEC. El CRC se chequea después de corregir.</td></tr>
+<tr><td>Paridad RS</td><td class="n">62</td><td>RS(240,178) acortado. Corrige hasta 31 bytes erróneos por trama.</td></tr>
+<tr><td>Interleave</td><td class="n">0 extra</td><td>Permuta los 240 B (profundidad 16). No agrega bytes. No protege ráfagas entre tramas distintas.</td></tr>
+<tr><td><strong>Al Pico</strong></td><td class="n"><strong>243</strong></td><td>3 + 240.</td></tr>
+</table>
+
+<div class="bar" title="243 B que el host le entrega al Pico">
+  <span class="b-pay" style="width:66.7%">162 datos</span>
+  <span class="b-arq" style="width:5.8%">14</span>
+  <span class="b-crc" style="width:0.8%">2</span>
+  <span class="b-par" style="width:25.5%">62 RS</span>
+  <span class="b-env" style="width:1.2%">3</span>
+</div>
+<p class="muted">De los 243 B que salen del host, 162 son archivo (67%). 62 son paridad (26%). El resto es cabecera ARQ, id de sesión, CRC y sobre.</p>
+
+<h3>Aire — lo que realmente modula el CC1101</h3>
+<table>
+<tr><th>Campo</th><th class="n">Bytes</th><th>Qué es</th></tr>
+<tr><td>Preamble</td><td class="n">4</td><td><code>MDMCFG1</code>, para que el RX enganche el reloj.</td></tr>
+<tr><td>Sync</td><td class="n">4</td><td>30/32 bits, palabra base <code>0xD391</code>. “Esto es un paquete PTAC”.</td></tr>
+<tr><td>Length</td><td class="n">1</td><td>Largo variable (243 en un DATA lleno).</td></tr>
+<tr><td>Payload de enlace</td><td class="n">243</td><td>Lo de arriba.</td></tr>
+<tr><td>CRC de radio</td><td class="n">2</td><td>CRC del CC1101. Si falla, el firmware igual entrega los bytes (<code>ST_CRCFAIL</code>) para que el RS intente reparar.</td></tr>
+<tr><td><strong>En el aire</strong></td><td class="n"><strong>254</strong></td><td>4+4+1+243+2. A 250 kbps ≈ <strong>8.1 ms</strong> de aire. El host espera ~15 ms por el ida y vuelta USB.</td></tr>
+</table>
+
+<h2>5. Las otras tramas (tamaños medidos)</h2>
+<p class="muted">“ARQ” = bytes antes de FEC. “Host→Pico” = <code>encode_for_tx</code>. “Aire” = preamble 4 + sync 4 + length 1 + host + CRC radio 2. Sesión binaria de 8 B.</p>
+<table>
+<tr><th>Trama</th><th>Quién</th><th>Payload útil</th><th class="n">ARQ</th><th class="n">Host→Pico</th><th class="n">Aire</th></tr>
+<tr><td><code>SESSION_OPEN</code></td><td class="tx">TX</td><td>id de sesión (hasta 32 B en el payload del SYN)</td><td class="n">30</td><td class="n">97</td><td class="n">108</td></tr>
+<tr><td><code>ACK</code> SYN-ACK / META-ACK</td><td class="rx">RX</td><td>texto <code>SYN-ACK</code> (7) o <code>META-ACK</code> (8, +2 si resume)</td><td class="n">~21–23</td><td class="n">~88–90</td><td class="n">~99–101</td></tr>
+<tr><td><code>FILE_META</code></td><td class="tx">TX</td><td>JSON <code>{f,s,c,h}</code> y opcional <code>m</code> (16 hex) y <code>o</code> (nombre de estación, ≤16 B). Ejemplo corto: 100 B JSON.</td><td class="n">114</td><td class="n">181</td><td class="n">192</td></tr>
+<tr><td><code>DATA</code> lleno</td><td class="tx">TX</td><td>162 B comprimidos</td><td class="n">176</td><td class="n">243</td><td class="n">254</td></tr>
+<tr><td><code>ACK</code> de bloque</td><td class="rx">RX</td><td><code>OK</code> + marca de agua 2 B (seq contiguo)</td><td class="n">18</td><td class="n">85</td><td class="n">96</td></tr>
+<tr><td><code>NACK</code> (3 huecos)</td><td class="rx">RX</td><td><code>G</code> + count + seqs de 2 B (hasta 60)</td><td class="n">22</td><td class="n">89</td><td class="n">100</td></tr>
+<tr><td><code>FILE_END</code></td><td class="tx">TX</td><td>vacío; el seq es el total de trozos</td><td class="n">14</td><td class="n">81</td><td class="n">92</td></tr>
+<tr><td><code>FILE_ACK</code></td><td class="rx">RX</td><td><code>END</code> — solo después de SHA-256 (y HMAC si hay clave) y de escribir el archivo</td><td class="n">17</td><td class="n">84</td><td class="n">95</td></tr>
+</table>
+<p>Un ACK corto no rellena hasta 243 B: Reed-Solomon acortado crece con el mensaje (paridad fija de 62 B + sobre de 3). Por eso un ACK son 85 B hacia el Pico, no 243.</p>
+
+<h2>6. SHA-256 vs HMAC — las dos preguntas distintas</h2>
+<table>
+<tr><th></th><th>SHA-256 (<code>h</code>, 32 B / 64 hex)</th><th>HMAC-SHA256/64 (<code>m</code>, 8 B / 16 hex)</th></tr>
+<tr><td>Pregunta</td><td>¿Estos bytes son el archivo que se anunció?</td><td>¿Quien lo armó conoce la clave compartida?</td></tr>
+<tr><td>Sobre qué</td><td>Archivo <em>original</em>, antes de comprimir</td><td>El mismo archivo original</td></tr>
+<tr><td>Sin secreto</td><td>Cualquiera puede recalcularlo. Un interferente puede mandar <em>otro</em> archivo con <em>su</em> hash correcto.</td><td>Sin la clave no puede fabricar un tag que el RX acepte.</td></tr>
+<tr><td>Si falla</td><td>Error 0x05. No se promueve el archivo. No hay FILE_ACK.</td><td>Error 0x06. Igual: se descarta.</td></tr>
+<tr><td>Si el RX no tiene clave</td><td>Sigue siendo obligatorio.</td><td>El tag se ignora con un warning. El archivo se acepta si el hash cuadra. HMAC es opcional.</td></tr>
+</table>
+<div class="note">
+<p>HMAC responde “lo mandó alguien con la clave”, no “lo mandó la persona de nombre X”. El campo <code>o</code> (nombre de estación) es texto de cortesía y <strong>no</strong> va dentro del tag. No hay anti-replay: un archivo viejo bien firmado se puede reinyectar. La clave es un PSK manual (YAML o <code>--hmac-key</code>), no un certificado.</p>
+</div>
+<p>Eso alcanza para el caso que te importa: alguien en el mismo canal transmite un archivo distinto. Si el RX tiene la clave, un tag falso o ausente no pasa. El ruido y las tramas rotas los frena antes el RS, el CRC y el ARQ — eso no es HMAC.</p>
+
+<h2>7. Qué pasa si interfieren</h2>
+<table>
+<tr><th>Ataque / falla</th><th>Quién lo para</th></tr>
+<tr><td>Ruido, bytes volteados</td><td>RS (hasta 31 B/trama) y después CRC-16. Si no alcanza, el ARQ pide el trozo de nuevo.</td></tr>
+<tr><td>Trama de otro par en la misma frecuencia</td><td>Session id: se ignora.</td></tr>
+<tr><td>Trozo perdido</td><td>Block ACK + gap NACK. El TX reenvía solo los seq que faltan.</td></tr>
+<tr><td>Archivo completo pero distinto, con hash propio</td><td>HMAC, <em>si ambos tienen la clave</em>. Sin clave, SHA-256 solo prueba que no se corrompió en el camino.</td></tr>
+<tr><td>Replay de un archivo ya firmado</td><td>Nada hoy.</td></tr>
+</table>
+
+<h2>8. Por qué el throughput no es 250 kbps</h2>
+<ul>
+<li>De 254 B en el aire, 162 son archivo → techo de aire ≈ 159 kbps si las tramas salieran pegadas.</li>
+<li>Cada DATA lleno son ~8 ms de aire y ~15 ms de pared (USB + Pico esperan el OK). Techo práctico limpio medido ≈ 65 kbps.</li>
+<li>Cada 16 DATA hay un turno de ACK (~85–100 B de aire + el tiempo de darse vuelta).</li>
+<li>Con tramas perdidas, cada hueco espera un NACK y una retransmisión. Ahí el número baja a ~20 kbps aunque el RSSI sea excelente.</li>
+</ul>
+<p class="muted">Fuente de los 243/176/162: <code>ptac/config.py</code>, <code>ptac/link/codec.py</code>, <code>ptac/transport/arq.py</code>. Tamaños de control: corrida local de <code>encode_for_tx</code> el día de este HTML.</p>
+</main>
+</body>
+</html>
