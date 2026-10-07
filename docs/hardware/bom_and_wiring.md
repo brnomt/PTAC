@@ -36,7 +36,7 @@ This document details the hardware components, physical pin connections, and pow
 | `GND` | Pin 38 | `GND` | Ground | Common Ground Reference |
 
 ### 2. Raspberry Pi Zero 2W $\leftrightarrow$ Raspberry Pi Pico (Serial UART)
-Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.6.0)**.
+Connected via direct USB-OTG cable (emulated CDC-ACM Serial) or GPIO UART pins at **921600 baud, 8N1, binary framing (firmware v0.7.0)**.
 
 ```
 ┌─────────────────────────────────────────────────────────┐

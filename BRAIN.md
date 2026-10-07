@@ -9,7 +9,7 @@ Here’s what you need to know about PTAC:
 Last updated: 2026-08-28
 
 - Current phase: **Lab validation ≤100 m + software proposal** (UNAB Ingeniería en Computación e Informática). Not a fielded SENAPRED radio.
-- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), binary UART firmware **v0.6.0** @ 921600, FILE_ACK delayed until SHA-256 (BUG-38).
+- Completed: RS(240,178) migration, CRC-inside-FEC, FILE_META handshake (BUG-31), CC1101 FIFO streaming (BUG-37), binary UART firmware **v0.7.0** @ 921600, FILE_ACK delayed until SHA-256 (BUG-38).
 - Pending: laboratory RF validation ≤100 m at 0 dBm, measured throughput, final thesis writing.
 - Deadline: **November / early December 2026** (not October).
 
@@ -28,7 +28,7 @@ Protocolo de Transmisión de Archivos Críticos — a software protocol stack + 
 Proposed base / minimal functional test bench for lab validation (operator final handles antennas + RF deployment):
 
 - Raspberry Pi Zero 2W: Main controller, runs the application software
-- Raspberry Pi Pico (RP2040): Firmware (MicroPython **v0.6.0**, binary UART @ 921600) for controlling the transceiver via SPI
+- Raspberry Pi Pico (RP2040): Firmware (MicroPython **v0.7.0**, binary UART @ 921600) for controlling the transceiver via SPI
 - CC1101: RF transceiver, 433.95 MHz, 2-GFSK modulation, 250 kbps
 - Cost: **< $60 USD** per node (proposed base hardware)
 
@@ -60,7 +60,7 @@ The thesis should follow this standard engineering structure:
 - Modulation: 2-GFSK
 - Rate: 250 kbps raw
 - Power: 0 dBm ≈ 1 mW (laboratory mode under SRD regime, SUBTEL RE 1985/2017 — limit is 10 mW in 433.05–434.79 MHz, so PTAC runs ~10× below the legal cap; **no** amateur license required for lab. The Aspirant license CD3ILE is only relevant to future field tests, not the lab SRD phase.)
-- Effective throughput: lab RF 2026-09-23 measured ≈14–15 kbps (SHA-256 OK). Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.6.0 binary @ 921600; bottleneck is air/TDD.
+- Effective throughput: lab RF 2026-09-23 measured ≈14–15 kbps (SHA-256 OK). Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.7.0 binary @ 921600; bottleneck is air/TDD.
 
 ## Link Layer
 

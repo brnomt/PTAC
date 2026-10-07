@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 264 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
+PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 297 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
 
 ---
 
@@ -35,7 +35,7 @@ docs/
 │
 ├── hardware/                       # Physical implementation and microcontroller firmware
 │   ├── bom_and_wiring.md           # Bill of Materials (<$30/nodo), Pinout Pico ↔ CC1101, Power
-│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.6.0 binary UART @ 921600)
+│   └── firmware_guide.md           # RP2040 MicroPython firmware (v0.7.0 binary UART @ 921600)
 │
 ├── BUG-40-cmd_rx-cdc-wedge.md          # The Ctrl-C/CMD_RX opcode collision (diagnosis corrected)
 │

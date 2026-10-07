@@ -14,7 +14,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **PoC experimental funcional** de un **sistema embebido hardware-software**: protocolo de 4 capas + plataforma de hardware base (Pi Zero 2W, Pico, CC1101), con validación RF de laboratorio (≤100 m a 0 dBm), para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: 264 tests (pytest `tests/`) + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: 297 tests (pytest `tests/`) + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
 
 La coordinación en catástrofes es la **motivación y el trabajo futuro**, no el producto de esta entrega. No se atribuyen a PTAC resultados de rescate ni eficacia institucional.
 
@@ -133,7 +133,7 @@ PTAC sacrifica velocidad a cambio de que cada archivo aceptado llegue **idéntic
 
 | Conexión | Protocolo | Velocidad | Dirección |
 |---|---|---|---|
-| Pi Zero 2W ↔ RP2040 | UART binario | **921600** bps (firmware 0.6.0) | Bidireccional |
+| Pi Zero 2W ↔ RP2040 | UART binario | **921600** bps (firmware 0.7.0) | Bidireccional |
 | RP2040 ↔ CC1101 | SPI | 8 MHz | Bidireccional |
 | CC1101 ↔ Aire | RF 2-GFSK | 250 kbps | Semi-dúplex TDD |
 | PC Diagnóstico ↔ Nodo | UART via USB | 921600 bps (binario) | Bidireccional |
@@ -254,11 +254,11 @@ Filtro de canal RX ≈542 kHz (`MDMCFG4=0x2D`) dentro de la banda 430-440 MHz. P
 └──────────┴──────────┴──────────┴──────────┴──────────┘
 ```
 
-Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 243 B. El firmware (0.6.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
+Sin byte de dirección: PKTCTRL1=0x04 desactiva el filtrado por dirección (el direccionamiento lógico lo hace el `session_id` de la capa de transporte). **Streaming de FIFO (BUG-37):** las FIFOs TX/RX del CC1101 son de solo **64 bytes**, mientras el paquete por cable PTAC llega a 243 B. El firmware (0.7.0) alimenta la FIFO TX a medida que el radio la vacía y drena la FIFO RX mientras el paquete llega; sin este streaming, todo paquete >64 B se trunca u overflow.
 
 ### MCU RP2040
 
-El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, **0.6.0**). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART **binario a 921600 8N1** (comandos binarios 0x01–0x0E más CMD_RX = 0x13; el protocolo texto/hex ≤0.2.0 quedó obsoleto).
+El RP2040 actúa como **SPI Master** para el CC1101. Ejecuta firmware en **MicroPython** (`firmware/`, **0.7.0**). Maneja el timing de radio en tiempo real, incluido el streaming de las FIFOs de 64 B para paquetes largos. Se comunica con la Pi Zero 2W vía UART **binario a 921600 8N1** (comandos binarios 0x01–0x0E más CMD_RX = 0x13; el protocolo texto/hex ≤0.2.0 quedó obsoleto).
 
 ### Realidades de la Capa Física
 
@@ -448,7 +448,7 @@ En v1.1, el 100 % de las pérdidas hasta 5 % se debían a la cabecera. Ahora la 
 
 ### Dónde corre el decodificador RS
 
-Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Python, librería `reedsolo`) — el RP2040 solo transporta bytes entre la UART y el CC1101 (no implementa FEC). El tiempo de decodificación por bloque es despreciable frente al tiempo en aire del paquete (~8 ms a 250 kbps) y frente al cuello de botella real del sistema: el presupuesto de aire/TDD. El UART es ahora **binario @ 921600** (firmware 0.6.0); las cifras hex@115200 (~43 ms/frame) son **obsoletas**. Lab RF midió ≈14–15 kbps (2026-09-23; ver §Métricas y Rendimiento).
+Toda la capa de enlace (RS, CRC, interleaving) corre en el **Pi Zero 2W** (Python, librería `reedsolo`) — el RP2040 solo transporta bytes entre la UART y el CC1101 (no implementa FEC). El tiempo de decodificación por bloque es despreciable frente al tiempo en aire del paquete (~8 ms a 250 kbps) y frente al cuello de botella real del sistema: el presupuesto de aire/TDD. El UART es ahora **binario @ 921600** (firmware 0.7.0); las cifras hex@115200 (~43 ms/frame) son **obsoletas**. Lab RF midió ≈14–15 kbps (2026-09-23; ver §Métricas y Rendimiento).
 
 ---
 
@@ -747,12 +747,12 @@ Postura de **campo / radioaficionado** (DS 523/2006). En **laboratorio** PTAC op
 |---|---|
 | Raw bitrate (aire) | 250 kbps |
 | Eficiencia de enlace (162 B payload / 243 B por cable) | 66.7% |
-| UART actual | **Binario @ 921600** (firmware 0.6.0); ya no hay overhead hex ASCII |
+| UART actual | **Binario @ 921600** (firmware 0.7.0); ya no hay overhead hex ASCII |
 | Throughput lab RF (2026-09-23) | **≈14–15 kbps** — transferencias aire con SHA-256 OK (20 KB ≈14,4; 200 KB ≈14,9) |
 | Throughput hex@115200 (histórico) | **~20-25 kbps** — estimación **obsoleta**; reemplazada por medición lab |
 | Throughput efectivo estimado (canal degradado) | **~10-20 kbps** (estimación) |
 
-> El UART ya no es el cuello (firmware **0.6.0** binario @ 921600). En laboratorio (2026-09-23) se midió **≈14–15 kbps** netos en aire con SHA-256 OK; el techo teórico de aire es ~167 kbps (66.7% de 250 kbps). Las cifras ~20–25 kbps **preciaban hex @ 115200** y están obsoletas. Campañas sistemáticas de FER/PDR/alcance siguen abiertas.
+> El UART ya no es el cuello (firmware **0.7.0** binario @ 921600). En laboratorio (2026-09-23) se midió **≈14–15 kbps** netos en aire con SHA-256 OK; el techo teórico de aire es ~167 kbps (66.7% de 250 kbps). Las cifras ~20–25 kbps **preciaban hex @ 115200** y están obsoletas. Campañas sistemáticas de FER/PDR/alcance siguen abiertas.
 
 ### Tiempo estimado de transmisión
 
@@ -839,12 +839,12 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 | R1 | Límite de 7.5 MB insuficiente para planos de alta resolución | Media | Alto | Extender secuencia a 4 bytes en v2.0. En v1.0, dividir archivos en múltiples transferencias |
 | R2 | Exposición de datos sensibles por falta de cifrado (restricción legal) | Alta | Medio | HMAC-SHA256/64 **opcional** con PSK efectiva (hoy: `--hmac-key` o `hmac_key` en YAML; obligatorio en todos los modos sólo en v2.0). Documentar restricción legal en manual de operador |
 | R3 | Colisiones si múltiples nodos transmiten simultáneamente (TDD sin coordinación) | Media | Alto | Implementar LBT (Listen Before Talk) usando RSSI del CC1101. Evaluar CSMA/CA en v2.0 |
-| R4 | Firmware RP2040 como punto único de fallo | Baja | Alto | Sin mitigación implementada hoy (no hay watchdog ni heartbeat en el firmware 0.6.0); watchdog y keepalive UART quedan como trabajo futuro |
+| R4 | Firmware RP2040 como punto único de fallo | Baja | Alto | Sin mitigación implementada hoy (no hay watchdog ni heartbeat en el firmware 0.7.0); watchdog y keepalive UART quedan como trabajo futuro |
 | R5 | Licencia de radioaficionado (Aspirant CD3ILE) requerida legalmente | Media | Crítico | Documentar en guía de despliegue. Explorar migración a 868 MHz (sin licencia en Chile) en v2.0 |
 
 ### Áreas sin riesgo (Non-Risks)
 
-- **NR1 — Modularidad:** Las 4 capas son módulos independientes (desacoplados por convención de imports) y la ABC `CC1101RadioBase` permite sustituir el radio por loopback: testing aislado por capa. La suite `tests/` (264 tests) lo confirma.
+- **NR1 — Modularidad:** Las 4 capas son módulos independientes (desacoplados por convención de imports) y la ABC `CC1101RadioBase` permite sustituir el radio por loopback: testing aislado por capa. La suite `tests/` (297 tests) lo confirma.
 - **NR2 — Componentes COTS:** Raspberry Pi, RP2040 y CC1101 tienen documentación extensa, comunidades activas y cadenas de suministro estables.
 - **NR3 — Defensa en profundidad:** CRC-16 (in-FEC) → RS(240,178) → CRC HW del CC1101 (opcional en radio) → SHA-256 end-to-end. Incluso si un mecanismo falla, los demás protegen.
 
@@ -923,7 +923,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 - **v2.0:** Migración a banda 868 MHz (sin requisito de licencia en Chile)
 - **v2.0:** FEC convolucional por hardware del CC1101 como capa adicional
 - **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39) — **análisis de viabilidad D=4 documentado** en [`docs/protocol/future_multicodeword_interleaving.md`](docs/protocol/future_multicodeword_interleaving.md): barato en CPU/RAM, pero con modo de falla adverso ante fading severo (1 paquete perdido corrompe los 4 codewords del bloque); diferido hasta medir el perfil de error del canal
-- **Hecho (firmware 0.6.0):** UART binario @ 921600 (sin hex). Lab RF midió ≈14–15 kbps (2026-09-23); quedan campañas FER/PDR/alcance
+- **Hecho (firmware 0.7.0):** UART binario @ 921600 (sin hex). Lab RF midió ≈14–15 kbps (2026-09-23); quedan campañas FER/PDR/alcance
 - **Futuro:** Soporte para broadcast (1 TX → múltiples RX simultáneos)
 - **Futuro:** Compresión con pérdida controlada para imágenes
 - **Futuro:** Modo "batería baja" con reducción de potencia y velocidad
@@ -940,11 +940,11 @@ El protocolo de 4 capas implementado como librerías independientes. Contiene lo
 
 ### `firmware/` — Firmware RP2040 en MicroPython
 
-Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, **0.6.0**). Controla el CC1101 vía SPI a 8 MHz —incluido el streaming de las FIFOs de 64 B para paquetes de hasta 255 B (BUG-37)— y expone un protocolo UART **binario a 921600 8N1**. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos (0x01–0x0E más CMD_RX = 0x13).
+Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, **0.7.0**). Controla el CC1101 vía SPI a 8 MHz —incluido el streaming de las FIFOs de 64 B para paquetes de hasta 255 B (BUG-37)— y expone un protocolo UART **binario a 921600 8N1**. Incluye el driver SPI completo del CC1101 y el punto de entrada con el protocolo de comandos (0x01–0x0E más CMD_RX = 0x13).
 
 ### `tests/` — Pruebas automatizadas
 
-Pruebas unitarias, de integración y end-to-end usando Pytest (264 tests en `tests/test_ptac.py`, `test_firmware_framing.py`, `test_firmware_streaming.py`, `test_gui.py`, `test_rx_quality.py`, `test_telemetry.py`, `test_ui_progress.py`; la suite E2E de 9 escenarios es `tests/test_e2e.py`).
+Pruebas unitarias, de integración y end-to-end usando Pytest (297 tests en `tests/test_ptac.py`, `test_firmware_framing.py`, `test_firmware_streaming.py`, `test_gui.py`, `test_rx_quality.py`, `test_telemetry.py`, `test_ui_progress.py`; la suite E2E de 9 escenarios es `tests/test_e2e.py`).
 
 ### `main.py` — CLI y front-ends
 
