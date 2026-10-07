@@ -906,6 +906,9 @@ class PTACNode:
         # is kept for inspection, the decompressed staging file is removed and
         # the final name never appears.
         sha_ctx = hashlib.sha256()
+        # Whether the *sender* signed, independent of whether we can check it:
+        # an unauthenticated receiver must not silently drop the tag (card #77).
+        peer_signed = bool(metadata.get("m"))
         hmac_tag_hex = metadata.get("m", "") if self.hmac_key else ""
         mac_ctx = hmac_module.new(self.hmac_key, digestmod=hashlib.sha256) if hmac_tag_hex else None
         try:
@@ -933,6 +936,14 @@ class PTACNode:
             # ── 7. HMAC verification (optional) ──
             if self.hmac_key and not hmac_tag_hex:
                 logger.warning("HMAC key configured but no HMAC tag in metadata — sender may not have authenticated")
+            elif peer_signed and not self.hmac_key:
+                # Mirror of the case above: the sender authenticated but we cannot
+                # prove it. The file is still accepted (SHA-256 governs acceptance),
+                # but the operator must know the sender is NOT authenticated.
+                logger.warning(
+                    "Sender signed this transfer (HMAC tag present) but this node "
+                    "has no HMAC key — tag ignored, sender NOT authenticated"
+                )
             elif mac_ctx is not None:
                 if hmac_module.compare_digest(mac_ctx.digest()[:8], bytes.fromhex(hmac_tag_hex)):
                     logger.info("HMAC-SHA256/64 verified ✓ — sender authenticated")

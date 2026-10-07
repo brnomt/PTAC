@@ -40,6 +40,7 @@ To ensure messages originate from authorized emergency personnel without violati
 - HMAC is active **if and only if** an effective key exists. `hmac_enabled` on its own authenticates nothing, and `main.py config` never reports "enabled" without an applicable key.
 - Computes standard HMAC-SHA256 over original file bytes and truncates output to **64 bits (8 bytes / 16 hex characters)**.
 - Transmitted inside metadata field `m`. Receiver validates sender authenticity before writing file to disk.
+- A misaligned key configuration is never silent. Receiver has a key but the metadata carries no `m` → warns that the sender may not have authenticated. Metadata carries `m` but the receiver has no key → warns that the sender is **NOT** authenticated (the tag is then ignored). In both cases the file is still delivered — acceptance is governed by SHA-256 — but the operator is told the sender was never proven. Only a key present on both sides yields "sender authenticated".
 
 ---
 

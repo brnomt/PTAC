@@ -537,6 +537,7 @@ Esto permite que PTAC se adapte a condiciones de canal variables sin abortar pre
 - Autentica al emisor **sin cifrar** el contenido
 - Postura campo/aficionado (DS 523/2006): el payload sigue siendo legible; lab es SRD (RE 1985)
 - Longitud: 64 bits (8 bytes) de tag HMAC
+- Una configuración desalineada nunca es silenciosa: receptor con clave y sin `m` en los metadatos → avisa de que el emisor puede no haber autenticado; `m` presente y receptor sin clave → avisa de que el emisor **NO** quedó autenticado (el tag se ignora). En ambos casos el archivo se entrega igual — la aceptación la gobierna el SHA-256 — pero el operador queda advertido. Sólo con clave coincidente en ambos extremos se registra «sender authenticated»
 
 ### Metadatos de archivo (FileMetadata JSON)
 

@@ -3443,6 +3443,98 @@ class TestCard77HmacConfigWiring(unittest.TestCase):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+#  Card #77 (finding 3) — a signed transfer must never be accepted *silently*
+#  by a receiver that has no key
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestCard77UnsignedReceiverWarns(unittest.TestCase):
+    """When the sender signs but the receiver holds no HMAC key, the tag was
+    dropped by ``hmac_tag_hex = metadata.get("m", "") if self.hmac_key else ""``
+    and neither warning branch fired, so the file was accepted with no trace
+    that the sender was never authenticated — both operators could believe HMAC
+    was in force.  Acceptance stays governed by SHA-256 (the file is delivered),
+    but the receiver must warn that the sender is NOT authenticated."""
+
+    KEY_HEX = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_transfer(self, tx_key, rx_key):
+        """Full loopback transfer with independent keys.
+
+        Returns ``(outpath, warning_messages)``; asserts the file was delivered.
+        """
+        import logging
+        import main as ptac_main
+        from ptac.radio.loopback import create_loopback_pair
+
+        class _Collector(logging.Handler):
+            def __init__(self):
+                super().__init__(level=logging.WARNING)
+                self.messages = []
+
+            def emit(self, record):
+                self.messages.append(record.getMessage())
+
+        collector = _Collector()
+        root = logging.getLogger()
+        root.addHandler(collector)
+        radio_tx, radio_rx = create_loopback_pair()
+        node_tx = ptac_main.PTACNode(
+            radio=radio_tx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=self.tmp.name,
+            hmac_key=tx_key,
+        )
+        node_rx = ptac_main.PTACNode(
+            radio=radio_rx, db_path=":memory:", skip_syn=True,
+            meta_max_retries=3, meta_ack_timeout=0.3, receive_dir=self.tmp.name,
+            hmac_key=rx_key,
+        )
+        content = os.urandom(512)
+        src = os.path.join(self.tmp.name, "payload.bin")
+        with open(src, "wb") as f:
+            f.write(content)
+
+        async def run():
+            await radio_tx.initialize()
+            await radio_rx.initialize()
+            return await asyncio.gather(
+                node_tx.send_file(src),
+                node_rx.receive_file(
+                    output_dir=os.path.join(self.tmp.name, "recv"),
+                    timeout_s=15.0,
+                ),
+            )
+
+        try:
+            _, outpath = asyncio.run(run())
+        finally:
+            node_tx.close()
+            node_rx.close()
+            root.removeHandler(collector)
+        with open(outpath, "rb") as f:
+            self.assertEqual(f.read(), content)  # SHA-256 passed: file delivered
+        return outpath, collector.messages
+
+    def test_signed_sender_and_keyless_receiver_accepts_but_warns(self):
+        key = bytes.fromhex(self.KEY_HEX)
+        _, warnings = self._run_transfer(tx_key=key, rx_key=b"")
+        auth_warnings = [w for w in warnings if "authenticated" in w]
+        self.assertTrue(auth_warnings, warnings)
+        self.assertTrue(any("NOT authenticated" in w for w in auth_warnings),
+                        warnings)
+
+    def test_unsigned_transfer_logs_no_authentication_warning(self):
+        _, warnings = self._run_transfer(tx_key=b"", rx_key=b"")
+        self.assertFalse([w for w in warnings if "authenticated" in w], warnings)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 #  BUG-34: SessionManager.close() must release worker-thread connections
 # ═══════════════════════════════════════════════════════════════════════════════
 
