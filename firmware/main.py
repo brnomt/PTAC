@@ -10,7 +10,13 @@ Frame format (host -> Pico), all integers little-endian:
     [CMD:1][LEN:2][PAYLOAD:LEN]
 Commands:
     0x01 INIT    — Initialize and configure CC1101
-    0x02 TX      — Transmit packet (raw bytes payload)
+    0x02 TX      — Transmit packet (raw bytes payload).  Since 0.7.0 the OK
+                   means "whole frame in the radio FIFO, on the air", not "off
+                   the air": the tail (≤64 B, ~2 ms) finishes while the next
+                   command is read, and any command that touches the radio
+                   waits for it first.  Commands are answered strictly in
+                   order, so the host may write the next CMD_TX (or CMD_RX)
+                   before reading this OK — USB/UART buffers hold it.
     0x13 RX      — Next packet heard, waiting up to timeout; payload = 2-byte LE
                    timeout_ms (0x13, NOT 0x03: 0x03 is Ctrl-C — see BUG-40).
                    From the first RX on the radio listens continuously and
@@ -52,7 +58,7 @@ class GoRepl(Exception):
 
 
 # ── Firmware version ────────────────────────────────────────────────────────
-FIRMWARE_VERSION = "0.6.0"
+FIRMWARE_VERSION = "0.7.0"
 
 # ── Command / status codes ─────────────────────────────────────────────────
 CMD_INIT = 0x01
@@ -359,6 +365,8 @@ def cmd_init(_payload=b""):
 # overflows RX, and collecting before every TX cost 6.6 ms a frame.  So main()
 # disables automatic GC and collects here: before a TX (half duplex — the
 # radio is not receiving), once enough commands have run since the last one.
+# The previous frame's tail may still be on the air then (0.7.0); harmless,
+# it is wholly in the FIFO and needs no refills.
 # ponytail: a command count stands in for bytes allocated (no cheap heap
 # probe exists: mem_free() is the 7 ms scan).  GC_FORCE_CMDS is the backstop
 # for a node that never TXs; with automatic GC off, running out of heap is a
@@ -377,7 +385,11 @@ def gc_point(before_tx: bool) -> None:
 
 
 def cmd_tx(payload: bytes):
-    """Transmit a packet (raw bytes)."""
+    """Transmit a packet (raw bytes); OK once it is wholly in the FIFO.
+
+    A failure finishing the *previous* frame surfaces here, as this frame's
+    ERR, after abort_to_idle(): the host recovers with INIT either way.
+    """
     if len(payload) > 255:
         send_err(f"TX payload too long ({len(payload)} > 255)")
         return
@@ -656,8 +668,9 @@ def main():
             try:
                 # Continuous RX: bank whatever the radio heard, then look at the
                 # host link without blocking — at 250 kbps the 64-byte RX FIFO
-                # fills in ~2 ms, so a 50 ms idle poll would overflow it.  Not
-                # listening (no CMD_RX yet): the old relaxed poll is fine.
+                # fills in ~2 ms, so a 50 ms idle poll would overflow it.  A TX
+                # tail still on the air counts as listening too: its end must be
+                # noticed promptly.  Otherwise the old relaxed poll is fine.
                 listening = radio.service_rx()
                 cmd = read_command(timeout_ms=0 if listening else 50)
                 if cmd is None:

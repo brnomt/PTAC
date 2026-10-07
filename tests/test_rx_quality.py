@@ -45,7 +45,7 @@ class _FakeTransport:
     def __init__(self, reply):
         self.reply, self.cmds = reply, []
 
-    async def send_command(self, cmd, payload=b"", timeout=0):
+    async def send_command(self, cmd, payload=b"", timeout=0, wait=True):
         self.cmds.append(cmd)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -184,7 +184,7 @@ class QualityInRxReplyTest(unittest.TestCase):
         from ptac.radio import cc1101 as c
 
         class _T:
-            async def send_command(self, cmd, payload=b"", timeout=0):
+            async def send_command(self, cmd, payload=b"", timeout=0, wait=True):
                 # RSSI raw 0x40, LQI 47 + CRC ok, FREQEST -48
                 return c.ST_OK | c.ST_QUALITY, b"FRAME" + bytes([0x40, 0x80 | 47, 256 - 48])
 

@@ -1498,7 +1498,7 @@ class _StubTransport:
         self.status = status
         self.payload = payload
 
-    async def send_command(self, cmd, payload=b"", timeout: float = 5.0):
+    async def send_command(self, cmd, payload=b"", timeout: float = 5.0, wait=True):
         return (self.status, self.payload)
 
 
@@ -1701,6 +1701,160 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         fake = _FakeSerial([b"\r\nmachine"])
         transport = PicoSerialTransport(port="/dev/null", baudrate=921600)
         self.assertIsNone(transport._blocking_read_frame(fake, timeout=2.0))
+
+
+class TestTxPipeline(unittest.TestCase):
+    """CMD_TX pipelining (firmware 0.7.0): one TX reply owed at a time.
+
+    The host writes frame N+1 before reading N's OK, so the next frame is in
+    the Pico's buffer when the radio frees up.  Replies arrive in command
+    order; the transport must read exactly the owed ones, never flush them,
+    and keep the stream in step when one of them is a failure.
+    """
+
+    @staticmethod
+    def _transport(frames):
+        from ptac.radio.cc1101 import PicoSerialTransport
+        t = PicoSerialTransport(port="/dev/null", baudrate=921600)
+        t._serial = _FakeSerial(frames)
+        return t
+
+    def test_pipelined_tx_leaves_its_reply_owed(self):
+        t = self._transport([_frame(0x00, b"TX 1 bytes"), _frame(0x00, b"TX 1 bytes")])
+        self.assertIs(t._blocking_send_command(0x02, b"\x01", 5.0, wait=False), True)
+        self.assertEqual(len(t._serial._frames), 2, "read a reply nobody owed yet")
+        self.assertIs(t._blocking_send_command(0x02, b"\x02", 5.0, wait=False), True)
+        self.assertEqual(len(t._serial._frames), 1, "frame N's reply must be read, N+1's left owed")
+        self.assertEqual(t._serial.reset_count, 1, "flushed the input with a reply owed")
+        self.assertEqual(len(t._pending), 1)
+
+    def test_next_command_reads_the_owed_reply_first(self):
+        t = self._transport([_frame(0x00, b"TX 1 bytes"), _frame(0x02, b"RX timeout")])
+        t._blocking_send_command(0x02, b"\x01", 5.0, wait=False)
+        self.assertEqual(t._blocking_send_command(0x13, b"\x05\x00", 5.0), (0x02, b"RX timeout"))
+        self.assertFalse(t._pending)
+        self.assertEqual(t._serial.writes, [b"\x02\x01\x00\x01", b"\x13\x02\x00\x05\x00"])
+
+    def test_failed_owed_reply_raises_with_the_stream_in_step(self):
+        from ptac.radio.cc1101 import PipelinedTxError
+        t = self._transport([_frame(0x01, b"TX TX FIFO underflow"), _frame(0x00, b"STATUS x"),
+                             _frame(0x00, b"0.7.0")])
+        t._blocking_send_command(0x02, b"\x01", 5.0, wait=False)
+        with self.assertRaises(PipelinedTxError) as caught:
+            t._blocking_send_command(0x05, b"", 5.0)
+        self.assertIn("underflow", str(caught.exception))
+        self.assertEqual(caught.exception.reply, (0x00, b"STATUS x"), "own reply was not read")
+        self.assertFalse(t._pending)
+        self.assertEqual(t._blocking_send_command(0x09, b"", 5.0), (0x00, b"0.7.0"))
+
+    def test_timeout_on_an_owed_reply_forgets_it(self):
+        t = self._transport([])
+        t._blocking_send_command(0x02, b"\x01", 0.05, wait=False)
+        self.assertIsNone(t._blocking_send_command(0x02, b"\x02", 0.05, wait=False))
+        self.assertFalse(t._pending, "a lost reply would be awaited forever")
+
+    def test_reconnect_forgets_a_reply_owed_on_the_old_port(self):
+        import types
+        from unittest import mock
+        t = self._transport([])
+        t._blocking_send_command(0x02, b"\x01", 5.0, wait=False)  # session ends owing it
+        fake = _FakeSerial([_frame(0x00, b"INIT")])
+        t._blocking_connect = lambda: (fake, "0.7.0")
+        with mock.patch.dict(sys.modules, {"serial": types.ModuleType("serial")}):
+            asyncio.run(t.connect())
+        self.assertEqual(t._blocking_send_command(0x01, b"", 0.5), (0x00, b"INIT"))
+
+
+class _PipeTransport:
+    """Transport double that answers like the 0.7.0 firmware, replies in order."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)  # one (status, payload) per command, in order
+        self.calls = []
+        self.owed = 0
+
+    async def send_command(self, cmd, payload=b"", timeout=5.0, wait=True):
+        from ptac.radio.cc1101 import PipelinedTxError
+        self.calls.append((cmd, wait))
+        self.owed += 1
+        failed = own = None
+        while self.owed > (0 if wait else 1):
+            self.owed -= 1
+            own = self.replies.pop(0)
+            if self.owed and own[0] != 0x00:
+                failed = own
+        if failed:
+            raise PipelinedTxError(failed[1].decode(), reply=own if wait else None)
+        return own if wait else None
+
+
+class TestTxPipelineRadio(unittest.TestCase):
+
+    def _radio(self, replies):
+        from ptac.radio.cc1101 import PicoCC1101Radio
+        r = PicoCC1101Radio(port="/dev/null", baudrate=921600)
+        r._transport = _PipeTransport(replies)
+        r._initialized = r.tx_pipeline = True
+        return r
+
+    def test_initialize_enables_pipelining_from_firmware_0_7_0(self):
+        from ptac.radio.cc1101 import PicoCC1101Radio
+        for version, expected in (("0.6.0", False), ("0.7.0", True), ("0.10.1", True)):
+            r = PicoCC1101Radio(port="/dev/null", baudrate=921600)
+            r._transport = _PipeTransport([(0x00, b"INIT partnum=0x00 version=0x14")])
+            r._transport.connect = lambda: asyncio.sleep(0)
+            r._transport.version = version
+            asyncio.run(r.initialize())
+            self.assertIs(r.tx_pipeline, expected, version)
+
+    def test_sends_are_handed_off_without_waiting_for_their_own_ok(self):
+        r = self._radio([(0x00, b"TX")] * 3 + [(0x00, b"STATUS")])
+
+        async def run():
+            for _ in range(3):
+                await r.send(b"\xa5" * 245)
+            return await r.get_stats()
+
+        stats = asyncio.run(run())
+        self.assertEqual([c for c in r._transport.calls if c[0] == 0x02], [(0x02, False)] * 3)
+        self.assertEqual((stats["tx_count"], stats["tx_errors"]), (3, 0))
+
+    def test_a_late_tx_failure_recovers_and_fails_the_next_send(self):
+        from ptac.exceptions import RadioPicoError
+        from ptac.radio.cc1101 import CMD_INIT
+        r = self._radio([(0x01, b"TX TX FIFO underflow"), (0x00, b"TX"), (0x00, b"INIT")])
+
+        async def run():
+            await r.send(b"frame N")
+            await r.send(b"frame N+1")
+
+        with self.assertRaises(RadioPicoError):
+            asyncio.run(run())
+        self.assertEqual(r._transport.calls[-1], (CMD_INIT, True), "radio left unrecovered")
+        self.assertEqual(r._transport.owed, 0, "stream out of step after recovery")
+        self.assertEqual((r._tx_count, r._tx_errors), (0, 1))
+
+    def test_a_late_tx_failure_seen_by_receive_fails_it(self):
+        from ptac.exceptions import RadioPicoError
+        r = self._radio([(0x01, b"TX boom"), (0x00, b"pkt"), (0x00, b"INIT")])
+
+        async def run():
+            await r.send(b"ack")
+            await r.receive(timeout_ms=50)
+
+        with self.assertRaises(RadioPicoError):
+            asyncio.run(run())
+
+    def test_a_late_tx_failure_does_not_break_unrelated_commands(self):
+        r = self._radio([(0x01, b"TX boom"), (0x00, b"STATUS marcstate=RX"), (0x00, b"INIT")])
+
+        async def run():
+            await r.send(b"last FILE_ACK")
+            return await r.get_stats()
+
+        stats = asyncio.run(run())
+        self.assertEqual(stats["status"], "STATUS marcstate=RX")
+        self.assertEqual(stats["tx_errors"], 1)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

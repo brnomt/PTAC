@@ -333,6 +333,32 @@ class FirmwareFramingTest(unittest.TestCase):
         # Ctrl-C disabled for the binary loop, handed back for the REPL.
         self.assertEqual(self.fw.micropython.kbd_intr_calls, [-1, 3])
 
+    def test_pipelined_commands_are_answered_in_order(self):
+        """0.7.0 host: CMD_TX N+1 and CMD_RX are written before N's OK is read.
+
+        They wait in the USB buffer; the firmware must answer each, in order,
+        with no byte of either frame lost.
+        """
+        a, b = bytes(range(245)), bytes(range(10, 255))
+        _H["script"] = [
+            [_frame(self.fw.CMD_TX, a) + _frame(self.fw.CMD_TX, b)
+             + _frame(self.fw.CMD_RX, struct.pack("<H", 5))],
+            [_frame(self.fw.CMD_REPL)],
+        ]
+
+        self.fw.main()
+
+        self.assertEqual(
+            self.cdc.frames(),
+            [
+                (self.fw.ST_OK, b"TX 245 bytes"),
+                (self.fw.ST_OK, b"TX 245 bytes"),
+                (self.fw.ST_TIMEOUT, b"RX timeout: no sync word detected"),
+                (self.fw.ST_OK, b"REPL"),
+            ],
+        )
+        self.assertEqual(self.fw.radio.sent, [a, b])
+
     def test_bogus_length_resyncs_instead_of_blocking(self):
         """A desynced header used to park the firmware in read(53248) forever."""
         self.cdc.interrupt_char = -1  # loop already running, kbd_intr disabled

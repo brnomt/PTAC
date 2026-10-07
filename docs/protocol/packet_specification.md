@@ -78,23 +78,25 @@ The unencoded payload before Link Layer processing — the `ARQFrame` wire forma
 
 ## 4. Host ↔ MCU UART Bridge Protocol
 
-Firmware **v0.6.0** uses a **binary** command protocol over serial at **921600 8N1** (the text/hex protocol @ 115200 is retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]`. Responses are binary — the old text command/response table is obsolete.
+Firmware **v0.7.0** uses a **binary** command protocol over serial at **921600 8N1** (the text/hex protocol @ 115200 is retired). Frames: host→Pico `[CMD:1][LEN:2 LE][PAYLOAD]`; Pico→host `[STATUS:1][LEN:2 LE][PAYLOAD]`. Responses are binary — the old text command/response table is obsolete.
 
 **Status bytes:** `0x00` OK · `0x01` ERR (payload = ASCII message) · `0x02` TIMEOUT (loss-class) · `0x03` CRCFAIL (bad hardware CRC; payload still delivered so the host FEC can repair it) · `0x80` QUALITY flag, OR-able onto OK/CRCFAIL: the payload then ends with 3 quality bytes `[RSSI raw][LQI | CRC_OK<<7][FREQEST signed, 1587 Hz/LSB]`.
 
 | Command | Code | Payload | Response | Description |
 |---|---|---|---|---|
 | `INIT` | `0x01` | — | `OK` `INIT partnum=… version=… marcstate=…` / `ERR` | Resets and configures CC1101 registers for 2-GFSK 250 kbps; re-applies the stored `FREQOFF`. |
-| `TX` | `0x02` | raw bytes (≤ 255) | `OK` `TX n bytes` / `ERR` | Streams payload bytes to the CC1101 TX FIFO and modulates carrier. |
+| `TX` | `0x02` | raw bytes (≤ 255) | `OK` `TX n bytes` / `ERR` | Streams payload bytes to the CC1101 TX FIFO and modulates carrier. Since v0.7.0 `OK` = whole frame in the FIFO (tail still airing); see pipelining below. |
 | `RX` | `0x13` | `timeout_ms:2 LE` | `OK`+`QUALITY` `packet + quality` / `CRCFAIL`+`QUALITY` / `TIMEOUT` / `ERR` | Enters receive mode for up to the timeout and returns the packet heard (`0x13`, not `0x03` — `0x03` is Ctrl-C to MicroPython). |
 | `RSSI` | `0x04` | — | `OK` `RSSI raw=… dbm=…` | Returns current Received Signal Strength Indicator. |
 | `STATUS` | `0x05` | — | `OK` `STATUS marcstate=NAME (id)` | Returns the CC1101 MARCSTATE. |
 | `RESET` | `0x06` | — | `OK` `RESET` | Performs hardware reset of CC1101. |
 | `SLEEP` | `0x07` | — | `OK` `SLEEP` | Puts radio into low-power sleep state. |
 | `WAKE` | `0x08` | — | `OK` `WAKE` | Wakes radio from sleep state (recalibrates). |
-| `VER` | `0x09` | — | `OK` `0.6.0` | Queries firmware version string. |
+| `VER` | `0x09` | — | `OK` `0.7.0` | Queries firmware version string. |
 | `MORSE` | `0x0A` | ASCII text | `OK` `MORSE` / `ERR` | Transmits CW station identification in Morse code (default 20 wpm). |
 | `REPL` | `0x0B` | — | (drops to MicroPython `>>>`) | Lets `mpremote`/`flash.sh` copy files; restores Ctrl-C handling on exit. |
 | `RXINFO` | `0x0C` | — | `OK` `RXINFO rssi_raw=… lqi=… crc_ok=… freqest=… foff_hz=…` | Quality of the last packet heard (RSSI, LQI, CRC, FREQEST @ 1587 Hz/LSB). |
 | `FREQOFF` | `0x0D` | `offset:1 signed` [`save:1`] | `OK` `FREQOFF v (Hz)` / `ERR` | Static carrier correction written to `FSCTRL0`; `save=1` persists it to `freqoff.txt` and it is re-applied after every `INIT`. |
 | `ECHO` | `0x0E` | raw bytes | `OK` payload verbatim | Host↔Pico link BER test. |
+
+**CMD_TX pipelining (v0.7.0).** Replies come back strictly in command order, so the host (`PicoCC1101Radio`, enabled on firmware ≥ 0.7.0) writes frame N+1 — or the `CMD_RX` of a block-ACK turnaround — before reading frame N's `OK`, with at most one reply owed. The next frame waits in the Pico's USB buffer when the radio frees up, taking the host↔Pico round trip off the per-frame path. The firmware finishes a pending TX before any command that touches the radio, so there is still exactly one packet on the air and none is cut short. A failure of frame N surfaces on the next call, after the usual `INIT` recovery. The RF frame format is unchanged.

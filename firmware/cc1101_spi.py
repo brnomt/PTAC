@@ -176,6 +176,9 @@ MARCSTATE_TX_END      = 0x14
 MARCSTATE_RXTX_SWITCH = 0x15
 MARCSTATE_TXFIFO_UNDERFLOW = 0x16
 
+_TX_DONE_STATES = (MARCSTATE_IDLE, MARCSTATE_RX, MARCSTATE_RX_END,
+                   MARCSTATE_RX_RST, MARCSTATE_RXFIFO_OVERFLOW)
+
 MARCSTATE_NAMES = {
     0x00: "SLEEP", 0x01: "IDLE", 0x02: "XOFF",
     0x03: "VCOON_MC", 0x04: "REGON_MC", 0x05: "MANCAL",
@@ -378,7 +381,7 @@ class CC1101:
         self._deselect()
         time.sleep_ms(5)  # Wait for reset to complete
         self._initialized = False
-        self._listen = self._armed = False
+        self._listen = self._armed = self._tx_pending = False
         self._rxq_count = 0  # nothing heard before a reset belongs to anyone
 
     def configure(self, config=None):
@@ -477,6 +480,10 @@ class CC1101:
     # as bytes land (BUG-37).
     FIFO_SIZE = 64
 
+    # The last frame is wholly in the TX FIFO but may still be on the air
+    # (0.7.0, see send()).  Class default: tests build the driver via __new__.
+    _tx_pending = False
+
     # Continuous RX (speed plan, point 3): received packets are banked here as
     # they land, so the radio never has to wait for the host's next CMD_RX to
     # be listening.  Pre-allocated — the drain loop must not allocate (GC).
@@ -496,6 +503,7 @@ class CC1101:
     def abort_to_idle(self):
         """Flush FIFOs and force IDLE — recover after underflow / Ctrl-C."""
         self._armed = False  # service_rx() re-arms if the host is listening
+        self._tx_pending = False
         try:
             self._command_strobe(CC1101_SFTX)
             self._command_strobe(CC1101_SFRX)
@@ -546,6 +554,13 @@ class CC1101:
         Payloads larger than the 64-byte FIFO are streamed in as the
         radio transmits.  SPI is kept tight: no errata retries / sleeps
         on the refill path (underflow at 250 kbps otherwise).
+
+        Returns once the last byte is in the FIFO, not when it has left the
+        antenna (0.7.0): from there the packet cannot underflow and finishes on
+        its own, and the up-to-64 bytes still queued are ~2 ms of air the
+        firmware spends reading the host's next command instead of polling.
+        Whatever touches the radio next finishes this TX first (_tx_wait), so
+        there is still one packet on the air at a time and none is cut short.
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
@@ -556,6 +571,7 @@ class CC1101:
 
         frame = bytes([len(payload)]) + payload
         view = memoryview(frame)  # slice without copying on the refill path
+        self._tx_wait()
 
         # Always via IDLE: SFTX/SFRX are only legal there, and IDLE→TX
         # recalibrates.  0.5.0/0.5.1 tried STX straight from RX on 3 of 4 TXs
@@ -570,7 +586,7 @@ class CC1101:
         self._command_strobe(CC1101_SFRX)
 
         # No GC here: firmware/main.py disables automatic collection and runs
-        # it at points where no packet can be on the air (see GC policy there).
+        # it at points where no FIFO needs servicing (see GC policy there).
 
         # Prime the entire FIFO before arming TX so RF does not race an empty queue.
         first = min(self.FIFO_SIZE, len(frame))
@@ -598,25 +614,40 @@ class CC1101:
                 offset += n
             # else: FIFO still full enough — spin (no sleep; RF is draining)
 
-        start = time.ticks_ms()
-        while True:
-            state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
-            # TXOFF_MODE=RX: a finished TX lands in RX, not IDLE.
-            if state == MARCSTATE_IDLE or state == MARCSTATE_RX:
-                break
-            if state == MARCSTATE_TXFIFO_UNDERFLOW:
-                self.abort_to_idle()
-                raise RuntimeError("TX FIFO underflow")
-            if time.ticks_diff(time.ticks_ms(), start) > 500:
-                self.abort_to_idle()
-                raise TimeoutError("TX timeout: radio stuck in TX state")
-            time.sleep_us(20)
+        self._armed = False
+        self._tx_pending = True
+        self._tx_t0 = time.ticks_ms()
 
-        if self._listen:
-            self._armed = True  # already back in RX: the reply can land now
-        else:
-            self._command_strobe(CC1101_SIDLE)
-            self._armed = False
+    def _tx_poll(self):
+        """One look at a pending TX: True once it is over (or there was none)."""
+        if not self._tx_pending:
+            return True
+        state = self._spi_read_status(CC1101_MARCSTATE, stable=False)
+        # TXOFF_MODE=RX: a finished TX lands in RX, not IDLE.  The RX states
+        # count too: completion may be seen late (a GC pause before the next
+        # TX), by when a packet can be landing or have overflowed the FIFO.
+        if state in _TX_DONE_STATES:
+            self._tx_pending = False
+            if not self._listen:
+                self._command_strobe(CC1101_SIDLE)
+            # Already back in RX: the reply can land now.  An overflowed FIFO
+            # needs the flush only _arm() gives it.
+            self._armed = self._listen and state != MARCSTATE_RXFIFO_OVERFLOW
+            return True
+        if state == MARCSTATE_TXFIFO_UNDERFLOW:
+            self._tx_pending = False
+            self.abort_to_idle()
+            raise RuntimeError("TX FIFO underflow")
+        if time.ticks_diff(time.ticks_ms(), self._tx_t0) > 500:
+            self._tx_pending = False
+            self.abort_to_idle()
+            raise TimeoutError("TX timeout: radio stuck in TX state")
+        return False
+
+    def _tx_wait(self):
+        """Block until the pending TX, if any, has left the antenna."""
+        while not self._tx_poll():
+            time.sleep_us(20)
 
     def _arm(self):
         """IDLE → flush → RX.  IDLE→RX also recalibrates the synthesiser."""
@@ -653,7 +684,10 @@ class CC1101:
         deaf radio — it waits in the queue for the next CMD_RX.  A broken
         packet here is just a loss; the ARQ retransmits it.  Returns whether
         the radio is listening, i.e. whether the caller must keep polling fast.
+        Never waits out a TX tail: it only notices when the tail is done.
         """
+        if not self._tx_poll():
+            return True  # still on the air: look again on the next pass
         if not self._listen:
             return False
         if not self._armed:
@@ -683,7 +717,8 @@ class CC1101:
         """
         if not self._initialized:
             raise RuntimeError("CC1101 not initialized")
-        self._listen = True
+        self._listen = True  # first, so finishing a TX leaves the radio in RX
+        self._tx_wait()
         start = time.ticks_ms()
         while not self._rxq_count:
             if not self._armed:
@@ -820,6 +855,7 @@ class CC1101:
         """
         if not -128 <= freqoff <= 127:
             raise ValueError(f"FREQOFF out of range: {freqoff}")
+        self._tx_wait()
         self._select()
         time.sleep_us(1)
         self._spi.write(bytes([CC1101_FSCTRL0, freqoff & 0xFF]))
@@ -834,11 +870,13 @@ class CC1101:
 
     def sleep(self):
         """Put CC1101 into sleep mode (SPWD)."""
+        self._tx_wait()  # the host's last frame (often a FILE_ACK) must not be cut
         self._listen = self._armed = False
         self._command_strobe(CC1101_SPWD)
 
     def wake(self):
         """Wake CC1101 from sleep and recalibrate."""
+        self._tx_wait()
         self._command_strobe(CC1101_SIDLE)
         time.sleep_ms(1)
         self._command_strobe(CC1101_SCAL)
@@ -864,6 +902,7 @@ class CC1101:
         dot_ms = int(1200 / wpm)
         
         # Ensure we start in IDLE state
+        self._tx_wait()
         self._command_strobe(CC1101_SIDLE)
         time.sleep_ms(1)
         

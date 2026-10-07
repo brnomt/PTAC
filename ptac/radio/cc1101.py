@@ -21,8 +21,10 @@ import asyncio
 import logging
 import struct
 import sys
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 
 from ptac.exceptions import (
     RadioError,
@@ -63,6 +65,18 @@ ST_CRCFAIL = 0x03
 # with [RSSI raw][LQI | CRC_OK<<7][FREQEST] of that packet, so link quality no
 # longer needs a CMD_RXINFO round trip per frame (it cut throughput ~3x).
 ST_QUALITY = 0x80
+
+
+class PipelinedTxError(RadioPicoError):
+    """A CMD_TX whose reply was read late (pipelined) had failed.
+
+    Raised only once every reply the call needed is in, so the stream is in
+    step; ``reply`` is the call's own reply (``None`` for a pipelined call).
+    """
+
+    def __init__(self, message, reply=None):
+        super().__init__(message)
+        self.reply = reply
 
 
 def _rssi_dbm(raw: int) -> float:
@@ -175,6 +189,11 @@ class PicoSerialTransport:
         self._serial = None
         self.version = ""  # firmware version reported at connect()
         self._lock = None
+        # Per-reply timeouts of commands written but not yet answered (at most
+        # one pipelined CMD_TX).  The thread lock keeps a worker orphaned by a
+        # cancelled await from interleaving with the next command's worker.
+        self._pending = deque()
+        self._io_lock = threading.Lock()
 
     def _get_lock(self):
         """Lazily create the asyncio lock (must be called within a running event loop)."""
@@ -322,6 +341,7 @@ class PicoSerialTransport:
 
         try:
             self._serial, line = await asyncio.to_thread(self._blocking_connect)
+            self._pending.clear()  # a reply owed on the old port never comes
             self.version = line
             logger.info("Pico connected: %s", line)
         except RadioInitError:
@@ -378,7 +398,8 @@ class PicoSerialTransport:
         except (serial_mod.SerialException, OSError, ValueError):
             return None
 
-    def _blocking_send_command(self, cmd: int, payload: bytes, timeout: float):
+    def _blocking_send_command(self, cmd: int, payload: bytes, timeout: float,
+                               wait: bool = True):
         """Send a binary command and read the response. Runs in a worker thread.
 
         Returns ``(status, payload_bytes)`` where payload_bytes is the raw
@@ -388,42 +409,63 @@ class PicoSerialTransport:
         BUG-24 (adapted to binary): the input buffer is flushed before
         transmitting and the response is read as a framed binary message,
         so a stray boot banner (an ST_OK frame) can never desynchronise the
-        host.  The per-command *timeout* is a hard deadline for the whole
-        exchange.
+        host.  Each reply read has its own command's *timeout* as deadline.
+
+        Pipelining (firmware >= 0.7.0): with ``wait=False`` this command's
+        reply is left owed and the call returns once every *earlier* reply is
+        in.  For CMD_TX that means frame N+1 is written while frame N is still
+        on the air, and sits in the Pico's USB buffer the moment the radio is
+        free — the host round trip leaves the per-frame critical path.  The
+        firmware answers in command order, so the next call reads the owed
+        reply first.  If an owed reply was not ST_OK, every reply this call
+        needed is still read (the stream stays in step), then
+        :class:`PipelinedTxError` is raised.
+
+        Returns the reply, ``True`` for ``wait=False``, ``None`` on timeout.
         """
         import serial as serial_mod
 
-        self._serial.reset_input_buffer()
-        frame = struct.pack("<BH", cmd, len(payload)) + payload
-        try:
-            self._serial.write(frame)
-            self._serial.flush()
-        except (serial_mod.SerialException, OSError) as exc:
-            raise RadioPicoError(f"UART write failed for cmd={cmd:#x}: {exc}") from exc
+        with self._io_lock:
+            if not self._pending:
+                # Only with no reply owed: flushing then would eat that reply.
+                self._serial.reset_input_buffer()
+            frame = struct.pack("<BH", cmd, len(payload)) + payload
+            try:
+                self._serial.write(frame)
+                self._serial.flush()
+            except (serial_mod.SerialException, OSError) as exc:
+                self._pending.clear()
+                raise RadioPicoError(f"UART write failed for cmd={cmd:#x}: {exc}") from exc
+            self._pending.append(timeout)
 
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None  # caller maps None to TimeoutError
-            resp = self._blocking_read_frame(self._serial, timeout=remaining)
-            if resp is None:
-                return None  # read timeout
-            return resp  # (status, payload_bytes)
+            resp = failed = None
+            while len(self._pending) > (0 if wait else 1):
+                resp = self._blocking_read_frame(self._serial, timeout=self._pending.popleft())
+                if resp is None:
+                    self._pending.clear()  # out of step: the next command flushes
+                    return None  # caller maps None to TimeoutError
+                if self._pending and resp[0] != ST_OK and failed is None:
+                    failed = resp  # an earlier, pipelined reply
+            if failed is not None:
+                text = failed[1].decode("utf-8", errors="replace")
+                raise PipelinedTxError(text or f"TX failed (status={failed[0]})",
+                                       reply=resp if wait else None)
+            return resp if wait else True
 
-    async def send_command(self, cmd, payload=b"", timeout=PICO_UART_TIMEOUT):
+    async def send_command(self, cmd, payload=b"", timeout=PICO_UART_TIMEOUT, wait=True):
         """Send a binary command and read the response (async).
 
-        Returns ``(status, payload_bytes)``.  Raises
+        Returns ``(status, payload_bytes)``; ``None`` with ``wait=False``
+        (pipelined, see :meth:`_blocking_send_command`).  Raises
         :class:`asyncio.TimeoutError` if the Pico does not answer in time.
         """
         async with self._get_lock():
             resp = await asyncio.to_thread(
-                self._blocking_send_command, cmd, payload, timeout
+                self._blocking_send_command, cmd, payload, timeout, wait
             )
             if resp is None:
                 raise asyncio.TimeoutError(f"No response from Pico for cmd={cmd:#x}")
-            return resp
+            return resp if wait else None
 
     async def close(self):
         """Close serial connection."""
@@ -494,6 +536,39 @@ class PicoCC1101Radio(CC1101RadioBase):
         self._rx_crc_repairs = 0   # frames handed to the FEC despite a bad CRC
         self.last_rx_quality = None  # quality of the frame receive() returned (>= 0.5.2)
         self.continuous_rx = False   # firmware >= 0.5.2, set by initialize()
+        # Firmware >= 0.7.0, set by initialize(); clear it to A/B against
+        # stop-and-wait on the same firmware.
+        self.tx_pipeline = False
+
+    async def _command(self, cmd, payload=b"", timeout=PICO_UART_TIMEOUT,
+                       wait=True, strict=False):
+        """One exchange with the Pico — the only way this driver talks to it.
+
+        Any command may be the one that reads a pipelined CMD_TX's late reply,
+        so a failed TX is recovered here, wherever it is noticed.  *strict*
+        callers (send/receive: a transfer is running) then raise, as an
+        immediate TX failure always did; others carry on with their own reply.
+        """
+        try:
+            return await self._transport.send_command(cmd, payload, timeout=timeout, wait=wait)
+        except PipelinedTxError as exc:
+            self._tx_count -= 1  # counted when handed off
+            self._tx_errors += 1
+            logger.warning("Pipelined TX failed: %s — re-initialising the radio", exc)
+            await self._recover()
+            if strict:
+                raise
+            return exc.reply
+
+    async def _recover(self):
+        """Best-effort radio recovery so the next frame is not wedged."""
+        try:
+            # INIT, not RESET: firmware RESET is a bare SRES that leaves the
+            # CC1101 unconfigured ("not initialized") — every command after
+            # the "recovery" failed, so one TX error killed the session.
+            await self._transport.send_command(CMD_INIT, timeout=5.0)
+        except Exception:
+            pass
 
     async def initialize(self):
         """Initialize Pico connection and CC1101 configuration."""
@@ -506,7 +581,8 @@ class PicoCC1101Radio(CC1101RadioBase):
         except ValueError:
             ver = ()
         self.continuous_rx = ver >= (0, 5, 2)
-        status, payload = await self._transport.send_command(CMD_INIT, timeout=5.0)
+        self.tx_pipeline = ver >= (0, 7, 0)
+        status, payload = await self._command(CMD_INIT, timeout=5.0)
         if status == ST_OK:
             self._initialized = True
             text = payload.decode("utf-8", errors="replace")
@@ -532,28 +608,32 @@ class PicoCC1101Radio(CC1101RadioBase):
             raise RadioInitError(text)
 
     async def send(self, data):
-        """Transmit raw bytes via CC1101."""
+        """Transmit raw bytes via CC1101.
+
+        With ``tx_pipeline`` this returns once the frame is written to the Pico
+        and the *previous* frame's OK is in: the caller encodes the next frame
+        while this one is on the air, and the Pico finds it already buffered.
+        A failure of this frame then surfaces from the next radio call, after
+        the same INIT recovery.  One frame is ever owed, so the radio still
+        transmits one packet at a time, in order.
+        """
         if not self._initialized:
             raise RadioError("Radio not initialized")
         # Streaming TX on the Pico can take hundreds of ms for long frames;
         # 2 s was too tight when SPI refill raced RF and the MCU stalled.
-        status, payload = await self._transport.send_command(
-            CMD_TX, bytes(data), timeout=5.0
-        )
+        if self.tx_pipeline:
+            await self._command(CMD_TX, bytes(data), timeout=5.0, wait=False, strict=True)
+            self._tx_count += 1
+            logger.debug("TX %d bytes handed off (pipelined)", len(data))
+            return
+        status, payload = await self._command(CMD_TX, bytes(data), timeout=5.0, strict=True)
         if status == ST_OK:
             self._tx_count += 1
             logger.debug("TX %d bytes OK", len(data))
         else:
             self._tx_errors += 1
             text = payload.decode("utf-8", errors="replace")
-            # Best-effort radio recover so the next frame is not wedged
-            try:
-                # INIT, not RESET: firmware RESET is a bare SRES that leaves the
-                # CC1101 unconfigured ("not initialized") — every command after
-                # the "recovery" failed, so one TX error killed the session.
-                await self._transport.send_command(CMD_INIT, timeout=5.0)
-            except Exception:
-                pass
+            await self._recover()
             raise RadioPicoError(text or f"TX failed (status={status})")
 
     async def receive(self, timeout_ms=2000):
@@ -561,8 +641,10 @@ class PicoCC1101Radio(CC1101RadioBase):
         if not self._initialized:
             raise RadioError("Radio not initialized")
         cmd_payload = struct.pack("<H", timeout_ms)
-        status, payload = await self._transport.send_command(
-            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000.0) + 2.5
+        # With a TX owed, CMD_RX queues behind it on the Pico, which listens
+        # the instant that frame is off the air (the ACK turnaround).
+        status, payload = await self._command(
+            CMD_RX, cmd_payload, timeout=(timeout_ms / 1000.0) + 2.5, strict=True
         )
         self.last_rx_quality = None
         if status & ST_QUALITY and len(payload) >= 3:
@@ -598,13 +680,7 @@ class PicoCC1101Radio(CC1101RadioBase):
         else:
             self._rx_errors += 1
             text = payload.decode("utf-8", errors="replace")
-            try:
-                # INIT, not RESET: firmware RESET is a bare SRES that leaves the
-                # CC1101 unconfigured ("not initialized") — every command after
-                # the "recovery" failed, so one TX error killed the session.
-                await self._transport.send_command(CMD_INIT, timeout=5.0)
-            except Exception:
-                pass
+            await self._recover()
             raise RadioPicoError(text or f"RX failed (status={status})")
 
     async def get_rssi(self):
@@ -615,7 +691,7 @@ class PicoCC1101Radio(CC1101RadioBase):
         RSSI metrics.  ``None`` lets the UI render "N/A" instead of
         recording a fake measurement.
         """
-        status, payload = await self._transport.send_command(CMD_RSSI)
+        status, payload = await self._command(CMD_RSSI)
         if status == ST_OK:
             text = payload.decode("utf-8", errors="replace")
             for p in text.split():
@@ -638,16 +714,14 @@ class PicoCC1101Radio(CC1101RadioBase):
         dead link, so this is the LQI/FREQEST the live-register get_rssi() isn't).
         """
         try:
-            status, payload = await self._transport.send_command(
-                CMD_RXINFO, timeout=1.0
-            )
+            status, payload = await self._command(CMD_RXINFO, timeout=1.0)
         except (asyncio.TimeoutError, RadioError):
             return None
         return parse_rxinfo(payload) if status == ST_OK else None
 
     async def get_stats(self):
         """Get radio statistics."""
-        status, payload = await self._transport.send_command(CMD_STATUS)
+        status, payload = await self._command(CMD_STATUS)
         text = payload.decode("utf-8", errors="replace")
         return {
             "tx_count": self._tx_count,
@@ -661,7 +735,7 @@ class PicoCC1101Radio(CC1101RadioBase):
     async def close(self):
         """Close serial connection to Pico."""
         try:
-            await self._transport.send_command(CMD_SLEEP)
+            await self._command(CMD_SLEEP)
         except Exception:
             pass  # Don't fail if Pico is already disconnected
         await self._transport.close()
@@ -671,7 +745,7 @@ class PicoCC1101Radio(CC1101RadioBase):
         """Reset the CC1101 radio via Pico firmware."""
         if not self._initialized:
             raise RadioError("Radio not initialized")
-        status, payload = await self._transport.send_command(CMD_RESET)
+        status, payload = await self._command(CMD_RESET)
         if status == ST_OK:
             logger.info("CC1101 reset OK")
         else:
@@ -682,7 +756,7 @@ class PicoCC1101Radio(CC1101RadioBase):
         """Wake the CC1101 from sleep mode."""
         if not self._initialized:
             raise RadioError("Radio not initialized")
-        status, payload = await self._transport.send_command(CMD_WAKE)
+        status, payload = await self._command(CMD_WAKE)
         if status == ST_OK:
             logger.info("CC1101 wake OK")
         else:
@@ -695,7 +769,7 @@ class PicoCC1101Radio(CC1101RadioBase):
             raise RadioError("Radio not initialized")
         # Morse command can take several seconds depending on length
         # Approximate 5 seconds max for a typical callsign at 20WPM
-        status, payload = await self._transport.send_command(
+        status, payload = await self._command(
             CMD_MORSE, callsign.encode("utf-8"), timeout=10.0
         )
         if status == ST_OK:

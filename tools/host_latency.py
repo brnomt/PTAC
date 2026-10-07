@@ -106,7 +106,18 @@ async def run(args) -> int:
         t0 = time.perf_counter()
         await t.send_command(CMD_TX, b"\xa5" * 245, timeout=5.0)
         tx_ms.append((time.perf_counter() - t0) * 1000)
-    _report("TX 245 B (DATA frame size)", tx_ms)
+    tx_med = _report("TX 245 B (DATA frame size)", tx_ms)
+
+    # 2b. The same frames pipelined: N+1 written before N's OK is read, as
+    #     PicoCC1101Radio does on firmware >= 0.7.0.  ~8.1 ms of it is air; the
+    #     rest is what the pipeline did not hide.
+    t0 = time.perf_counter()
+    for _ in range(n):
+        await t.send_command(CMD_TX, b"\xa5" * 245, timeout=5.0, wait=False)
+    await t.send_command(CMD_STATUS, timeout=3.0)  # collects the last OK
+    pipe = (time.perf_counter() - t0) * 1000 / n
+    print(f"  {'TX 245 B pipelined, per frame':<34} mean   {pipe:7.2f} ms   "
+          f"({tx_med / pipe:.2f}x stop-and-wait)")
 
     # 3. The turnaround that actually decides the protocol: how long between a
     #    transmit finishing and the radio being armed to listen.  Measured as the

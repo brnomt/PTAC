@@ -71,14 +71,14 @@ Comandos:
 | CMD | Nombre  | Payload (host -> Pico)                 | Respuesta (Pico -> host)        |
 |-----|---------|----------------------------------------|---------------------------------|
 | 0x01| INIT    | —                                      | `INIT partnum=.. version=.. marcstate=..` |
-| 0x02| TX      | bytes crudos del paquete (≤255)        | `TX N bytes`                    |
+| 0x02| TX      | bytes crudos del paquete (≤255)        | `TX N bytes` (trama entera en la FIFO, ver abajo) |
 | 0x13| RX      | 2 bytes LE: timeout_ms                 | paquete crudo recibido          |
 | 0x04| RSSI    | —                                      | `RSSI raw=.. dbm=..`            |
 | 0x05| STATUS  | —                                      | `STATUS marcstate=..`           |
 | 0x06| RESET   | —                                      | `RESET`                         |
 | 0x07| SLEEP   | —                                      | `SLEEP`                         |
 | 0x08| WAKE    | —                                      | `WAKE`                          |
-| 0x09| VER     | —                                      | versión (p.ej. `0.6.0`)         |
+| 0x09| VER     | —                                      | versión (p.ej. `0.7.0`)         |
 | 0x0A| MORSE   | texto ASCII                            | `MORSE`                         |
 | 0x0B| REPL    | —                                      | `REPL` (sale del loop al `>>>`) |
 | 0x0C| RXINFO  | —                                      | `RXINFO rssi_raw=.. lqi=.. crc_ok=.. freqest=.. foff_hz=..` (último paquete oído) |
@@ -90,6 +90,22 @@ Comandos:
 stdin, lo descarta y agenda un `KeyboardInterrupt` — eso borraba bytes en medio
 de la trama y desincronizaba el stream (BUG-40). La única puerta al `>>>` es
 `CMD_REPL` (0x0B), que restaura `kbd_intr(3)` al salir.
+
+### Pipelining de CMD_TX (0.7.0)
+
+El firmware responde los comandos estrictamente en orden, y desde 0.7.0 el `OK`
+de `TX` significa "la trama entera está en la FIFO del CC1101 y en el aire", no
+"terminó de salir": la cola (≤64 B, ~2 ms a 250 kbps) termina sola mientras el
+firmware lee el comando siguiente, y todo comando que toca la radio (`TX`, `RX`,
+`SLEEP`, `WAKE`, `FREQOFF`, `MORSE`) espera primero a que termine. Nunca hay dos
+paquetes en el aire ni se corta uno.
+
+Con firmware ≥ 0.7.0 el host escribe la trama N+1 (o el `CMD_RX` del ACK) antes
+de leer el `OK` de la N, con a lo sumo una respuesta pendiente: la trama
+siguiente ya espera en el buffer USB cuando la radio se libera y el ida y vuelta
+host↔Pico sale del camino crítico. Un fallo de la trama N llega en la llamada
+siguiente, con la misma recuperación (`INIT`). Medición A/B en hardware:
+`python3 tools/host_latency.py` ("TX 245 B" vs "TX 245 B pipelined").
 
 El host `PicoCC1101Radio` (ptac/radio/cc1101.py) implementa este protocolo
 automáticamente. El baudrate se configura en `ptac_config.yaml`

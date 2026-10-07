@@ -112,6 +112,8 @@ class _SimulatedCC1101:
         self.tx_expected = None
         self.tx_overflowed = False
         self.tx_active = False
+        self.cut_on_air = 0  # IDLE/flush/sleep strobed with a frame still airing
+        self.done_state = fw.MARCSTATE_IDLE  # MARCSTATE once a TX has finished
 
         self.rx_unfed = bytearray(rx_packet)
         self.rx_fifo = bytearray()
@@ -124,6 +126,9 @@ class _SimulatedCC1101:
 
     def strobe(self, s):
         self.strobes.append(s)
+        if (s in (self.fw.CC1101_SIDLE, self.fw.CC1101_SFTX, self.fw.CC1101_SPWD)
+                and self.tx_active and self.tx_fifo):
+            self.cut_on_air += 1
         if s == self.fw.CC1101_SFTX:
             self.tx_fifo.clear()
             self.tx_written.clear()
@@ -182,7 +187,7 @@ class _SimulatedCC1101:
                     and not self.tx_fifo)
             if self.tx_active and not done:
                 return self.fw.MARCSTATE_TX
-            return self.fw.MARCSTATE_IDLE
+            return self.done_state if self.tx_active else self.fw.MARCSTATE_IDLE
         if addr == self.fw.CC1101_PKTSTATUS:
             # Bit 3 = SFD: sync word found, de-asserts at end of packet.  This
             # is what RX keys off now instead of a GDO pin, because on the real
@@ -430,6 +435,7 @@ class TestContinuousRX(unittest.TestCase):
             drv.send(os.urandom(100))
             stx = sim.strobes.index(self.fw.CC1101_STX)
             self.assertIn(self.fw.CC1101_SIDLE, sim.strobes[:stx])
+        drv._tx_wait()
         self.assertTrue(drv._armed, "a listening radio must be back in RX after TX")
 
     def test_tx_takes_the_idle_path_while_a_packet_is_landing(self):
@@ -442,6 +448,109 @@ class TestContinuousRX(unittest.TestCase):
         drv.send(os.urandom(50))
         self.assertIn(self.fw.CC1101_SIDLE, sim.strobes)
         self.assertIn(self.fw.CC1101_SFRX, sim.strobes)
+
+
+class TestTxPipelining(unittest.TestCase):
+    """0.7.0: CMD_TX answers once the frame is in the FIFO, not off the air.
+
+    The tail (≤64 B, ~2 ms) overlaps reading the host's next command.  The
+    hard rule it must not break: one packet on the air at a time, never cut.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fw = _load_firmware()
+
+    def test_send_returns_with_the_tail_still_on_air(self):
+        payload = os.urandom(245)
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+
+        drv.send(payload)
+
+        self.assertEqual(bytes(sim.tx_written), bytes([245]) + payload, "frame not fully loaded")
+        self.assertTrue(sim.tx_fifo, "waited for the tail: nothing left to overlap")
+        self.assertTrue(drv._tx_pending)
+
+    def test_back_to_back_sends_never_cut_a_frame(self):
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+        drv._listen = True
+
+        for _ in range(6):
+            drv.send(os.urandom(245))
+        drv._tx_wait()
+
+        self.assertEqual(sim.cut_on_air, 0, "a new TX flushed the previous frame mid-air")
+        self.assertEqual(sim.strobes.count(self.fw.CC1101_STX), 6)
+        self.assertFalse(drv._tx_pending)
+
+    def test_service_rx_notices_the_end_without_waiting_for_it(self):
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+        drv._listen = True
+        drv.send(os.urandom(245))
+
+        self.assertTrue(drv.service_rx(), "a TX tail must keep the main loop polling fast")
+        self.assertTrue(drv._tx_pending, "service_rx() blocked until the tail was off the air")
+        for _ in range(16):
+            if not drv._tx_pending:
+                break
+            drv.service_rx()
+        self.assertFalse(drv._tx_pending)
+        self.assertTrue(drv._armed, "a listening radio must be back in RX after TX")
+        self.assertEqual(sim.cut_on_air, 0)
+
+    def test_not_listening_radio_idles_once_the_tail_is_done(self):
+        sim = _SimulatedCC1101(self.fw)
+        drv = _make_driver(self.fw, sim)
+        drv.send(os.urandom(245))
+
+        while drv.service_rx():
+            pass
+        self.assertFalse(drv._tx_pending)
+        self.assertEqual(sim.strobes[-1], self.fw.CC1101_SIDLE)
+        self.assertEqual(sim.cut_on_air, 0)
+
+    def test_receive_and_sleep_let_the_frame_finish(self):
+        """CMD_RX (the ACK turnaround) and CMD_SLEEP (after a last FILE_ACK)."""
+        for finish in ("receive", "sleep"):
+            sim = _SimulatedCC1101(self.fw, deliver=False)
+            drv = _make_driver(self.fw, sim)
+            drv.send(os.urandom(245))
+            if finish == "receive":
+                with self.assertRaises(self.fw.TimeoutError):
+                    drv.receive(timeout_ms=1)
+            else:
+                drv.sleep()
+                self.assertEqual(sim.strobes[-1], self.fw.CC1101_SPWD)
+            self.assertEqual(sim.cut_on_air, 0, finish)
+            self.assertFalse(drv._tx_pending, finish)
+
+    def test_rx_overflow_seen_late_is_rearmed(self):
+        """A GC pause can delay noticing the end until RX has overflowed."""
+        sim = _SimulatedCC1101(self.fw)
+        sim.done_state = self.fw.MARCSTATE_RXFIFO_OVERFLOW
+        drv = _make_driver(self.fw, sim)
+        drv._listen = True
+        drv.send(os.urandom(100))
+
+        drv._tx_wait()
+        self.assertFalse(drv._armed, "an overflowed FIFO counted as listening")
+        sim.strobes.clear()
+        drv.service_rx()
+        self.assertIn(self.fw.CC1101_SRX, sim.strobes)
+        self.assertTrue(drv._armed)
+
+    def test_stuck_tx_is_aborted_not_waited_on_forever(self):
+        sim = _SimulatedCC1101(self.fw, tx_drain_per_poll=0)
+        drv = _make_driver(self.fw, sim)
+        drv.send(os.urandom(10))  # fits the FIFO: never drains, radio stays in TX
+        drv._tx_t0 = self.fw.time.ticks_ms() - 1000
+
+        with self.assertRaises(self.fw.TimeoutError):
+            drv.send(os.urandom(10))
+        self.assertFalse(drv._tx_pending, "the next command would wait on it again")
 
 
 if __name__ == "__main__":
