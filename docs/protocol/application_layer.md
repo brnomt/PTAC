@@ -42,6 +42,8 @@ To ensure messages originate from authorized emergency personnel without violati
 - Transmitted inside metadata field `m`. The receiver verifies it before the file is promoted to its final name: the tag is computed over the decompressed output in the same streaming pass as the SHA-256.
 - A misaligned key configuration is never silent. Receiver has a key but the metadata carries no `m` → warns that the sender may not have authenticated. Metadata carries `m` but the receiver has no key → warns that the sender is **NOT** authenticated (the tag is then ignored). In both cases the file is still delivered — acceptance is governed by SHA-256 — but the operator is told the sender was never proven. Only a key present on both sides yields "sender authenticated".
 - **Failure with a key on both sides:** if the tag does not match (e.g. the two nodes hold different keys), the receiver raises `IntegrityError` ("HMAC-SHA256/64 verification FAILED … Error 0x06"), `FILE_ACK` is withheld, the session is marked `failed`, and the file is discarded: the `.part.out` is removed, the resume map is dropped (a bad `.part` is never resumed from), the final name is never created, and the compressed `.part` is kept for inspection.
+- **Malformed tag:** an `m` that is not a 16-hex-character string is rejected while `FILE_META` is parsed, with `IntegrityError` (Error 0x06).
+- `main.py test --hmac-key <hex>` signs and verifies on the loopback pair (default: the YAML key); `--rx-hmac-key <hex>` gives the receiver a different key and `--rx-hmac-key=` makes it keyless.
 
 ---
 
