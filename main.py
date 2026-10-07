@@ -294,7 +294,7 @@ class PTACNode:
                 f"File too large: {file_size} bytes > {cfg.MAX_FILE_SIZE} "
                 f"(~{cfg.MAX_FILE_SIZE / 1024 / 1024:.1f} MB limit)"
             )
-        chunks_est = file_size // cfg.PAYLOAD_MAX_SIZE + 1
+        chunks_est = (file_size + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
         logger.warning(
             "⚠ SIZE LIMIT DISABLED (--no-size-limit): %d bytes (~%d chunks). "
             "May exhaust RAM on Pi Zero (512 MB) and exceed the 16-bit seq "

@@ -32,14 +32,8 @@ python3 -m ptac.transport.arq
 python3 tests/test_e2e.py --suite
 ```
 
-> ⚠️ **Run the suite exactly as shown above.** `tests/` is the real suite and the
-> supported command is `python3 -m pytest tests/ -q` from the repo root. Do **not**
-> run a bare `pytest` at the repo root: the loose `test_*.py` scripts sitting there
-> (`test_link.py`, `test_link2.py`–`test_link4.py`, `test_meta.py`, `test_final.py`,
-> `test_final2.py`) are ad-hoc debug/bench scripts, **not** pytest modules — they
-> execute code at import time and crash (or run bench code) when pytest collects
-> them. Likewise, `tests/test_e2e.py` is a script (`--suite`, 9 scenarios), not a
-> pytest module.
+> ⚠️ **`tests/test_e2e.py` is a script** (`--suite`, 9 scenarios), not a pytest
+> module — run it with `python3 tests/test_e2e.py --suite`, not via pytest.
 
 ---
 

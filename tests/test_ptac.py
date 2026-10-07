@@ -3917,3 +3917,49 @@ class TestBug43ChunkCountValidatedAtParse(unittest.TestCase):
                 node_rx.close()
             with open(outpath, "rb") as f:
                 self.assertEqual(f.read(), content)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  BUG-48: chunks_est must be a real ceiling (exact multiples must not +1)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class TestBug48ChunksEst(unittest.TestCase):
+    """_check_size_limit used file_size // PAYLOAD + 1, which over-counts when
+    the size is an exact multiple — rejecting a valid 65535-chunk file."""
+
+    def _node(self):
+        import main as ptac_main
+        from unittest.mock import MagicMock
+        return ptac_main.PTACNode(
+            radio=MagicMock(),
+            db_path=":memory:",
+            enforce_size_limit=False,
+        )
+
+    def test_exact_multiple_counts_without_plus_one(self):
+        """N * PAYLOAD bytes → N chunks, not N+1 (old formula)."""
+        import ptac.config as cfg
+        node = self._node()
+        try:
+            n = 50_000  # > MAX_FILE_SIZE / PAYLOAD, so the chunks path runs
+            size = n * cfg.PAYLOAD_MAX_SIZE
+            self.assertGreater(size, cfg.MAX_FILE_SIZE)
+            node._check_size_limit(size)  # must not raise
+            # Ceiling identity: exact multiple yields exactly n
+            chunks = (size + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE
+            self.assertEqual(chunks, n)
+            self.assertNotEqual(size // cfg.PAYLOAD_MAX_SIZE + 1, n)
+        finally:
+            node.close()
+
+    def test_65535_chunks_accepted_65536_rejected(self):
+        import ptac.config as cfg
+        node = self._node()
+        try:
+            ok = 0xFFFF * cfg.PAYLOAD_MAX_SIZE
+            node._check_size_limit(ok)
+            with self.assertRaises(ValueError) as cm:
+                node._check_size_limit(ok + cfg.PAYLOAD_MAX_SIZE)
+            self.assertIn("65536", str(cm.exception))
+        finally:
+            node.close()
