@@ -1,0 +1,16 @@
+# Template: `sudo python3 tools/ptac_portal.py --install` fills @ROOT@/@PYTHON@/@PORT@.
+[Unit]
+Description=PTAC portal (open Wi-Fi hotspot RPIZero2w-PTAC + web launcher)
+Wants=network-online.target
+After=NetworkManager.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=@PYTHON@ @ROOT@/tools/ptac_portal.py --boot --port @PORT@
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
