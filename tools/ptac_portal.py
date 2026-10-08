@@ -51,6 +51,8 @@ CON_NAME = "ptac-hotspot"
 AP_ADDR = "192.168.4.1/24"
 MAX_UPLOAD = 16 * 1024 * 1024  # PTAC caps files at ~7.5 MB; leave headroom
 FORM_KEYS = tuple(default_form())
+WIFI_NORMAL_SECONDS = 300
+PASSPHRASE: Optional[str] = None  # set by --boot/--hotspot from the conf; None = unmanaged
 
 
 # ── argv: mirror main.py build_parser flag names ─────────────────────────────
@@ -267,6 +269,7 @@ def state(since: int) -> Dict[str, Any]:
         "telemetry": None if form.get("no_telemetry") else last_telemetry(form["telemetry_file"]),
         "files": received_files(form["output_dir"]),
         "output_dir": form["output_dir"],
+        "wifi_normal_until": WIFI.active_until(), "now": int(time.time()),
         "host": socket.gethostname(),
         "disk_free_mb": disk.free // (1024 * 1024),
     }
@@ -318,6 +321,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/kill":
             self._json({"ok": JOB.kill()})
+            return
+        if path == "/api/wifi-normal":
+            if PASSPHRASE is None or not shutil.which("nmcli"):
+                self._json({"ok": False, "error": "Solo disponible con el hotspot (--boot)."}, 400)
+                return
+            self._json({"ok": True, "seconds": WIFI_NORMAL_SECONDS})  # reply before the AP drops
+            WIFI.pause()
             return
         if path != "/api/start":
             self._json({"error": "no encontrado"}, 404)
@@ -384,6 +394,7 @@ input,select,button{{width:100%;font-size:20px;min-height:52px;padding:8px;borde
 input[type=checkbox]{{width:32px;min-height:32px;vertical-align:middle;margin-right:10px}}
 .chk{{display:flex;align-items:center;font-weight:600;margin:12px 0}}
 button{{font-weight:700;margin-top:12px;border:none}}
+#wifi{{background:#6cf;color:#000}}
 #go{{background:#ffd400;color:#000}} #stop{{background:#ff3030;color:#fff}}
 #status{{font-size:22px;font-weight:700;padding:10px;border-radius:8px;background:#222}}
 .ok{{color:#5f5}} .bad{{color:#f55}}
@@ -426,6 +437,7 @@ a{{color:#6cf;font-size:20px}} li{{margin:10px 0}}
 
 <button id="go" type="submit">▶ INICIAR</button>
 <button id="stop" type="button">■ DETENER</button>
+<button id="wifi" type="button">Wi-Fi normal por 5 min</button>
 <div id="err"></div>
 
 <details><summary>Hardware y transporte</summary>
@@ -479,6 +491,11 @@ f.onsubmit=function(e){{e.preventDefault(); $('err').textContent='Iniciando…';
  .then(function(j){{$('err').textContent=j.ok?'':j.error}})
  .catch(function(){{$('err').textContent='Sin conexión con la Pi'}})}};
 $('stop').onclick=function(){{fetch('/api/kill',{{method:'POST'}})}};
+$('wifi').onclick=function(){{
+ if(!confirm('El teléfono se desconectará del portal, la Pi se unirá a su Wi-Fi guardada y el hotspot RPIZero2w-PTAC volverá en 5 minutos. ¿Continuar?'))return;
+ fetch('/api/wifi-normal',{{method:'POST'}}).then(function(r){{return r.json()}})
+ .then(function(j){{$('err').textContent=j.ok?'Hotspot en pausa; vuelve en 5 min.':j.error}})
+ .catch(function(){{}})}};
 var NAMES={{send:'Enviando',receive:'Recibiendo',identify:'Identificando',test:'Prueba'}};
 function poll(){{fetch('/api/state?since='+since).then(function(r){{return r.json()}}).then(function(s){{
  $('host').textContent=s.host+' · '+s.disk_free_mb+' MB libres';
@@ -486,6 +503,7 @@ function poll(){{fetch('/api/state?since='+since).then(function(r){{return r.jso
  if(s.running){{st.innerHTML='<span class="ok">● '+(NAMES[s.command]||s.command)+'</span> · '+s.elapsed+' s'}}
  else if(s.returncode===null){{st.textContent='Listo. Sin operación en curso.'}}
  else{{st.innerHTML='Terminado: <span class="'+(s.returncode===0?'ok">OK':'bad">código '+s.returncode)+'</span>'}}
+ if(s.wifi_normal_until>s.now)st.innerHTML+=' · Hotspot vuelve en '+(s.wifi_normal_until-s.now)+' s';
  if(s.lines.length){{var stick=logEl.scrollTop+logEl.clientHeight>=logEl.scrollHeight-20;
   logEl.textContent+=s.lines.join('\\n')+'\\n';
   if(logEl.textContent.length>200000)logEl.textContent=logEl.textContent.slice(-150000);
@@ -564,7 +582,7 @@ def write_conf(root: Path, passphrase: str) -> None:
 
 def load_conf() -> Optional[Dict[str, str]]:
     """Read the install conf and point ROOT/MAIN/INBOX at the saved repo."""
-    global ROOT, MAIN, INBOX
+    global ROOT, MAIN, INBOX, PASSPHRASE
     try:
         conf = json.loads(CONF_PATH.read_text())
         root, psk = Path(conf["root"]), str(conf.get("passphrase", ""))
@@ -577,7 +595,7 @@ def load_conf() -> Optional[Dict[str, str]]:
         print(f"La ruta guardada {root} ya no es un repositorio PTAC. Ejecute --install de nuevo.",
               file=sys.stderr)
         return None
-    ROOT, MAIN, INBOX = root, root / "main.py", root / "inbox"
+    ROOT, MAIN, INBOX, PASSPHRASE = root, root / "main.py", root / "inbox", psk
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     return {"root": str(root), "passphrase": psk}
@@ -620,6 +638,48 @@ def hotspot_up(passphrase: str = "", tries: int = 3) -> bool:
         print(f"nmcli up falló ({i + 1}/{tries}): {r.stderr.strip()}", file=sys.stderr)
         time.sleep(3)
     return False
+
+
+class WifiPause:
+    """Drop the hotspot for a while so wlan0 can act as a client, then restore it."""
+
+    def __init__(self, restore: Any, run: Any = None, timer: Any = threading.Timer,
+                 clock: Any = time.monotonic, seconds: int = WIFI_NORMAL_SECONDS) -> None:
+        self._restore_fn, self._timer_cls, self._clock, self.seconds = restore, timer, clock, seconds
+        self._run = run or (lambda *a: _nmcli(*a))
+        self._lock = threading.Lock()
+        self._timer: Any = None
+        self.deadline = 0.0  # monotonic
+        self.until = 0       # unix time, for the page
+
+    def pause(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()  # second press: reset, never stack
+            self._run("connection", "modify", CON_NAME, "connection.autoconnect", "no")
+            self._run("connection", "down", CON_NAME)
+            out = self._run("-t", "-f", "NAME,TYPE", "connection", "show").stdout or ""
+            if not any(ln.rsplit(":", 1)[-1] == "802-11-wireless" and ln.rsplit(":", 1)[0] != CON_NAME
+                       for ln in out.splitlines()):
+                print("Aviso: no hay red Wi-Fi guardada; wlan0 queda inactiva "
+                      f"{self.seconds // 60} min y luego vuelve el hotspot.", file=sys.stderr)
+            self.deadline, self.until = self._clock() + self.seconds, int(time.time()) + self.seconds
+            self._timer = t = self._timer_cls(self.seconds, lambda: self._fire(t))
+            t.daemon = True
+            t.start()
+
+    def _fire(self, t: Any) -> None:
+        with self._lock:
+            if self._timer is not t:
+                return
+            self._timer, self.deadline, self.until = None, 0.0, 0
+        self._restore_fn()  # outside the lock: hotspot_up can take ~10 s
+
+    def active_until(self) -> int:
+        return self.until if self._timer is not None else 0
+
+
+WIFI = WifiPause(lambda: hotspot_up(PASSPHRASE or ""))
 
 
 # ── install / uninstall ──────────────────────────────────────────────────────

@@ -79,3 +79,60 @@ def test_passphrase_rule():
     assert portal.parse_passphrase("ochochars") == "ochochars"
     with pytest.raises(ValueError):
         portal.parse_passphrase("short")
+
+
+class _FakeTimer:
+    def __init__(self, interval, fn):
+        self.interval, self.fn, self.cancelled = interval, fn, False
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+
+def _wifi(monkeypatch, restore_psk=""):
+    import subprocess
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+    monkeypatch.setattr(portal, "_nmcli", fake)
+    monkeypatch.setattr(portal.shutil, "which", lambda _: "/usr/bin/nmcli")
+    clock = [1000.0]
+    w = portal.WifiPause(lambda: portal.hotspot_up(restore_psk), timer=_FakeTimer,
+                         clock=lambda: clock[0])
+    return w, calls, clock
+
+
+def test_wifi_pause_twice_single_deadline(monkeypatch):
+    w, calls, clock = _wifi(monkeypatch)
+    w.pause()
+    assert ("connection", "modify", "ptac-hotspot", "connection.autoconnect", "no") in calls
+    assert ("connection", "down", "ptac-hotspot") in calls
+    first = w._timer
+    clock[0] += 100
+    w.pause()
+    assert first.cancelled and w._timer is not first
+    assert w.deadline == 1100.0 + 300 and w.active_until() > 0
+
+
+def test_wifi_restore_open_and_wpa(monkeypatch):
+    for psk in ("", "ochochars"):
+        w, calls, _ = _wifi(monkeypatch, psk)
+        w.pause()
+        calls.clear()
+        w._timer.fn()
+        assert w.active_until() == 0
+        assert all(isinstance(c, tuple) and all(isinstance(a, str) for a in c) for c in calls)
+        assert ("connection", "up", "ptac-hotspot") == calls[-1]
+        assert ("connection", "modify", "ptac-hotspot", "connection.autoconnect", "yes",
+                "connection.autoconnect-priority", "100") == calls[-2][:7]
+        if psk:
+            assert ("connection", "modify", "ptac-hotspot", "wifi-sec.key-mgmt", "wpa-psk",
+                    "wifi-sec.psk", psk) in calls
+        else:
+            assert ("connection", "modify", "ptac-hotspot", "remove",
+                    "802-11-wireless-security") in calls
