@@ -12,7 +12,7 @@ Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`)
 ┌──────────────┬──────────────┬──────────────┬────────────────────────┬──────────────┐
 │ Preamble     │ Sync Word    │ Length Byte  │ Link Layer Payload     │ Hardware CRC │
 │ (4 Bytes)    │ (2 Bytes)    │ (1 Byte)     │ (Variable <= 243 B)    │ (2 Bytes)    │
-│ 0xAA 0xAA... │ 0xD3 0x91    │ N Bytes      │ FEC Data (plaintext)   │ CC1101 HW    │
+│ 0xAA 0xAA... │ 0xD3 0x91    │ N (<= 243)   │ FEC Data (plaintext)   │ CC1101 HW    │
 └──────────────┴──────────────┴──────────────┴────────────────────────┴──────────────┘
 ```
 
@@ -94,9 +94,9 @@ Firmware **v0.7.0** uses a **binary** command protocol over serial at **921600 8
 | `WAKE` | `0x08` | — | `OK` `WAKE` | Wakes radio from sleep state (recalibrates). |
 | `VER` | `0x09` | — | `OK` `0.7.0` | Queries firmware version string. |
 | `MORSE` | `0x0A` | ASCII text | `OK` `MORSE` / `ERR` | Transmits CW station identification in Morse code (default 20 wpm). |
-| `REPL` | `0x0B` | — | (drops to MicroPython `>>>`) | Lets `mpremote`/`flash.sh` copy files; restores Ctrl-C handling on exit. |
+| `REPL` | `0x0B` | — | `OK` `REPL` (then drops to MicroPython `>>>`) | Lets `mpremote`/`flash.sh` copy files; restores Ctrl-C handling on exit. |
 | `RXINFO` | `0x0C` | — | `OK` `RXINFO rssi_raw=… lqi=… crc_ok=… freqest=… foff_hz=…` | Quality of the last packet heard (RSSI, LQI, CRC, FREQEST @ 1587 Hz/LSB). |
-| `FREQOFF` | `0x0D` | `offset:1 signed` [`save:1`] | `OK` `FREQOFF v (Hz)` / `ERR` | Static carrier correction written to `FSCTRL0`; `save=1` persists it to `freqoff.txt` and it is re-applied after every `INIT`. |
+| `FREQOFF` | `0x0D` | `offset:1 signed` [`save:1`] | `OK` `FREQOFF v (N Hz)` [` saved`] / `ERR` | Static carrier correction written to `FSCTRL0`; `save=1` persists it to `freqoff.txt` and it is re-applied after every `INIT`. |
 | `ECHO` | `0x0E` | raw bytes | `OK` payload verbatim | Host↔Pico link BER test. |
 
 **CMD_TX pipelining (v0.7.0).** Replies come back strictly in command order, so the host (`PicoCC1101Radio`, enabled on firmware ≥ 0.7.0) writes frame N+1 — or the `CMD_RX` of a block-ACK turnaround — before reading frame N's `OK`, with at most one reply owed. The next frame waits in the Pico's USB buffer when the radio frees up, taking the host↔Pico round trip off the per-frame path. The firmware finishes a pending TX before any command that touches the radio, so there is still exactly one packet on the air and none is cut short. A failure of frame N surfaces on the next call, after the usual `INIT` recovery. The RF frame format is unchanged.
