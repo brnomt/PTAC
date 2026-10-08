@@ -6,7 +6,8 @@ PTAC portal — web wrapper of the Tkinter launcher for a phone on the Pi hotspo
     python3 tools/ptac_portal.py              # serve on 0.0.0.0:8080
     python3 tools/ptac_portal.py --boot       # hotspot up, then serve (systemd)
     python3 tools/ptac_portal.py --hotspot    # only bring the AP up
-    sudo python3 tools/ptac_portal.py --install
+    sudo python3 tools/ptac_portal.py --install    # Pi Zero 2 W only; asks repo path + Wi-Fi key
+    sudo python3 tools/ptac_portal.py --uninstall
 
 The form is validated by ``ptac.gui.normalize`` and the transfer runs as the
 existing CLI (``python3 main.py ...``) in a child process, one job at a time.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import getpass
 import html
 import json
 import os
@@ -42,6 +44,8 @@ MAIN = ROOT / "main.py"
 INBOX = ROOT / "inbox"
 UNIT_TEMPLATE = Path(__file__).resolve().parent / "ptac-portal.service"
 UNIT_PATH = Path("/etc/systemd/system/ptac-portal.service")
+CONF_PATH = Path("/etc/ptac-portal.conf")
+MODEL_PATH = Path("/proc/device-tree/model")
 SSID = "RPIZero2w-PTAC"
 CON_NAME = "ptac-hotspot"
 AP_ADDR = "192.168.4.1/24"
@@ -501,13 +505,91 @@ poll();
 """
 
 
+# ── board / conf / prompts ───────────────────────────────────────────────────
+def is_pi_zero_2w(model_path: Any = MODEL_PATH) -> bool:
+    try:
+        model = Path(model_path).read_bytes().replace(b"\0", b"").decode("utf-8", "replace")
+    except OSError:
+        return False
+    return "Raspberry Pi Zero 2" in model
+
+
+def require_pi() -> bool:
+    if is_pi_zero_2w():
+        return True
+    print("Este portal solo funciona en una Raspberry Pi Zero 2 W.", file=sys.stderr)
+    return False
+
+
+def parse_passphrase(s: str) -> str:
+    """"" = red abierta; otra cosa debe ser WPA-PSK válida (8-63). Raises ValueError."""
+    if s and not 8 <= len(s) <= 63:
+        raise ValueError("La clave debe tener entre 8 y 63 caracteres (o vacía para red abierta).")
+    return s
+
+
+def is_ptac_repo(path: Path) -> bool:
+    return (path / "main.py").is_file() and (path / "ptac" / "gui.py").is_file()
+
+
+def ask_root() -> Path:
+    here = Path(__file__).resolve().parent.parent
+    default = str(here) if (here / "main.py").is_file() else ""
+    while True:
+        raw = input(f"Ruta del repositorio PTAC [{default}]: " if default
+                    else "Ruta del repositorio PTAC: ").strip() or default
+        path = Path(raw).expanduser().resolve() if raw else None
+        if path and is_ptac_repo(path) and (path / "tools" / "ptac_portal.py").is_file():
+            return path
+        print("Ruta inválida: debe contener main.py, ptac/gui.py y tools/ptac_portal.py.")
+
+
+def ask_passphrase() -> str:
+    while True:
+        try:
+            return parse_passphrase(getpass.getpass(
+                "Clave Wi-Fi del hotspot (Enter = red abierta, mínimo 8 caracteres): "))
+        except ValueError as exc:
+            print(exc)
+
+
+def write_conf(root: Path, passphrase: str) -> None:
+    tmp = CONF_PATH.with_name(CONF_PATH.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"root": str(root), "passphrase": passphrase}, fh)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONF_PATH)
+
+
+def load_conf() -> Optional[Dict[str, str]]:
+    """Read the install conf and point ROOT/MAIN/INBOX at the saved repo."""
+    global ROOT, MAIN, INBOX
+    try:
+        conf = json.loads(CONF_PATH.read_text())
+        root, psk = Path(conf["root"]), str(conf.get("passphrase", ""))
+        parse_passphrase(psk)
+    except (OSError, ValueError, KeyError, TypeError):
+        print(f"Falta o está dañado {CONF_PATH}. Ejecute: "
+              "sudo python3 tools/ptac_portal.py --install", file=sys.stderr)
+        return None
+    if not is_ptac_repo(root):
+        print(f"La ruta guardada {root} ya no es un repositorio PTAC. Ejecute --install de nuevo.",
+              file=sys.stderr)
+        return None
+    ROOT, MAIN, INBOX = root, root / "main.py", root / "inbox"
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    return {"root": str(root), "passphrase": psk}
+
+
 # ── hotspot (NetworkManager) ─────────────────────────────────────────────────
 def _nmcli(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["nmcli", *args], capture_output=True, text=True)
 
 
-def hotspot_up(tries: int = 3) -> bool:
-    """Create/refresh the open AP profile and activate it. Idempotent."""
+def hotspot_up(passphrase: str = "", tries: int = 3) -> bool:
+    """Create/refresh the AP profile (open or WPA-PSK) and activate it. Idempotent."""
     if not shutil.which("nmcli"):
         print("nmcli no encontrado: se omite el hotspot.", file=sys.stderr)
         return False
@@ -518,9 +600,13 @@ def hotspot_up(tries: int = 3) -> bool:
         if r.returncode != 0:
             print(f"nmcli add falló: {r.stderr.strip()}", file=sys.stderr)
             return False
-    # Open AP with no password is intentional: field operators join from any phone.
-    # In NetworkManager "open" means no wifi-sec setting (key-mgmt none would be WEP).
-    _nmcli("connection", "modify", CON_NAME, "remove", "802-11-wireless-security")
+    # Empty passphrase = open AP: in NetworkManager that means no wifi-sec setting
+    # (key-mgmt none would be WEP). Otherwise WPA-PSK; secret goes as an argv element.
+    if passphrase:
+        _nmcli("connection", "modify", CON_NAME,
+               "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", passphrase)
+    else:
+        _nmcli("connection", "modify", CON_NAME, "remove", "802-11-wireless-security")
     _nmcli("connection", "modify", CON_NAME,
            "connection.autoconnect", "yes", "connection.autoconnect-priority", "100",
            "802-11-wireless.ssid", SSID, "802-11-wireless.mode", "ap",
@@ -536,29 +622,64 @@ def hotspot_up(tries: int = 3) -> bool:
     return False
 
 
-# ── install ──────────────────────────────────────────────────────────────────
+# ── install / uninstall ──────────────────────────────────────────────────────
 def install(port: int) -> int:
     if os.geteuid() != 0:
         print("--install requiere root: sudo python3 tools/ptac_portal.py --install", file=sys.stderr)
         return 1
+    try:
+        root = ask_root()
+        passphrase = ask_passphrase()
+    except (EOFError, KeyboardInterrupt):
+        print("\nInstalación cancelada.", file=sys.stderr)
+        return 1
     unit = (UNIT_TEMPLATE.read_text()
-            .replace("@ROOT@", str(ROOT))
+            .replace("@ROOT@", str(root))
             .replace("@PYTHON@", sys.executable)
             .replace("@PORT@", str(port)))
     UNIT_PATH.write_text(unit)
+    write_conf(root, passphrase)
     subprocess.run(["hostnamectl", "set-hostname", "ptac"], check=False)
     hosts = Path("/etc/hosts")
     text = hosts.read_text()
-    new, n = re.subn(r"(?m)^127\.0\.1\.1\s.*$", "127.0.1.1\tptac", text)
-    hosts.write_text(new if n else text.rstrip("\n") + "\n127.0.1.1\tptac\n")
+    kept = [ln for ln in text.splitlines() if not re.match(r"127\.0\.1\.1\s", ln)]
+    hosts.write_text("\n".join(kept + ["127.0.1.1\tptac"]) + "\n")  # exactly one line
     if subprocess.run(["systemctl", "is-enabled", "avahi-daemon"],
                       capture_output=True).returncode != 0:
         print("Aviso: avahi-daemon no está habilitado; ptac.local no resolverá (usar la IP).")
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "enable", "--now", "ptac-portal.service"], check=True)
-    print(f"Instalado {UNIT_PATH}.\n"
-          f"Wi-Fi: {SSID} (abierta)\n"
+    subprocess.run(["systemctl", "enable", "ptac-portal.service"], check=True)
+    subprocess.run(["systemctl", "restart", "ptac-portal.service"], check=True)  # re-read conf
+    print(f"Instalado {UNIT_PATH} y {CONF_PATH}.\n"
+          f"Repo:  {root}\n"
+          f"Wi-Fi: {SSID} ({'WPA-PSK' if passphrase else 'abierta'})\n"
           f"URL:   http://{AP_ADDR.split('/')[0]}:{port}  ·  http://ptac.local:{port}")
+    return 0
+
+
+def uninstall() -> int:
+    if os.geteuid() != 0:
+        print("--uninstall requiere root: sudo python3 tools/ptac_portal.py --uninstall",
+              file=sys.stderr)
+        return 1
+    removed: List[str] = []
+    subprocess.run(["systemctl", "disable", "--now", "ptac-portal.service"],
+                   capture_output=True)  # rc != 0 when already absent: fine
+    if UNIT_PATH.exists():
+        UNIT_PATH.unlink()
+        removed.append(str(UNIT_PATH))
+    subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
+    if shutil.which("nmcli") and _nmcli("connection", "show", CON_NAME).returncode == 0:
+        if _nmcli("connection", "delete", CON_NAME).returncode == 0:
+            removed.append(f"conexión NetworkManager {CON_NAME}")
+    if CONF_PATH.exists():
+        CONF_PATH.unlink()
+        removed.append(str(CONF_PATH))
+    if removed:
+        print("Eliminado:\n  " + "\n  ".join(removed))
+    else:
+        print("Nada que eliminar: ya estaba desinstalado.")
+    print("No se tocó el repositorio PTAC ni el nombre de host.")
     return 0
 
 
@@ -586,13 +707,21 @@ def main() -> int:
     g.add_argument("--boot", action="store_true", help="levantar hotspot y servir (systemd)")
     g.add_argument("--hotspot", action="store_true", help="solo levantar el hotspot")
     g.add_argument("--install", action="store_true", help="instalar y habilitar el servicio (sudo)")
+    g.add_argument("--uninstall", action="store_true", help="quitar servicio, hotspot y conf (sudo)")
     a = ap.parse_args()
+    if not require_pi():
+        return 1
     if a.install:
         return install(a.port)
-    if a.hotspot:
-        return 0 if hotspot_up() else 1
-    if a.boot:
-        hotspot_up()  # portal still useful over Ethernet/USB if the AP fails
+    if a.uninstall:
+        return uninstall()
+    if a.hotspot or a.boot:
+        conf = load_conf()  # never prompts: systemd has no TTY
+        if conf is None:
+            return 1
+        if a.hotspot:
+            return 0 if hotspot_up(conf["passphrase"]) else 1
+        hotspot_up(conf["passphrase"])  # portal still useful over Ethernet/USB if the AP fails
     return serve(a.host, a.port)
 
 

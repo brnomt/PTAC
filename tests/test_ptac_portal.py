@@ -60,3 +60,22 @@ def test_multipart_binary():
     fields, files = portal.parse_multipart("multipart/form-data; boundary=BND", body)
     assert fields == {"command": "send"}
     assert files == {"upload": ("m.pdf", data)}
+
+
+def test_is_pi_zero_2w():
+    def model(data):
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(data)
+            f.flush()
+            return portal.is_pi_zero_2w(f.name)
+    assert model(b"Raspberry Pi Zero 2 W Rev 1.1\0")
+    assert not model(b"Raspberry Pi 4 Model B Rev 1.4\0")
+    assert not portal.is_pi_zero_2w("/nonexistent/model")
+
+
+def test_passphrase_rule():
+    import pytest
+    assert portal.parse_passphrase("") == ""
+    assert portal.parse_passphrase("ochochars") == "ochochars"
+    with pytest.raises(ValueError):
+        portal.parse_passphrase("short")
