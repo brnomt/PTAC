@@ -2,7 +2,7 @@
 
 Welcome to the technical documentation of the **Protocolo de Transmisión de Archivos Críticos (PTAC)**.
 
-PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 297 tests + 9-scenario E2E; lab RF ≈14–15 kbps (2026-09-23). Disaster coordination is motivation / future work.
+PTAC is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer protocol on a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm). The primary object of development and evaluation is the protocol; the selected hardware is the experimental platform. Field antenna/propagation characterization and industrial certification are future work. Evidence: 308 tests + 9-scenario E2E; lab RF **35–38 kbps of payload** on air (90.7–90.7–98.6 kbps effective with LZ4 2.6×, FER 1.4 %; 2026-10-26), 14–15 kbps with per-frame ACK (2026-09-23). Disaster coordination is motivation / future work.
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 | **Flow Control** | Selective-Repeat ARQ · Window size 16 · Adaptive EWMA timeout | [`protocol/transport_layer_arq.md`](protocol/transport_layer_arq.md) |
 | **Integrity & Security** | SHA-256 end-to-end · Optional HMAC-SHA256/64 · Zero encryption | [`protocol/application_layer.md`](protocol/application_layer.md) |
 | **Hardware BOM** | Radio stack &lt; USD 30; nodo completo &lt; USD 60 (Pi Zero 2W + Pico + CC1101 + SD/alimentación) | [`hardware/bom_and_wiring.md`](hardware/bom_and_wiring.md) |
-| **Effective Net Throughput** | **Measured over the air 2026-09-23: 14.9 kbps** end-to-end (200 KB incompressible, 1452 frames, 0 retransmissions, SHA-256 verified). ~4% of the 250 kbps channel: per-byte USB-CDC framing + half-duplex ACK round trip | [`BITACORA_2026-09-23_bringup_RF.md`](bitacora/BITACORA_2026-09-23_bringup_RF.md) · [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
+| **Effective Net Throughput** | **Measured over the air 2026-10-26: 35–38 kbps of payload** (2044 chunks × 162 B in 71.08 s, FER 1.40 %, PDR 98.6 %, 24 NACK repairs, SHA-256 verified); **90.7–90.7–98.6 kbps effective** on an 858 KB HTML because LZ4 compressed it 2.60×. Frame rate 29.2 fps ⇒ 57.9 kbps of raw airtime = 23 % of the 250 kbps channel | [`BITACORA_2026-10-26_geometria_y_throughput.md`](bitacora/BITACORA_2026-10-26_geometria_y_throughput.md) · [`engineering/benchmarks_and_metrics.md`](engineering/benchmarks_and_metrics.md) |
 | **Per-board RF calibration** | **Required.** The modules' crystals disagree by tens of kHz, which at 250 kbps flips bits wholesale while RSSI still reads -55 dBm. `tools/freq_calibrate.py`, persisted on the board | [`BITACORA_2026-09-23_bringup_RF.md`](bitacora/BITACORA_2026-09-23_bringup_RF.md) |
 | **Legal Compliance** | Lab: RE 1985/2017 SRD. Amateur encoding ban: DS 523/2006. Ley 18.168 Art. 36 = **sanctions** | [`engineering/compliance_and_legal.md`](engineering/compliance_and_legal.md) |
 | **Academic Bibliography** | Complete APA 7th Edition citations (Legal, FEC, ARQ, Crypto, Systems) | [`references.md`](references.md) |

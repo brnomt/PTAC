@@ -11,7 +11,7 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 ### Prioritized Quality Attributes
 1. **Integrity (Priority: Critical):** Guarantee 100% bit-exact correctness of transmitted files.
 2. **Robustness / Fault Tolerance (Priority: High):** Tolerate burst noise, fading, and packet loss in degraded sub-GHz channels.
-3. **Performance (Priority: Medium):** Lab transfers within hardware constraints. ~20-25 kbps was the **hex@115200** estimate; firmware 0.6.0 is binary @ 921600. Lab RF (2026-09-23) measured ≈14–15 kbps (≈14,9 kbps @ 200 KB).
+3. **Performance (Priority: Medium):** Lab transfers within hardware constraints. ~20-25 kbps was the **hex@115200** estimate; firmware 0.6.0 is binary @ 921600. Lab RF measured ≈14–15 kbps with per-frame ACK (2026-09-23, ≈14,9 kbps @ 200 KB) and 35–38 kbps of payload with block ACK (2026-10-26).
 
 ---
 
@@ -25,7 +25,7 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 ### Sensitivity Point SP2: UART Bridge (hex historical → binary current)
 - **Configuration:** Pi Zero 2W $\leftrightarrow$ RP2040 **binary** UART at **921600** bps (firmware v0.6.0). The ASCII-hex @ 115200 path is obsolete.
 - **Trade-Off (T2: Robustness vs. Wire Throughput):**
-  ASCII hex encoding doubles the byte count transmitted across UART ($\sim 43$ ms per 245-byte frame in each direction), was the primary bottleneck ($\sim 20-25$ kbps vs $\sim 140$ kbps RF ceiling). With binary @ 921600 that UART tax is gone; lab RF (2026-09-23) measured ≈14–15 kbps — bottleneck is airtime/TDD, not UART.
+  ASCII hex encoding doubles the byte count transmitted across UART ($\sim 43$ ms per 245-byte frame in each direction), was the primary bottleneck ($\sim 20-25$ kbps vs $\sim 140$ kbps RF ceiling). With binary @ 921600 that UART tax is gone; lab RF measured ≈14–15 kbps (2026-09-23) and 35–38 kbps of payload (2026-10-26) — bottleneck is airtime/TDD, not UART.
 
 ### Sensitivity Point SP3: Plaintext Payload with Cryptographic Signatures
 - **Configuration:** Plaintext payload + SHA-256 hash + optional HMAC-SHA256/64 tag.
@@ -43,4 +43,4 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 | **INT-03** | Up to 31 byte errors per block | High RF interference | RS decoder corrects all 31 bytes via Berlekamp-Massey. | 100% block recovery ($t \le 31$). |
 | **ROB-01** | 5% random packet loss | Degraded RF channel | Selective-Repeat ARQ retransmits only lost frames. | 100% file reassembly; $\le 5$ retries/pkt. |
 | **ROB-02** | Intermittent channel latency | Mobile tactical link | EWMA timeout dynamically adjusts RTO ($SRTT + 4\cdot RTTVAR$). | Spurious timeouts $< 1\%$. |
-| **PERF-01** | 1 MB compressed file TX | Lab loopback / RF link | File transferred and verified; lab reference ≈14–15 kbps net. | Hash match 100%; use measured lab kbps (≈14–15), not hex 20–25. |
+| **PERF-01** | 1 MB compressed file TX | Lab loopback / RF link | File transferred and verified; lab reference 35–38 kbps of payload (2026-10-26). | Hash match 100%; cite payload, and the compression ratio next to any effective file rate; never hex 20–25. |

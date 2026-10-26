@@ -14,7 +14,7 @@
 
 **PTAC** (Protocolo de Transmisión de Archivos Críticos) es una **PoC experimental funcional** de un **sistema embebido hardware-software**: protocolo de 4 capas + plataforma de hardware base (Pi Zero 2W, Pico, CC1101), con validación RF de laboratorio (≤100 m a 0 dBm), para Ingeniería en Computación e Informática, UNAB (entrega **noviembre / principios de diciembre 2026**).
 
-> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: 297 tests (pytest `tests/`) + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
+> **Naturaleza del proyecto (encuadre para la defensa).** PTAC es una **PoC experimental funcional**, no un producto de campo ni un radio operacional desplegado. El **objeto principal** de desarrollo y evaluación es el protocolo (arquitectura, integridad, trazabilidad, comportamiento); el hardware es la **plataforma experimental** sobre la que se implementa y valida. Evidencia: 308 tests (pytest `tests/`) + E2E 9 escenarios en loopback; bitácora RF 2026-09-23 (throughput ≈**14–15 kbps**, SHA-256 OK). Alcance de campo y campañas sistemáticas FER/PDR siguen abiertos — no son garantías de producto. Carril legal experimental: §Marco Normativo y `compliance/04-PERMISO-EXPERIMENTAL-SUBTEL.md`.
 
 La coordinación en catástrofes es la **motivación y el trabajo futuro**, no el producto de esta entrega. No se atribuyen a PTAC resultados de rescate ni eficacia institucional.
 
@@ -38,7 +38,7 @@ En Chile —uno de los países más sísmicos del mundo— terremotos, tsunamis,
 | Radio de voz | ✅ | ❌ (solo audio) | Bajo |
 | LoRa (SF12 ~300 bps / SF7 ~5.5 kbps; sí puede enviar archivos) | ✅ | ❌ (muy lento) | Bajo |
 | Meshtastic | ✅ | ❌ (solo texto corto) | Bajo |
-| **PTAC (lab ≤100 m)** | ✅ | ✅ (SHA-256 match o descarte; throughput lab ≈14–15 kbps, ver §Métricas) | **< USD 60/nodo** |
+| **PTAC (lab ≤100 m)** | ✅ | ✅ (SHA-256 match o descarte; throughput lab 35–38 kbps de payload (98,6 efectivos con LZ4 2,6×), ver §Métricas) | **< USD 60/nodo** |
 
 ### Consecuencias sin PTAC
 - Aislamiento operativo entre Bomberos, Carabineros, SAR y SENAPRED
@@ -748,29 +748,30 @@ Postura de **campo / radioaficionado** (DS 523/2006). En **laboratorio** PTAC op
 | Raw bitrate (aire) | 250 kbps |
 | Eficiencia de enlace (162 B payload / 243 B por cable) | 66.7% |
 | UART actual | **Binario @ 921600** (firmware 0.7.0); ya no hay overhead hex ASCII |
-| Throughput lab RF (2026-09-23) | **≈14–15 kbps** — transferencias aire con SHA-256 OK (20 KB ≈14,4; 200 KB ≈14,9) |
+| Throughput lab RF (2026-10-26) | **35–38 kbps de payload** en aire (90,7–90,7–98,6 kbps efectivos con LZ4 2,6×; FER 1,2–1,4 %, PDR 98,5–98,7 %; SHA-256 OK) |
+| Throughput lab RF (2026-09-23, histórico) | **≈14–15 kbps** — transferencias aire con SHA-256 OK (20 KB ≈14,4; 200 KB ≈14,9), ACK por trama |
 | Throughput hex@115200 (histórico) | **~20-25 kbps** — estimación **obsoleta**; reemplazada por medición lab |
 | Throughput efectivo estimado (canal degradado) | **~10-20 kbps** (estimación) |
 
-> El UART ya no es el cuello (firmware **0.7.0** binario @ 921600). En laboratorio (2026-09-23) se midió **≈14–15 kbps** netos en aire con SHA-256 OK; el techo teórico de aire es ~167 kbps (66.7% de 250 kbps). Las cifras ~20–25 kbps **preciaban hex @ 115200** y están obsoletas. Campañas sistemáticas de FER/PDR/alcance siguen abiertas.
+> El UART ya no es el cuello (firmware **0.7.0** binario @ 921600). El techo teórico de aire es ~167 kbps de payload (66,7 % de 250 kbps). Medido en laboratorio: **35–38 kbps de payload** el 2026-10-26 (2044 chunks de 162 B en 71,08 s, FER 1,40 %, PDR 98,6 %; 57,9 kbps de aire bruto = 23 % del canal) y 14–15 kbps el 2026-09-23 con ACK por trama. Las cifras ~20–25 kbps **preciaban hex @ 115200** y están obsoletas. **Ojo con la métrica:** `throughput_bps` divide bytes del archivo original por el tiempo, así que incluye la ganancia de LZ4 (2,6× en ese HTML: 90,7–90,7–98,6 kbps efectivos); para comparar enlaces se cita el payload. Campañas sistemáticas de FER/PDR/alcance siguen abiertas.
 
 ### Tiempo estimado de transmisión
 
-| Tamaño de archivo | LZ4 (30%) | Tiempo estimado @ ≈14,5 kbps (ritmo lab medido; estimación) |
+| Tamaño de archivo | LZ4 (30%) | Tiempo estimado @ ≈35–38 kbps de payload (ritmo lab medido 2026-10-26; estimación) |
 |---|---|---|
-| 500 KB | 350 KB | ~3.3 minutos |
-| 1 MB | 700 KB | ~6.6 minutos |
-| 2 MB | 1.4 MB | ~13 minutos |
-| 5 MB | 3.5 MB | ~34 minutos |
-| 7.5 MB | 5.25 MB | ~51 minutos |
+| 500 KB | 350 KB | ~1.3 minutos |
+| 1 MB | 700 KB | ~2.5 minutos |
+| 2 MB | 1.4 MB | ~5 minutos |
+| 5 MB | 3.5 MB | ~12.5 minutos |
+| 7.5 MB | 5.25 MB | ~18.8 minutos |
 
 ### Comparativa de throughput
 
 | Tecnología | Throughput efectivo | PTAC es... |
 |---|---|---|
-| LoRa (SF12) | ~300 bps (sí puede enviar archivos, muy lento) | ~48× más rápido (vs ≈14,5 kbps medidos en lab) |
-| LoRa (SF7) | **~5.5 kbps** (LoRa **sí** envía archivos a SF7) | ~2.6× más rápido (misma base medida) |
-| Meshtastic | ~1-3 kbps | **~5-15× más rápido** (misma base medida) |
+| LoRa (SF12) | ~300 bps (sí puede enviar archivos, muy lento) | ~124× más rápido (vs 35–38 kbps de payload medidos en lab) |
+| LoRa (SF7) | **~5.5 kbps** (LoRa **sí** envía archivos a SF7) | ~6.8× más rápido (misma base medida) |
+| Meshtastic | ~1-3 kbps | **~12–37× más rápido** (misma base medida) |
 
 ### Métricas de calidad objetivo
 
@@ -788,7 +789,7 @@ Sobre el papel, el código RS(240,178) puede aportar del orden de **~6 dB** de g
 - Aumentar el alcance en ~2× (en espacio libre, ~6 dB por duplicación de distancia; **estimación**), **o**
 - Tolerar mayor interferencia manteniendo la misma BER (cualitativo)
 
-Lo medido en laboratorio es el comportamiento del pipeline completo (FER simulada y throughput ≈14–15 kbps en aire); las campañas FER/PDR que permitirían cuantificar la ganancia real siguen abiertas.
+Lo medido en laboratorio es el comportamiento del pipeline completo (FER simulada y throughput de 35–38 kbps de payload en aire, 2026-10-26); las campañas FER/PDR que permitirían cuantificar la ganancia real siguen abiertas.
 
 ---
 
@@ -844,7 +845,7 @@ Cada capa del protocolo se desarrolla, prueba unitariamente y valida **antes** d
 
 ### Áreas sin riesgo (Non-Risks)
 
-- **NR1 — Modularidad:** Las 4 capas son módulos independientes (desacoplados por convención de imports) y la ABC `CC1101RadioBase` permite sustituir el radio por loopback: testing aislado por capa. La suite `tests/` (297 tests) lo confirma.
+- **NR1 — Modularidad:** Las 4 capas son módulos independientes (desacoplados por convención de imports) y la ABC `CC1101RadioBase` permite sustituir el radio por loopback: testing aislado por capa. La suite `tests/` (308 tests) lo confirma.
 - **NR2 — Componentes COTS:** Raspberry Pi, RP2040 y CC1101 tienen documentación extensa, comunidades activas y cadenas de suministro estables.
 - **NR3 — Defensa en profundidad:** CRC-16 (in-FEC) → RS(240,178) → CRC HW del CC1101 (opcional en radio) → SHA-256 end-to-end. Incluso si un mecanismo falla, los demás protegen.
 
@@ -909,7 +910,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 | Interleaving intra-codeword (BUG-39) | Sin protección real contra ráfagas largas hoy; requiere interleaving multi-codeword (v2.0) |
 | FILE_ACK vs SHA-256 (BUG-38) | **Corregido en el path de aplicación:** FILE_ACK se envía solo si el hash coincide; si no, el archivo se descarta y el TX no registra éxito. El ARQ unitario (`defer_file_ack=False`) sigue ACKeando a nivel transporte. |
 | Timeout del RX (BUG-36) | **Corregido:** `--timeout` acota la sesión completa (handshake + fase de datos). El presupuesto de no-progreso de la fase DATA se deriva del deadline restante al recibirse el FILE_META (antes: 500 s fijos aunque se configurara `--timeout 300`). |
-| Throughput lab | **≈14–15 kbps** (bitácora 2026-09-23). Hex ~20–25 kbps obsoleto. Cuello: aire/TDD. |
+| Throughput lab | **35–38 kbps de payload** (bitácora 2026-10-26; 90,7–90,7–98,6 kbps efectivos con LZ4 2,6×). Histórico 14–15 kbps (2026-09-23). Hex ~20–25 kbps obsoleto. Cuello: aire/TDD. |
 | Alcance de esta entrega | **Lab ≤100 m a 0 dBm.** Varios km LOS y radio SENAPRED de campo son trabajo futuro. |
 
 ### Trabajo futuro
@@ -923,7 +924,7 @@ invisibles. Las afirmaciones de robustez multi-nodo deben validarse con
 - **v2.0:** Migración a banda 868 MHz (sin requisito de licencia en Chile)
 - **v2.0:** FEC convolucional por hardware del CC1101 como capa adicional
 - **v2.0:** Interleaving multi-codeword para protección real contra ráfagas (BUG-39) — **análisis de viabilidad D=4 documentado** en [`docs/protocol/future_multicodeword_interleaving.md`](docs/protocol/future_multicodeword_interleaving.md): barato en CPU/RAM, pero con modo de falla adverso ante fading severo (1 paquete perdido corrompe los 4 codewords del bloque); diferido hasta medir el perfil de error del canal
-- **Hecho (firmware 0.7.0):** UART binario @ 921600 (sin hex). Lab RF midió ≈14–15 kbps (2026-09-23); quedan campañas FER/PDR/alcance
+- **Hecho (firmware 0.7.0):** UART binario @ 921600 (sin hex). Lab RF midió 35–38 kbps de payload (2026-10-26; 14–15 kbps el 2026-09-23); quedan campañas FER/PDR/alcance
 - **Futuro:** Soporte para broadcast (1 TX → múltiples RX simultáneos)
 - **Futuro:** Compresión con pérdida controlada para imágenes
 - **Futuro:** Modo "batería baja" con reducción de potencia y velocidad
@@ -944,7 +945,7 @@ Código de bajo nivel que se ejecuta en el Raspberry Pi Pico (MicroPython, **0.7
 
 ### `tests/` — Pruebas automatizadas
 
-Pruebas unitarias, de integración y end-to-end usando Pytest (297 tests en `tests/test_ptac.py`, `test_firmware_framing.py`, `test_firmware_streaming.py`, `test_gui.py`, `test_rx_quality.py`, `test_telemetry.py`, `test_ui_progress.py`; la suite E2E de 9 escenarios es `tests/test_e2e.py`).
+Pruebas unitarias, de integración y end-to-end usando Pytest (308 tests en `tests/test_ptac.py`, `test_firmware_framing.py`, `test_firmware_streaming.py`, `test_gui.py`, `test_rx_quality.py`, `test_telemetry.py`, `test_ui_progress.py`; la suite E2E de 9 escenarios es `tests/test_e2e.py`).
 
 ### `main.py` — CLI y front-ends
 

@@ -60,7 +60,7 @@ The thesis should follow this standard engineering structure:
 - Modulation: 2-GFSK
 - Rate: 250 kbps raw
 - Power: 0 dBm ≈ 1 mW (laboratory mode under SRD regime, SUBTEL RE 1985/2017 — limit is 10 mW in 433.05–434.79 MHz, so PTAC runs ~10× below the legal cap; **no** amateur license required for lab. The Aspirant license CD3ILE is only relevant to future field tests, not the lab SRD phase.)
-- Effective throughput: lab RF 2026-09-23 measured ≈14–15 kbps (SHA-256 OK). Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.7.0 binary @ 921600; bottleneck is air/TDD.
+- Effective throughput: lab RF 2026-10-26 sustained 35–38 kbps of payload (90.7–98.6 kbps effective file rate with LZ4 2.6×; FER 1.2–1.4 %, PDR 98.5–98.7 %) — one run, 162 B chunks, SHA-256 OK. 2026-09-23 measured ≈14–15 kbps with per-frame ACK. Hex UART ~20-25 kbps estimates are obsolete. Firmware 0.7.0 binary @ 921600; bottleneck is air/TDD. NOTE: `throughput_bps` divides original bytes by time, so it includes the LZ4 gain.
 
 ## Link Layer
 
