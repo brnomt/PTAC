@@ -431,3 +431,65 @@ class BlockAckTest(unittest.TestCase):
         arq._outstanding.clear()  # block ACKed
         arq._send_base = 8
         self.assertFalse(arq._sender_blocked())
+
+
+class TestPayloadVsEffectiveRate(unittest.TestCase):
+    """The dashboard must not hide the compression behind one "Throughput".
+
+    A 37 kbps link carrying a 2.6x-compressible file reported ~98 kbps in the
+    panel, and that single number was read as the radio's rate.  Payload (what
+    crossed the air) and Effective (file rate, LZ4 included) are now separate
+    rows on both nodes, and the final summary prints both.
+    """
+
+    def test_stats_panel_shows_both_rates(self):
+        try:
+            from rich.console import Console
+            from ptac.ui import TransferDisplay, RICH_AVAILABLE
+        except ImportError:  # pragma: no cover
+            self.skipTest("rich not installed")
+        if not RICH_AVAILABLE:  # pragma: no cover
+            self.skipTest("rich not installed")
+
+        d = TransferDisplay(mode="TX", file_name="f.bin", file_size=858322,
+                            total_frames=2043)
+        d.update_stats(throughput_bps=101_810, payload_bps=39_200)
+        self.assertEqual(d._stats["payload_bps"], 39_200)
+
+        console = Console(width=118, record=True)
+        console.print(d._build_stats_table())
+        text = console.export_text()
+        self.assertIn("Payload", text)
+        self.assertIn("39.20 kbps", text, "payload rate must be on the panel")
+        self.assertIn("Effective (LZ4)", text)
+        self.assertIn("101.81 kbps", text)
+
+    def test_summary_shows_both_rates(self):
+        from ptac.config import TransferMetrics
+        from ptac.ui import format_transfer_summary
+
+        m = TransferMetrics(
+            session_id="s", frames_sent=2070, frames_acked=2044,
+            frames_retransmitted=25, bytes_sent=331053, bytes_payload=858322,
+            start_time=0.0, end_time=75.74, throughput_bps=90657.0,
+            latency_ms=37.07, fer=0.0121, pdr=0.9874,
+        )
+        text = format_transfer_summary(m, mode="TX")
+        self.assertIn("Payload throughput", text)
+        self.assertIn("34.97 kbps", text)   # 331 053 B over 75.74 s
+        self.assertIn("Effective (LZ4)", text)
+        self.assertIn("90.66 kbps", text)
+
+    def test_payload_key_is_known(self):
+        """`payload_bps` must land, not be reported as an unknown metric."""
+        try:
+            from ptac.ui import TransferDisplay, RICH_AVAILABLE
+        except ImportError:  # pragma: no cover
+            self.skipTest("rich not installed")
+        if not RICH_AVAILABLE:  # pragma: no cover
+            self.skipTest("rich not installed")
+
+        d = TransferDisplay(mode="RX", file_name="f", file_size=1, total_frames=1)
+        with self.assertNoLogs("ptac.ui", level=logging.WARNING):
+            d.update_stats(payload_bps=1234.0)
+        self.assertEqual(d._stats["payload_bps"], 1234.0)

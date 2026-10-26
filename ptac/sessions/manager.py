@@ -266,16 +266,20 @@ class SessionManager:
         )
 
     def close_session(self, session_id: str, status: str = "completed") -> None:
-        """Mark a session as closed with the given *status* (BUG-08 / BUG-45)."""
+        """Mark a session as closed with the given *status* (BUG-08 / BUG-45).
+
+        ``metrics.end_time`` is deliberately **not** touched: it is the end of
+        the measured window, and ``throughput_bps`` / ``latency_ms`` were
+        computed with it.  Rewriting it with the close timestamp shortened the
+        stored window by the bookkeeping that runs in between (the per-frame
+        log, ~1.4 s on an 800 KB transfer) and made any recomputation from
+        ``end_time - start_time`` disagree with the stored throughput.  The
+        session lifecycle time lives in ``sessions.ended_at``.
+        """
         now = time.time()
         self._execute(
             "UPDATE sessions SET status = ?, ended_at = ? WHERE session_id = ?",
             (status, now, session_id),
-        )
-        # Also update metrics end_time if present
-        self._execute(
-            "UPDATE metrics SET end_time = ? WHERE session_id = ?",
-            (now, session_id),
         )
 
     def list_sessions(self, status: Optional[str] = None) -> List[SessionInfo]:

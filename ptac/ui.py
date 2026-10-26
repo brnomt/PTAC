@@ -194,6 +194,7 @@ if RICH_AVAILABLE:
                 "fer": 0.0,
                 "pdr": 1.0,
                 "throughput_bps": 0.0,
+                "payload_bps": 0.0,
                 "rssi_dbm": None,
                 "rs_corrections": 0,
                 "crc_errors": 0,
@@ -268,6 +269,7 @@ if RICH_AVAILABLE:
             Accepted keyword arguments match the keys of the internal
             stats dict: ``frames_sent``, ``frames_acked``,
             ``retransmissions``, ``fer``, ``pdr``, ``throughput_bps``,
+            ``payload_bps``,
             ``rssi_dbm``, ``rs_corrections``, ``crc_errors``,
             ``compression_ratio``.
             """
@@ -457,6 +459,7 @@ if RICH_AVAILABLE:
             fer = self._stats["fer"]
             pdr = self._stats["pdr"]
             throughput = self._stats["throughput_bps"]
+            payload = self._stats["payload_bps"]
             rssi = self._stats["rssi_dbm"]
             comp = self._stats["compression_ratio"]
 
@@ -486,17 +489,23 @@ if RICH_AVAILABLE:
                 sent_label, str(self._stats["frames_sent"]),
                 ack_label, str(self._stats["frames_acked"]),
             )
-            table.add_row(
-                "Retransmissions", retx_text,
-                "Compression", f"[bold]{comp:.1%}[/]" if comp > 0 else "—",
-            )
+            table.add_row("Retransmissions", retx_text, "", "")
             table.add_row(
                 "FER", f"[{_fer_style(fer)}]{fer:.4f}[/]",
                 "PDR", f"[{_fer_style(1 - pdr)}]{pdr:.4f}[/]",
             )
+            # Two rates on purpose: "Payload" is what crossed the air
+            # (compressed chunks); "Effective" is the file rate the operator
+            # sees (original bytes) and exists only because LZ4 shrank the file.
+            # A single "Throughput" hid that they differ by the compression
+            # ratio (2.6x on the 2026-10-26 HTML: 38 kbps vs 98 kbps).
             table.add_row(
-                "Throughput", f"[bold green]{throughput / 1000:.2f} kbps[/]",
+                "Payload", f"[bold cyan]{payload / 1000:.2f} kbps[/]",
+                "Effective (LZ4)", f"[bold green]{throughput / 1000:.2f} kbps[/]",
+            )
+            table.add_row(
                 "RSSI", rssi_text,
+                "Compression", f"[bold]{comp:.1%}[/]" if comp > 0 else "—",
             )
             table.add_row(
                 "Elapsed", _format_time(elapsed),
@@ -791,8 +800,14 @@ def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
         table.add_row("Payload Size", _format_bytes(d.get("bytes_payload", 0)))
         table.add_row("FER", f"[{_fer_style(fer)}]{fer:.4f}[/]")
         table.add_row("PDR", f"[{_fer_style(1 - pdr)}]{pdr:.4f}[/]")
+        if duration > 0 and d.get("bytes_sent", 0):
+            # What crossed the air (compressed payload), not the file rate.
+            table.add_row(
+                "Payload throughput",
+                f"[bold cyan]{d['bytes_sent'] * 8 / duration / 1000:.2f} kbps[/]",
+            )
         table.add_row(
-            "Throughput",
+            "Effective (LZ4)",
             f"[bold green]{throughput / 1000:.2f} kbps[/]",
         )
         table.add_row(
@@ -827,7 +842,9 @@ def format_transfer_summary(metrics: Any, mode: str = "TX") -> str:
         f"  Payload:         {_format_bytes(d.get('bytes_payload', 0))}",
         f"  FER:             {fer:.4f}",
         f"  PDR:             {pdr:.4f}",
-        f"  Throughput:      {throughput / 1000:.2f} kbps",
+        *([f"  Payload tput:    {d['bytes_sent'] * 8 / duration / 1000:.2f} kbps"]
+          if duration > 0 and d.get("bytes_sent", 0) else []),
+        f"  Effective (LZ4): {throughput / 1000:.2f} kbps",
         f"  Latency (avg):   {d.get('latency_ms', 0):.1f} ms",
         f"  Duration:        {_format_time(duration)}",
     ]

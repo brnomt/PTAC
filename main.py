@@ -637,7 +637,7 @@ class PTACNode:
         self,
         output_dir: Optional[str] = None,
         timeout_s: float = 300.0,
-        on_meta: Optional[Callable[[str, int, int], None]] = None,
+        on_meta: Optional[Callable[[str, int, int, int], None]] = None,
         on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> str:
         """Receive a file through the full PTAC pipeline.
@@ -815,6 +815,7 @@ class PTACNode:
                         on_meta(
                             name, size,
                             (metadata["c"] + cfg.PAYLOAD_MAX_SIZE - 1) // cfg.PAYLOAD_MAX_SIZE,
+                            metadata["c"],
                         )
                     except Exception as exc:  # noqa: BLE001 — UI must never be fatal
                         logger.debug("on_meta callback failed: %s", exc)
@@ -1372,6 +1373,10 @@ async def cmd_send(args) -> int:
                 # sent "this session" made the rate open at hundreds of kbps and
                 # decay like 1/t toward the real one.
                 new = max(0, m["frames_acked"] - arq.start_seq)
+                # "Throughput" is the file rate (original bytes, so it includes
+                # the LZ4 gain); the payload rate is what actually crossed the
+                # air (compressed bytes).  Both, side by side: quoting only the
+                # first inflated the panel to ~100 kbps on a 38 kbps link.
                 display.update_stats(
                     frames_sent=m["frames_sent"],
                     frames_acked=new,
@@ -1379,6 +1384,7 @@ async def cmd_send(args) -> int:
                     fer=m["frames_retransmitted"] / sent,
                     pdr=min(1.0, new / sent),
                     throughput_bps=file_size * new / est_frames * 8 / elapsed,
+                    payload_bps=compressed_size * new / est_frames * 8 / elapsed,
                     **_live_link_stats(node, radio),
                 )
 
@@ -1527,13 +1533,15 @@ async def cmd_receive(args) -> int:
         # showing "WAITING / 0 B / 1 B" while a transfer ran to completion —
         # which actively misled a live debugging session.
         rx_total_bytes = 0
+        rx_payload_bytes = 0  # compressed stream: what actually crossed the air
         rx_frames = 0
         rx_started = time.time()
 
-        def _rx_meta(name: str, size: int, total_frames: int) -> None:
-            nonlocal rx_total_bytes
-            nonlocal rx_started
+        def _rx_meta(name: str, size: int, total_frames: int,
+                     payload_bytes: int = 0) -> None:
+            nonlocal rx_total_bytes, rx_payload_bytes, rx_started
             rx_total_bytes = size
+            rx_payload_bytes = payload_bytes
             rx_started = time.time()
             display.update_target(
                 file_name=name, file_size=size, total_frames=total_frames
@@ -1570,6 +1578,7 @@ async def cmd_receive(args) -> int:
                     total = max(arq._total_frames, 1)
                     new = max(0, rx_frames - arq.start_seq)  # resumed ≠ received now
                     stats["throughput_bps"] = rx_total_bytes * new / total * 8 / elapsed
+                    stats["payload_bps"] = rx_payload_bytes * new / total * 8 / elapsed
                 display.update_stats(**stats)
 
         stats_task = asyncio.create_task(_rx_live_stats())
@@ -1596,7 +1605,17 @@ async def cmd_receive(args) -> int:
             # stored in the database and then never shown to the operator.
             elapsed = max(time.time() - rx_started, 1e-6)
             size_on_disk = os.path.getsize(outpath)
-            throughput_kbps = size_on_disk * 8 / elapsed / 1000
+            # Scale by the fraction of the stream this attempt actually moved:
+            # a resumed transfer keeps the full file size but only ran for the
+            # tail, and reporting the whole file over that time inflated both
+            # rates (the live panel already scales this way).
+            arq_done = node.active_arq
+            total_chunks = getattr(arq_done, "_total_frames", 0) or 0
+            moved = ((rx_frames - getattr(arq_done, "start_seq", 0)) / total_chunks
+                     if total_chunks > 0 else 1.0)
+            moved = max(0.0, min(1.0, moved))
+            throughput_kbps = size_on_disk * moved * 8 / elapsed / 1000
+            payload_kbps = rx_payload_bytes * moved * 8 / elapsed / 1000
             try:
                 radio_stats = await radio.get_stats()
             except Exception:
@@ -1614,8 +1633,11 @@ async def cmd_receive(args) -> int:
                     f"  [bold]Size:[/]        {size_on_disk:,} bytes"
                     f"  ([bold green]SHA-256 verified[/])\n"
                     f"  [bold]Frames:[/]      {rx_frames}\n"
-                    f"  [bold]Elapsed:[/]     {elapsed:.1f} s"
-                    f"  ([bold]{throughput_kbps:.1f} kbps[/])\n"
+                    f"  [bold]Elapsed:[/]     {elapsed:.1f} s\n"
+                    f"  [bold]Payload:[/]     [bold cyan]{payload_kbps:.1f} kbps[/]"
+                    f"  ([dim]what crossed the air, compressed[/])\n"
+                    f"  [bold]Effective:[/]   [bold]{throughput_kbps:.1f} kbps[/]"
+                    f"  ([dim]file rate, LZ4 included[/])\n"
                     f"  [bold]Frames lost:[/] {rx_errors}"
                     f"   [bold]repaired by FEC:[/] {repairs}",
                     title="[bold magenta]━━━ PTAC Transfer Complete ━━━[/]",
