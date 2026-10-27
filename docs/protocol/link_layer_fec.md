@@ -42,6 +42,34 @@ The 176 B information block is the serialised ARQ frame: 6 B ARQ header + 8 B se
 
 ---
 
+## 📡 CC1101 Hardware CRC Policy
+
+The radio is configured with `PKTCTRL0 = 0x05` (variable length, `CRC_EN = 1`) and
+`PKTCTRL1 = 0x04` (`APPEND_STATUS = 1`, `CRC_AUTOFLUSH = 0`). The CC1101 computes
+its own CRC-16 over the OTA payload and appends `[RSSI][LQI | CRC_OK<<7]`, but it
+**does not flush the RX FIFO** when that CRC fails.
+
+A frame with `CRC_OK = 0` is reported by the firmware as `ST_CRCFAIL | ST_QUALITY`
+with its bytes intact; the host accepts it and runs `deinterleave → RS decode →
+CRC-16-CCITT`. The hardware CRC is therefore **advisory telemetry**, not a gate.
+
+> ⚠️ **Do not enable `CRC_AUTOFLUSH` (`PKTCTRL1 = 0x0C`, bit 3).** It would make
+> the radio drop, in hardware, exactly the frames Reed-Solomon exists to repair.
+
+### Losses RS cannot recover
+
+Reed-Solomon only corrects bytes that actually arrived. These remain pre-FEC
+packet losses and are recovered by ARQ retransmission, not by FEC:
+
+- **RX FIFO overflow** (`firmware/cc1101_spi.py:795`).
+- **Truncated packet** — fewer bytes than the length byte declared
+  (`firmware/cc1101_spi.py:837`).
+- **Corrupted CC1101 length byte**, which changes the packet boundary. The host
+  rejects codeword lengths outside `[RS_PARITY + 1, RS_NSymbols]`
+  (`ptac/link/codec.py:370-380`), because the RS codeword limits are unknown.
+
+---
+
 ## 🔀 Block Interleaving (Depth = 16)
 
 PTAC applies a matrix block interleaver inside each RS codeword:

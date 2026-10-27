@@ -1,6 +1,20 @@
 # 🔍 Análisis Completo de PTAC — Código vs Especificación
 
-> **Instantánea histórica (mayo/junio 2026).** Varios hallazgos de este documento (CRC fuera del FEC, RS(255,193) como código de cable, SHA-256 truncado, UART hex @ 115200 / firmware v0.2.0) **ya están corregidos en el código vigente**. Ver `PTAC.md` y `BRAIN.md` para el estado actual (firmware **0.4.2**, UART binario @ 921600, alcance de lab ≤100 m).
+> **Instantánea histórica (mayo/junio 2026).** Este documento describe el estado del código en esa fecha. Sus conclusiones de "hardware no funcional" y los valores de registros que cita corresponden a esa instantánea, no al código vigente. Varios hallazgos (CRC fuera del FEC, RS(255,193) como código de cable, SHA-256 truncado, UART hex @ 115200 / firmware v0.2.0) están corregidos.
+>
+> **Estado actual (2026-10-27, firmware 0.7.0):**
+>
+> | Tema | Valor vigente | Evidencia |
+> |---|---|---|
+> | Frecuencia | `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz | `firmware/cc1101_spi.py:212-214` |
+> | Modulación | `MDMCFG2 = 0x13` → 2-GFSK, 30/32 sync | `firmware/cc1101_spi.py:217` |
+> | Paquete | `PKTCTRL0 = 0x05` → variable length + `CRC_EN=1` | `firmware/cc1101_spi.py:207` |
+> | Estado RX | `PKTCTRL1 = 0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | `firmware/cc1101_spi.py:206` |
+> | CRC del radio | Informativo: CRC malo → `ST_CRCFAIL` → RS; **no** se descarta antes del FEC | `firmware/main.py:432-439`, `ptac/radio/cc1101.py:658-668` |
+> | Orden en RX | deinterleave → RS(240,178) → CRC-16-CCITT | `ptac/link/codec.py:356-388` |
+> | UART / firmware | Binario @ 921600, firmware 0.7.0 | `firmware/main.py:61` |
+>
+> **Regla operativa:** no habilitar `PKTCTRL1` bit 3 (`0x0C`): reintroduce el descarte por CRC antes de Reed-Solomon.
 
 > **Análisis realizado**: 30 de mayo de 2026  
 > **Archivos analizados**: 19 archivos fuente, 2 archivos de pruebas, firmware, YAML  
@@ -28,11 +42,13 @@
 > [!CAUTION]
 > Los registros FREQ configuran **~432.98 MHz en vez de 433.95 MHz** — error de ~1 MHz.
 
-```
-Código actual:  FREQ2=0x10, FREQ1=0xA7, FREQ0=0x62  → 432.98 MHz
-Correcto:       FREQ2=0x10, FREQ1=0xB1, FREQ0=0x36  → 433.95 MHz
+> **Estado actual (0.7.0): corregido.** `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz (`firmware/cc1101_spi.py:212-214`). El bloque siguiente es el hallazgo histórico.
 
-Cálculo: FREQ = (433,950,000 × 65,536) / 26,000,000 = 1,093,878 = 0x10B136
+```
+Código en mayo/junio 2026:  FREQ2=0x10, FREQ1=0xA7, FREQ0=0x62  → 432.98 MHz
+Correcto:                   FREQ2=0x10, FREQ1=0xB1, FREQ0=0x4D  → 433.95 MHz
+
+Cálculo: FREQ = (433,950,000 × 65,536) / 26,000,000 = 1,093,965 = 0x10B14D
 ```
 
 ---
@@ -43,28 +59,37 @@ Cálculo: FREQ = (433,950,000 × 65,536) / 26,000,000 = 1,093,878 = 0x10B136
 > [!CAUTION]
 > `MDMCFG2 = 0x13` → MOD_FORMAT = 001 = **GFSK (2-level)**, no 4-FSK. Para 4-FSK se necesita MOD_FORMAT = 100.
 
+> **Estado actual (0.7.0): no es un defecto.** El CC1101 sí soporta GFSK de 2 niveles (además de 2-FSK, 4-FSK, ASK/OOK y MSK). El spec vigente pide 2-GFSK y `MDMCFG2 = 0x13` (GFSK, 30/32 bits de sync) es la configuración correcta (`firmware/cc1101_spi.py:217`). La nota histórica de que el CC1101 "no soporta 2-GFSK" es incorrecta.
+
 ```diff
--MDMCFG2 = 0x13  # GFSK 2-level (INCORRECTO)
-+MDMCFG2 = 0x43  # 4-FSK + 30/32 sync word bits
+# Hallazgo histórico (mayo/junio 2026), descartado: el spec vigente usa 2-GFSK.
+-MDMCFG2 = 0x13
++MDMCFG2 = 0x43
 ```
 
 > [!NOTE]
-> El CC1101 soporta **4-FSK** nativo pero NO 2-GFSK. El spec dice "2-GFSK" pero el CC1101 implementa esto como 4-FSK. El DEVIATN controla la separación de frecuencias.
+> No confundir la FEC de hardware del CC1101 (`MDMCFG1` bit 7, deshabilitada) con Reed-Solomon. PTAC usa RS(240,178) por software en la capa de link; el FEC integrado del radio no participa.
 
 ---
 
-### C3 — CRC de hardware DESHABILITADO + modo de paquete incorrecto
+### C3 — CRC de hardware y modo de paquete
 **Archivo**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
 
-> [!CAUTION]
-> `PKTCTRL0 = 0x01`:
-> - Bits [1:0] = 01 → **Variable length mode** (spec dice fixed)
-> - Bit [2] = 0 → **CRC DESHABILITADO** (spec dice CRC-16 habilitado)
-
-```diff
--PKTCTRL0 = 0x01  # Variable length, sin CRC
-+PKTCTRL0 = 0x04  # Fixed length, CRC-16 habilitado
-```
+> **Estado actual (0.7.0): corregido y ampliado.**
+>
+> `PKTCTRL0 = 0x05` (`firmware/cc1101_spi.py:207`):
+> - bits 1:0 = `01` → **variable length mode** (el wire format vigente es variable, con byte de longitud)
+> - bit 2 = `1` → **CRC_EN habilitado**
+>
+> `PKTCTRL1 = 0x04` (`firmware/cc1101_spi.py:206`):
+> - bit 2 = `1` → **APPEND_STATUS** (añade `[RSSI][LQI | CRC_OK<<7]`)
+> - bit 3 = `0` → **CRC_AUTOFLUSH deshabilitado**: el CC1101 **no** borra el FIFO cuando el CRC falla; entrega el payload demodulado con `CRC_OK=0`.
+>
+> El CRC del radio es **informativo, no una compuerta**. Un paquete con CRC malo se responde como `ST_CRCFAIL | ST_QUALITY` con sus bytes (`firmware/main.py:432-439`), el host lo acepta (`ptac/radio/cc1101.py:658-668`) y lo pasa a Reed-Solomon. El CRC-16-CCITT del protocolo viaja **dentro** del bloque RS y se valida **después** de la corrección (`ptac/link/codec.py:356-388`).
+>
+> ⚠️ **No configurar `PKTCTRL1 = 0x0C`**: habilitaría `CRC_AUTOFLUSH` y descartaría en hardware exactamente los paquetes que la FEC debe rescatar.
+>
+> Hallazgo histórico (mayo/junio 2026): el firmware de entonces tenía `PKTCTRL0 = 0x01` (variable length, **sin** CRC). La recomendación de este informe (`0x04`, fixed length) también era incorrecta para el wire format vigente; la correcta es `0x05`.
 
 ---
 
@@ -334,16 +359,30 @@ Los 10 puntos del smoke test están cubiertos por `test_ptac.py` con 45 funcione
 
 ## 🔬 Firmware: Tabla de Registros CC1101
 
-| Registro | Spec | Código | Correcto | Impacto |
-|---|---|---|---|---|
-| FREQ2/1/0 | 433.95 MHz | ~432.98 MHz | ❌ | No sintoniza correctamente |
-| MDMCFG2 | 4-FSK (0x43) | GFSK (0x13) | ❌ | Modulación incorrecta |
-| PKTCTRL0 | Fixed+CRC (0x04) | VarLen+noCRC (0x01) | ❌ | 2 bugs en 1 registro |
-| PKTLEN | 0xFF | 0xFF | ✅ | — |
-| SYNC1/0 | 0xD391 | 0xD391 | ✅ | — |
-| MDMCFG4/3 | 250 kbps | 250 kbps | ✅ | — |
-| DEVIATN | ±127 kHz | — | ✅ | 0x62 → (8+2)·2⁶·fxtal/2¹⁷ ≈ 126,95 kHz (SWRS061) |
-| Status regs | Read+Burst | Read only | ❌ | Envía strobes |
+| Registro | Valor vigente (0.7.0) | Estado | Nota |
+|---|---|---|---|
+| FREQ2/1/0 | `0x10/0xB1/0x4D` → 433.95 MHz | ✅ | C1 corregido |
+| MDMCFG2 | `0x13` → 2-GFSK, 30/32 sync | ✅ | Coincide con el spec |
+| PKTCTRL0 | `0x05` → variable length + `CRC_EN=1` | ✅ | C3 corregido |
+| PKTCTRL1 | `0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | ✅ | El CRC del radio no descarta |
+| PKTLEN | `0xFF` | ✅ | — |
+| SYNC1/0 | `0xD391` | ✅ | — |
+| MDMCFG4/3 | `0x2D/0x3B` → 250 kbps | ✅ | — |
+| DEVIATN | `0x62` → ±127 kHz | ✅ | `(8+2)·2⁶·fxtal/2¹⁷ ≈ 126,95 kHz` (SWRS061) |
+| Status regs | Read+Burst (`0xC0`) | ✅ | C4 corregido |
+
+### Camino del CRC en recepción (vigente)
+
+```
+CC1101: CRC-16 OTA → CRC_OK en el byte LQI (informativo, no descarta)
+   └─ firmware: CRC malo → CRCError(payload) → ST_CRCFAIL | ST_QUALITY
+        └─ host: acepta el payload → deinterleave → RS(240,178) → CRC-16-CCITT
+             └─ si RS/CRC-16 fallan: pérdida → ARQ retransmite
+```
+
+Hay **dos CRCs distintos**: el CRC-16 del CC1101 (hardware, OTA, solo telemetría) y el CRC-16-CCITT del protocolo (`0x1021`/`0xFFFF`, software, dentro del bloque RS). Solo el segundo decide si la corrección de Reed-Solomon fue válida.
+
+**Límites pre-FEC que sí existen** (no son el CRC): overflow del FIFO RX, paquete truncado y byte de longitud del CC1101 corrupto. En esos casos se perdieron bytes o se desconoce el límite del codeword, así que RS no puede recuperarlos; los cubre el ARQ (`firmware/cc1101_spi.py:795,837`, `ptac/link/codec.py:370-380`).
 
 ---
 
@@ -375,11 +414,15 @@ Los 10 puntos del smoke test están cubiertos por `test_ptac.py` con 45 funcione
 | UART protocol | ✅ | 9 comandos implementados |
 
 > [!CAUTION]
-> **Veredicto hardware**: El firmware tiene **4 bugs críticos** que impiden cualquier comunicación RF real. El CC1101 no está configurado correctamente en frecuencia, modulación, ni modo de paquete.
+> **Veredicto hardware (histórico)**: El firmware tiene **4 bugs críticos** que impiden cualquier comunicación RF real. El CC1101 no está configurado correctamente en frecuencia, modulación, ni modo de paquete.
+
+> **Estado actual (0.7.0):** este veredicto ya no aplica. C1–C4 están corregidos y el enlace RF ha transferido archivos completos verificados con SHA-256 (ver `docs/bitacora/BITACORA_2026-09-23_bringup_RF.md`).
 
 ---
 
 ## 🎯 Plan de Corrección Priorizado
+
+> **Nota (2026-10-27):** plan histórico. En firmware 0.7.0, C1–C4 (frecuencia, modulación, `PKTCTRL0/PKTCTRL1`, lecturas de estado) están corregidos; ver la tabla de registros vigente más arriba.
 
 ```mermaid
 graph TD
