@@ -207,7 +207,12 @@ class CC1101:
         (CC1101_PKTCTRL0, 0x05),   # Variable length mode, CRC-16 enabled
         (CC1101_ADDR,     0x00),   # Device address (not used)
         (CC1101_CHANNR,   0x00),   # Channel 0
-        (CC1101_FSCTRL1,  0x06),   # IF = 152.3 kHz
+        # IF = 0x0C * fxosc/2^10 = 304.7 kHz. The RX filter is 542 kHz wide, so
+        # the signal must sit at IF ~ BW/2: with 152 kHz the lower FSK tone
+        # (IF - 127 kHz deviation = 25 kHz) fell next to DC and the first bytes
+        # after the sync word flipped bits (bench 2026-11-06: 90 % -> 100 % exact
+        # frames, and FREQOFF stopped mattering). 0x0C is TI's value for 250 kbps.
+        (CC1101_FSCTRL1,  0x0C),
         (CC1101_FSCTRL0,  0x00),
         (CC1101_FREQ2,    0x10),   # Base frequency = 433.95 MHz
         (CC1101_FREQ1,    0xB1),

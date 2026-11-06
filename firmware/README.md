@@ -186,5 +186,23 @@ obtuvo barriendo `FREQOFF` sobre A y midiendo ambas direcciones:
 Verificación end-to-end: transferencia de 6 000 bytes con SHA-256 idéntico
 (`main.py send` + `receive`, 5,9 kbps de payload).
 
+### Causa raíz de las tramas perdidas: FSCTRL1 (2026-11-06, mismo día)
+
+La calibración de arriba trataba un síntoma. Con `FSCTRL1 = 0x06` (IF = 152 kHz)
+y un filtro RX de 542 kHz, el tono FSK bajo (IF − 127 kHz = 25 kHz) caía casi
+sobre DC: cualquier desvío de cristal o de AGC volteaba bits en los primeros
+bytes tras la palabra de sincronía (la mayoría de las tramas malas diferían sólo
+en el byte de longitud y en los ~20 primeros bytes). El valor de TI para 250 kbps
+es `0x0C` (IF = 304,7 kHz) y quedó en `configure()`.
+
+| Banco, 229 B, ~−32 dBm | Tramas exactas | Transferencia 100 KB (sin LZ4) |
+|---|---:|---|
+| `FSCTRL1 = 0x06` | ~90 % (a veces 23 %) | 11,2 kbps, FER 18 % |
+| `FSCTRL1 = 0x0C` | 200/200 | **50,5 kbps**, FER 1,7 %, SHA-256 idéntico |
+
+Con IF = 304 kHz el enlace da 30/30 en ambos sentidos para cualquier `FREQOFF`
+de A entre −40 y +80 (±127 kHz); `+20` en A sólo deja `FREQEST` ≈ 0. El barrido de
+arriba ya no es necesario para que el enlace funcione.
+
 Para ver los números de calidad de un enlace en vivo, `CMD_RXINFO` (0x0C)
 devuelve `rssi_raw`, `lqi`, `crc_ok` y `freqest` del último paquete recibido.

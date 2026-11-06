@@ -35,6 +35,7 @@ from ptac.radio.cc1101 import (  # noqa: E402
     CMD_VER,
     ST_CRCFAIL,
     ST_OK,
+    ST_QUALITY,
     PicoSerialTransport,
 )
 
@@ -54,6 +55,7 @@ async def measure(tx, rx, count: int, size: int, window_ms: int = 400):
         await tx.send_command(CMD_TX, (b"CAL %04d " % n).ljust(size, b"\xa5"),
                               timeout=5.0)
         status, payload = await rx_task
+        status &= ~ST_QUALITY  # fw >= 0.5.2 ORs 0x80 into OK/CRCFAIL on CMD_RX
         if status in (ST_OK, ST_CRCFAIL):
             clean += status == ST_OK
             corrupt += status == ST_CRCFAIL
