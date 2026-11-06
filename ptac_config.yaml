@@ -41,7 +41,7 @@ link:
 
 # ── Transport Layer (ARQ) ──────────────────────────────────────────────────
 transport:
-  window_size: 8                # Sliding window size (frames)
+  window_size: 16               # Sliding window size (frames)
   max_retries: 5                # Max retransmission attempts per frame
   ack_timeout_ms: 2000          # ACK timeout (milliseconds)
   keepalive_interval_ms: 5000   # Keepalive interval
