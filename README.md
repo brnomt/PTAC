@@ -71,7 +71,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 
 1. Clone the repository and install the Python dependencies:
    ```bash
-   git clone http://192.168.100.61:8085/brnomt-ptac/PTAC.git
+   git clone <URL-del-repositorio>
    cd PTAC
    pip install -r requirements.txt
    ```
