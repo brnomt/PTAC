@@ -320,6 +320,12 @@ def check_docs(root: Path, truth: dict, v: Violations):
                     prefix = line[max(0, m.start() - 30):m.start()]
                     if FW_NOT_FW_TOKEN.search(prefix):
                         continue  # versión de MicroPython/SDK, no del firmware PTAC
+                    # Referencias a secciones/tablas («§4.5.3», «sección 4.5.3»)
+                    # no son versiones de firmware.
+                    window = line[max(0, m.start() - 40):m.end() + 25]
+                    if re.search(r"§|secci[oó]n|cap[ií]tulo|tabla|figura|apartado",
+                                 window, re.IGNORECASE):
+                        continue
                     if ver == fw_version or historical:
                         continue
                     v.add(rels, lineno, "firmware",
