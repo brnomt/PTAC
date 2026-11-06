@@ -463,8 +463,11 @@ class CC1101:
         time.sleep_ms(1)
 
         # PATABLE default ≈ +10 dBm at 433 MHz; set the intended TX power.
-        # The host pushes its configured power at runtime via CMD; if absent,
-        # default to 0 dBm (lab mode per ptac/config.py RF_TX_POWER_DBM).
+        # 0 dBm: lab mode per ptac/config.py RF_TX_POWER_DBM, inside the SRD
+        # limit (10 mW EIRP). Tested at -10 dBm on 2026-11-06 and it was strictly
+        # worse (A→B went from 6 CRC-failures to 11 timeouts), so the short-range
+        # frame loss on the bench was NOT receiver saturation — it was a crystal
+        # offset in node A, fixed with FREQOFF (see firmware/README.md).
         self.set_tx_power_dbm(0)
 
         state, name = self.get_marcstate()

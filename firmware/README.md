@@ -160,5 +160,31 @@ Medición de referencia en las placas del proyecto (payload de 229 bytes):
 | -4  | 12/12 | 0/9   |
 | 0   | 12/12 | 0/4   |
 
+### Calibración vigente del banco (2026-11-06)
+
+Las dos placas se reflashearon y recalibraron. Resultado:
+
+| Nodo | `freqoff.txt` | Hz | Justificación |
+|---|---:|---:|---|
+| A (`/dev/ttyACM0`) | **+20** | +31,7 kHz | Su cristal está desviado ~73 ppm; sin corrección, A→B daba 0/12 limpias y con +20 da 14/16 |
+| B (`/dev/ttyACM1`) | **0** | 0 Hz | Ya alineado: el barrido en B es plano entre −25 y +25 kHz |
+
+**Ojo con la dirección del barrido.** `freq_calibrate.py` corrige el nodo **B**;
+en este banco el desvío estaba en **A**, así que el script reportó óptimos
+falsos (llegó a aplicar −63 kHz sobre datos vacíos). La calibración correcta se
+obtuvo barriendo `FREQOFF` sobre A y midiendo ambas direcciones:
+
+| FREQOFF A | Hz | A→B | B→A | total |
+|---:|---:|---:|---:|---:|
+| 0  | 0 | 5/16 | 14/16 | 19 |
+| 16 | +25,4 kHz | 11 | 12 | 23 |
+| **20** | **+31,7 kHz** | **14** | **14** | **28** |
+| 24 | +38,1 kHz | 12 | 9 | 21 |
+| 28 | +44,4 kHz | 16 | 7 | 23 |
+| 32 | +50,8 kHz | 16 | 2 | 18 |
+
+Verificación end-to-end: transferencia de 6 000 bytes con SHA-256 idéntico
+(`main.py send` + `receive`, 5,9 kbps de payload).
+
 Para ver los números de calidad de un enlace en vivo, `CMD_RXINFO` (0x0C)
 devuelve `rssi_raw`, `lqi`, `crc_ok` y `freqest` del último paquete recibido.
