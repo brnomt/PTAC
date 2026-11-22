@@ -1223,6 +1223,122 @@ def _live_link_stats(node, radio) -> dict:
     }
 
 
+def _dual_display_enabled(args) -> bool:
+    """Whether the compact A↔B dashboard should drive the terminal.
+
+    On by default only for an interactive terminal: a redirected run (CI, a
+    log file, the test suite with capture) must not get a 4 Hz repaint.  The
+    operator can force it either way with ``--live`` / ``--no-live``.
+    """
+    if getattr(args, "no_live", False):
+        return False
+    if getattr(args, "live", False):
+        return True
+    try:
+        return sys.stdout.isatty()
+    except Exception:  # noqa: BLE001 — a broken stdout must not stop the test
+        return False
+
+
+def _make_dual_display(args, label: str = ""):
+    """Build the loopback pair's dashboard, or None when the view is off."""
+    if not _dual_display_enabled(args):
+        return None
+    from ptac.ui import (
+        DualTransferDisplay,
+        DualTransferDisplayFallback,
+        RICH_AVAILABLE,
+    )
+    return DualTransferDisplay(label=label) if RICH_AVAILABLE else DualTransferDisplayFallback(label=label)
+
+
+def _rx_identity(node_rx) -> tuple:
+    """File name/size the RX side has learned so far, from its session row."""
+    try:
+        for session in node_rx.session_mgr.list_sessions():
+            if session.file_name:
+                return session.file_name, session.file_size
+    except Exception:  # noqa: BLE001 — a UI read must never break the test
+        pass
+    return None, None
+
+
+async def _drive_dual_display(
+    display, node_tx, node_rx, file_name: str, file_size: int,
+    est_frames: int, compressed_size: int,
+) -> None:
+    """Sample both nodes' in-memory counters into the compact dashboard.
+
+    Sampling (not callbacks) keeps ``send_file``/``receive_file`` signatures
+    untouched, and it still repaints while a node is stalled — the very case a
+    progress-only dashboard looked frozen in.
+    """
+    tx = display.node("A")
+    rx = display.node("B")
+    tx.update_target(file_name=file_name, file_size=file_size, total_frames=est_frames)
+    # RX knows neither name nor size until FILE_META, but the frame count is
+    # already derivable, so its bars have a real denominator from the start.
+    rx.update_target(total_frames=est_frames)
+    tx.set_status("CONNECTING")
+    rx.set_status("WAITING")
+
+    rx_named = False
+    rx_started: Optional[float] = None
+    while True:
+        await asyncio.sleep(0.25)
+
+        arq = node_tx.active_arq
+        if arq is not None:
+            total = max(getattr(arq, "_total_frames", est_frames) or est_frames, 1)
+            new = max(0, arq.frames_acked - arq.start_seq)
+            elapsed = max(time.monotonic() - arq._send_started_at, 1e-6)
+            sent = max(arq.frames_sent, 1)
+            tx.set_status("TRANSFERRING")
+            tx.update_progress(file_size * new // total, new)
+            tx.update_stats(
+                frames_sent=arq.frames_sent,
+                frames_acked=new,
+                retransmissions=arq.frames_retransmitted,
+                nacks=arq.nacks_received,
+                fer=arq.frames_retransmitted / sent,
+                pdr=min(1.0, new / sent),
+                throughput_bps=file_size * new / total * 8 / elapsed,
+                payload_bps=compressed_size * new / total * 8 / elapsed,
+                rtt_ms=arq._rtt_estimate * 1000,
+                rto_ms=arq.ack_timeout * 1000,
+                window=arq.window_size,
+            )
+
+        arq_rx = node_rx.active_arq
+        if arq_rx is not None:
+            if rx_started is None:
+                rx_started = time.monotonic()
+            if not rx_named:
+                name, size = _rx_identity(node_rx)
+                if name:
+                    rx.update_target(file_name=name, file_size=size)
+                    rx_named = True
+            total = max(getattr(arq_rx, "_total_frames", -1), est_frames)
+            new = max(0, arq_rx._recv_count - arq_rx.start_seq)
+            elapsed = max(time.monotonic() - rx_started, 1e-6)
+            rx_size = rx.file_size if rx_named else file_size
+            rx.set_status("TRANSFERRING")
+            rx.update_progress(rx_size * new // total, new)
+            rx.update_stats(
+                frames_sent=arq_rx.frames_sent,
+                frames_acked=new,
+                nacks=arq_rx.nacks_sent,
+                retransmissions=arq_rx.frames_retransmitted,
+                fer=None,  # RX cannot measure frame loss; only the TX can
+                pdr=min(1.0, new / total),
+                throughput_bps=rx_size * new / total * 8 / elapsed,
+                payload_bps=compressed_size * new / total * 8 / elapsed,
+                rtt_ms=arq_rx._rtt_estimate * 1000,
+                rto_ms=arq_rx.ack_timeout * 1000,
+                window=arq_rx.window_size,
+            )
+
+
 def _start_telemetry(node, args, path: Optional[str] = None, console: bool = False):
     """Start the local telemetry sampler for *node*.  Returns it, or None.
 
@@ -1777,7 +1893,14 @@ def cmd_config(args) -> int:
 
 
 async def cmd_test(args) -> int:
-    """Handle the 'test' subcommand — run a loopback transfer test."""
+    """Handle the 'test' subcommand — run a loopback transfer test.
+
+    On an interactive terminal the run drives a compact A↔B dashboard
+    (``DualTransferDisplay``): both ends of the simulated link side by side,
+    with a shared log, so the pair is observable from one terminal the way two
+    real nodes are from two screens.  ``--live`` / ``--no-live`` override the
+    TTY autodetection.
+    """
     import tempfile
 
     print(f"\n{'═' * 60}")
@@ -1828,7 +1951,32 @@ async def cmd_test(args) -> int:
     tel_tx = _start_telemetry(node_tx, args, path=tel_file)
     tel_rx = _start_telemetry(node_rx, args, path=_telemetry_rx_path(tel_file))
 
+    # Compact A↔B dashboard: the same two panels a real pair shows on two
+    # screens, side by side on one terminal.  Off by default on a non-TTY.
+    from ptac.ui import attach_log_panel, detach_log_panel
+    display = None
+    log_panel = None
+    driver = None
+    compressed_size = 0
+    est_frames = 1
     try:
+        # Same estimate send_file will use, so the panel's denominator is the
+        # real compressed frame count and not the raw file size.
+        compressed_size = len(compress_data(content, args.compression))
+        est_frames = max(1, (compressed_size + cfg.PAYLOAD_MAX_SIZE - 1)
+                         // cfg.PAYLOAD_MAX_SIZE)
+        display = _make_dual_display(
+            args, label=f"{test_size:,} B · {args.compression.upper()}"
+        )
+        if display is not None:
+            display.start()
+            log_panel = attach_log_panel(display)
+            display.add_log(f"A (TX) → B (RX) · {src_path}")
+            driver = asyncio.create_task(_drive_dual_display(
+                display, node_tx, node_rx, os.path.basename(src_path),
+                test_size, est_frames, compressed_size,
+            ))
+
         # Run sender and receiver concurrently
         send_task = asyncio.create_task(node_tx.send_file(src_path))
         recv_task = asyncio.create_task(node_rx.receive_file(output_dir="./test_received"))
@@ -1855,6 +2003,22 @@ async def cmd_test(args) -> int:
             print(f"  RX ERROR: {results[1]}")
             exit_code = 1
 
+        if display is not None:
+            if driver is not None and not driver.done():
+                driver.cancel()
+                await asyncio.gather(driver, return_exceptions=True)
+            if exit_code == 0:
+                display.node("A").update_progress(test_size, est_frames)
+                display.node("A").set_status("COMPLETE")
+                display.node("B").update_progress(test_size, est_frames)
+                display.node("B").set_status("COMPLETE")
+                display.add_log("Transfer complete · SHA-256 verified", level="INFO")
+            else:
+                display.set_status("FAILED")
+            await asyncio.sleep(0.6)  # let the operator read the final panel
+            display.stop()
+            display = None  # the finally must not stop it twice
+
         if tx_metrics and rx_path:
             # Verify received file
             with open(rx_path, "rb") as f:
@@ -1880,6 +2044,16 @@ async def cmd_test(args) -> int:
         return exit_code
 
     finally:
+        if driver is not None and not driver.done():
+            driver.cancel()
+            await asyncio.gather(driver, return_exceptions=True)
+        if display is not None:
+            display.stop()
+        # Console handler back, then the warnings the transient dashboard took
+        # with it: same contract as the single-node send/receive dashboards.
+        detach_log_panel(log_panel)
+        if log_panel is not None:
+            log_panel.replay_warnings()
         for _tel in (tel_tx, tel_rx):
             if _tel is not None:
                 await _tel.stop()
@@ -2074,6 +2248,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="HMAC-SHA256/64 key (hex) for both nodes (default: YAML hmac_key)")
     test_p.add_argument("--rx-hmac-key", type=_hex_key, default=None,
                         help="Receiver key override (hex); \"\" = keyless receiver")
+    live_group = test_p.add_mutually_exclusive_group()
+    live_group.add_argument("--live", action="store_true",
+                            help="Force the compact A↔B live dashboard "
+                                 "(default: only on an interactive terminal)")
+    live_group.add_argument("--no-live", action="store_true",
+                            help="Never draw the live dashboard (plain output)")
     _add_telemetry_args(test_p)
 
     # ── info ──

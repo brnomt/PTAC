@@ -44,6 +44,7 @@ docs/
 │   ├── testing_and_qa.md           # 4-level test strategy, LoopbackRadio simulator, Pytest suite
 │   ├── benchmarks_and_metrics.md   # Throughput models, UART bottleneck analysis, FER/PDR targets
 │   ├── telemetry.md                # Live telemetry: JSONL schema, ANSI panel, non-invasive integration
+│   ├── live_dashboard.md           # Live transfer dashboard: single node + compact A↔B loopback pair
 │   └── ui_launcher.md              # Operator launcher: TUI vs GUI routing, basic/advanced modes (card #78)
 ```
 

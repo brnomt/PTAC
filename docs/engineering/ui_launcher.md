@@ -65,7 +65,8 @@ que los dos front-ends escriben un único esquema; la TUI ignora las que no tien
 
 * El panel de transferencia en vivo **sigue mostrándose en la consola** al
   lanzar, igual que hoy: la GUI es un *launcher*, no un visor de transferencia.
-  Esto evita duplicar el dashboard (`ptac/ui.py`) y mantener dos caminos.
+  Esto evita duplicar el dashboard (`ptac/ui.py`, ver
+  [`live_dashboard.md`](live_dashboard.md)) y mantener dos caminos.
 * La *Web GUI* del Pi Zero 2W (hotspot + servidor web) es otra línea, fuera de
   esta tarjeta.
 * La calibración automática (§#76) se integra aquí invocando el script actual;

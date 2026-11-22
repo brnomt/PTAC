@@ -158,7 +158,14 @@ You can test the entire protocol stack entirely in software (without a Pi Pico o
 ```bash
 python3 main.py test --size 50000 --error-rate 0.01 --burst-errors 8 --half-duplex
 ```
-*Options: `--size`, `--error-rate`, `--ber`, `--burst-errors`, `--latency`, `--half-duplex`, `--compression`.*
+*Options: `--size`, `--error-rate`, `--ber`, `--burst-errors`, `--latency`, `--half-duplex`, `--compression`, `--live` / `--no-live`.*
+
+On an interactive terminal this draws a **compact live dashboard for both ends of the
+simulated link at once** — Node A (TX) and Node B (RX) side by side, each with its own
+bars, ARQ counters, FER/PDR, rates and RTT/RTO, plus one shared log panel underneath
+(the compact form of the single-node dashboard used by `send`/`receive`). It is on
+only when stdout is a terminal; `--live` forces it (one final snapshot when output is
+redirected) and `--no-live` disables it.
 
 The exit code is `0` only when the transfer completes and the SHA-256 matches. A failed transfer (TX or RX error) or a hash mismatch returns a non-zero exit code, so CI and scripts can trust it.
 

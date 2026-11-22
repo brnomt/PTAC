@@ -126,6 +126,26 @@ def _level_style(level: str) -> str:
     return "bold cyan"
 
 
+def _format_bytes_short(n: float) -> str:
+    """Compact byte count for the narrow per-node panels (``8.2K``)."""
+    for unit in ("B", "K", "M", "G"):
+        if abs(n) < 1024 or unit == "G":
+            return f"{int(n)}B" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024.0
+    return f"{n:.1f}T"
+
+
+def _compact_bar(pct: float, width: int) -> str:
+    """Bar of *width* cells filled to *pct* (clamped to 0..100)."""
+    filled = int(max(0.0, min(100.0, pct)) / 100 * width)
+    return "█" * filled + "░" * (width - filled)
+
+
+def _short_status(status: str) -> str:
+    """Status text clipped so it never widens a node's title bar."""
+    return status[:12]
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  TransferDisplay — Live dashboard (rich)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -563,6 +583,379 @@ if RICH_AVAILABLE:
                 title="[bold]📋 Log[/]",
                 border_style="dim",
             )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  DualTransferDisplay — compact A↔B loopback dashboard (rich)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+if RICH_AVAILABLE:
+
+    class _NodePanel:
+        """One side (A=TX, B=RX) of the compact loopback dashboard.
+
+        Exposes the same public surface as :class:`TransferDisplay` so the
+        ``test`` orchestrator can drive both nodes through one interface.
+        """
+
+        _STAT_KEYS = (
+            "frames_sent", "frames_acked", "retransmissions", "fer", "pdr",
+            "payload_bps", "throughput_bps", "rtt_ms", "rto_ms", "window",
+            "nacks", "rssi_dbm", "rs_corrections", "crc_errors",
+        )
+
+        def __init__(self, key: str, mode: str, display: "DualTransferDisplay") -> None:
+            self.key = key
+            self.mode = mode
+            self._display = display
+            self.status = "IDLE"
+            self.file_name = "(waiting…)"
+            self.file_size = 1
+            self.total_frames = 1
+            self.bytes_done = 0
+            self.frames_done = 0
+            self.stats: Dict[str, Any] = {k: 0 for k in self._STAT_KEYS}
+            self.stats.update(fer=0.0, pdr=1.0, rssi_dbm=None)
+
+        # ── TransferDisplay-compatible API ───────────────────────────
+        def update_target(
+            self,
+            file_name: Optional[str] = None,
+            file_size: Optional[int] = None,
+            total_frames: Optional[int] = None,
+        ) -> None:
+            if file_name:
+                self.file_name = file_name
+            if file_size is not None and file_size > 0:
+                self.file_size = file_size
+            if total_frames is not None and total_frames > 0:
+                self.total_frames = total_frames
+            self._display._refresh()
+
+        def update_progress(self, bytes_done: int, frames_done: int) -> None:
+            self.bytes_done = bytes_done
+            self.frames_done = frames_done
+            self._display._refresh()
+
+        def update_stats(self, **kwargs: Any) -> None:
+            for key, value in kwargs.items():
+                if key in self.stats:
+                    self.stats[key] = value
+                else:
+                    logger.warning(
+                        "DualTransferDisplay: unknown metric %r ignored", key
+                    )
+            self._display._refresh()
+
+        def set_status(self, status: str) -> None:
+            self.status = status.upper()
+            self._display._refresh()
+
+        def add_log(self, message: str, level: str = "INFO") -> None:
+            self._display.add_log(f"{self.key}: {message}", level=level)
+
+    class DualTransferDisplay:
+        """Compact live dashboard for an in-process loopback run.
+
+        Both ends of the simulated link share one process, so one terminal can
+        show what a real pair of nodes shows on two screens: Node A (TX) and
+        Node B (RX) side by side with their own progress bars and ARQ counters,
+        plus one shared log panel underneath.
+
+        Each node is a :class:`_NodePanel` with the same methods as
+        :class:`TransferDisplay` (``update_target``/``update_progress``/
+        ``update_stats``/``set_status``/``add_log``), so the orchestrator codes
+        against one contract for the single-node and dual-node dashboards.
+        """
+
+        def __init__(self, label: str = "") -> None:
+            self.label = label
+            self._start_time = time.time()
+            self._nodes: Dict[str, _NodePanel] = {
+                "A": _NodePanel("A", "TX", self),
+                "B": _NodePanel("B", "RX", self),
+            }
+            self._logs: Deque[str] = deque(maxlen=5)
+            self._console = Console()
+            self._live: Optional[Live] = None
+
+        # ── public API ────────────────────────────────────────────────
+        def node(self, key: str) -> _NodePanel:
+            """Return the panel for ``"A"`` (TX) or ``"B"`` (RX)."""
+            return self._nodes[key]
+
+        def start(self) -> None:
+            self._start_time = time.time()
+            self._live = Live(
+                _LiveRenderable(self._build_layout),
+                console=self._console,
+                refresh_per_second=4,
+                transient=True,
+            )
+            self._live.start()
+
+        def stop(self) -> None:
+            """Idempotent teardown.
+
+            On a non-terminal console (``--live`` with stdout redirected) Rich
+            paints nothing at all for a transient Live, so print one final
+            snapshot instead of leaving the operator with no view.
+            """
+            if self._live is not None:
+                self._live.stop()
+                self._live = None
+            if not self._console.is_terminal:
+                self._console.print(self._build_layout())
+
+        def add_log(self, message: str, level: str = "INFO") -> None:
+            ts = time.strftime("%H:%M:%S")
+            self._logs.append(f"[{_level_style(level)}][{ts}][/] {message}")
+            self._refresh()
+
+        def set_status(self, status: str) -> None:
+            for node in self._nodes.values():
+                node.status = status.upper()
+            self._refresh()
+
+        # ── internal ──────────────────────────────────────────────────
+        def _refresh(self) -> None:
+            if self._live is not None:
+                self._live.refresh()
+
+        def _global_status(self) -> str:
+            statuses = {n.status for n in self._nodes.values()}
+            if "FAILED" in statuses:
+                return "FAILED"
+            if "TRANSFERRING" in statuses:
+                return "TRANSFERRING"
+            if statuses & {"CONNECTING", "WAITING"}:
+                return "CONNECTING"
+            if "COMPLETE" in statuses:
+                return "COMPLETE"
+            return "IDLE"
+
+        def _build_layout(self) -> Layout:
+            layout = Layout()
+            layout.split_column(
+                Layout(name="header", size=3),
+                Layout(name="body", size=8),
+                Layout(name="logs", size=7),
+            )
+            layout["header"].update(self._build_header())
+            layout["body"].update(self._build_body())
+            layout["logs"].update(self._build_log_panel())
+            return layout
+
+        def _build_header(self) -> Panel:
+            status = self._global_status()
+            style = {
+                "IDLE": "dim white",
+                "CONNECTING": "bold yellow",
+                "TRANSFERRING": "bold green",
+                "COMPLETE": "bold green",
+                "FAILED": "bold red",
+            }.get(status, "bold white")
+
+            text = Text()
+            text.append("PTAC", style="bold magenta")
+            text.append(f" v{__version__}  ", style="dim")
+            text.append("Loopback A↔B", style="bold cyan")
+            if self.label:
+                text.append(f"  {self.label}", style="dim")
+            text.append(
+                f"  │  {_format_time(time.time() - self._start_time)}  │  ",
+                style="white",
+            )
+            text.append(status, style=style)
+
+            return Panel(
+                text,
+                title="[bold magenta]━━━ PTAC Loopback — live pair ━━━[/]",
+                border_style="magenta",
+            )
+
+        def _build_body(self) -> Table:
+            grid = Table.grid(expand=True)
+            grid.add_column(ratio=1)
+            grid.add_column(ratio=1)
+            grid.add_row(
+                self._build_node(self._nodes["A"]),
+                self._build_node(self._nodes["B"]),
+            )
+            return grid
+
+        def _build_node(self, node: _NodePanel) -> Panel:
+            # Two panels share the terminal width; leave room for the labels
+            # that sit next to each bar.
+            bar_w = max(6, min(18, self._console.size.width // 2 - 26))
+            s = node.stats
+
+            byte_pct = (
+                node.bytes_done / node.file_size * 100 if node.file_size > 0 else 0
+            )
+            frame_pct = (
+                node.frames_done / node.total_frames * 100
+                if node.total_frames > 0
+                else 0
+            )
+
+            table = Table.grid(expand=True)
+            table.add_column(no_wrap=True, overflow="ellipsis")
+
+            table.add_row(Text.assemble(
+                ("📦 ", "bold white"),
+                (_compact_bar(byte_pct, bar_w), "green"),
+                (f" {byte_pct:3.0f}%  ", "white"),
+                (f"{_format_bytes_short(node.bytes_done)}/{_format_bytes_short(node.file_size)}", "dim"),
+            ))
+            table.add_row(Text.assemble(
+                ("📡 ", "bold white"),
+                (_compact_bar(frame_pct, bar_w), "cyan"),
+                (f" {frame_pct:3.0f}%  ", "white"),
+                (f"{node.frames_done}/{node.total_frames}", "dim"),
+            ))
+
+            if node.mode == "TX":
+                counters = (
+                    f"Sent {s['frames_sent']} · ACK {s['frames_acked']}"
+                    f" · RTX {s['retransmissions']}"
+                )
+            else:
+                # ACKs the receiver emits are not tracked as "sent frames" by
+                # the ARQ, so quoting frames_sent here would always read 0.
+                counters = f"Recv {s['frames_acked']} · NACK {s['nacks']}"
+            table.add_row(counters)
+
+            fer = s["fer"]
+            fer_text = (
+                Text(f"{fer:.3f}", style=_fer_style(fer))
+                if fer is not None else Text("—", style="dim")
+            )
+            table.add_row(Text.assemble(
+                ("FER ", "bold white"),
+                fer_text,
+                ("  PDR ", "bold white"),
+                (f"{s['pdr']:.3f}", _fer_style(1 - s["pdr"])),
+            ))
+
+            table.add_row(Text.assemble(
+                ("payload ", "bold white"),
+                (f"{s['payload_bps'] / 1000:.1f}", "bold cyan"),
+                (" · file ", "bold white"),
+                (f"{s['throughput_bps'] / 1000:.1f} kbps", "bold green"),
+            ))
+
+            link = f"RTT {s['rtt_ms']:.0f} · RTO {s['rto_ms']:.0f} ms · win {s['window']}"
+            if s["rssi_dbm"] is not None:
+                link += f" · {s['rssi_dbm']:.0f} dBm"
+            table.add_row(Text(link, style="dim"))
+
+            color = "green" if node.mode == "TX" else "cyan"
+            return Panel(
+                table,
+                title=f"[bold {color}]Node {node.key} · {node.mode} · {_short_status(node.status)}[/]",
+                border_style=color,
+            )
+
+        def _build_log_panel(self) -> Panel:
+            if self._logs:
+                log_text = Text.from_markup("\n".join(self._logs))
+            else:
+                log_text = Text("  (no messages yet)", style="dim")
+            return Panel(
+                log_text,
+                title="[bold]Log · both nodes[/]",
+                border_style="dim",
+            )
+
+
+class _FallbackNodePanel:
+    """Per-node state for :class:`DualTransferDisplayFallback`."""
+
+    def __init__(self, key: str, mode: str, display: "DualTransferDisplayFallback") -> None:
+        self.key = key
+        self.mode = mode
+        self._display = display
+        self.status = "IDLE"
+        self.file_name = "(waiting…)"
+        self.file_size = 1
+        self.total_frames = 1
+        self.bytes_done = 0
+        self.frames_done = 0
+        self.stats: Dict[str, Any] = {}
+
+    def update_target(self, file_name=None, file_size=None, total_frames=None) -> None:
+        if file_name:
+            self.file_name = file_name
+        if file_size is not None and file_size > 0:
+            self.file_size = file_size
+        if total_frames is not None and total_frames > 0:
+            self.total_frames = total_frames
+
+    def update_progress(self, bytes_done: int, frames_done: int) -> None:
+        self.bytes_done = bytes_done
+        self.frames_done = frames_done
+
+    def update_stats(self, **kwargs: Any) -> None:
+        self.stats.update(kwargs)
+
+    def set_status(self, status: str) -> None:
+        self.status = status.upper()
+
+    def add_log(self, message: str, level: str = "INFO") -> None:
+        self._display.add_log(f"{self.key}: {message}", level=level)
+
+
+class DualTransferDisplayFallback:
+    """No-``rich`` fallback for the dual-node dashboard.
+
+    Prints nothing while the transfer runs (a non-TTY run — CI, a log file —
+    does not want a 4 Hz spinner in it) and dumps both nodes' final state at
+    :meth:`stop`.
+    """
+
+    def __init__(self, label: str = "") -> None:
+        self.label = label
+        self._start_time = time.time()
+        self._nodes: Dict[str, _FallbackNodePanel] = {
+            "A": _FallbackNodePanel("A", "TX", self),
+            "B": _FallbackNodePanel("B", "RX", self),
+        }
+        self._logs: Deque[str] = deque(maxlen=8)
+
+    def node(self, key: str) -> _FallbackNodePanel:
+        return self._nodes[key]
+
+    def start(self) -> None:
+        self._start_time = time.time()
+
+    def stop(self) -> None:
+        if getattr(self, "_stopped", False):
+            return
+        self._stopped = True
+        elapsed = time.time() - self._start_time
+        print(f"\n{'═' * 60}")
+        print(f"  PTAC Loopback — A↔B   ({elapsed:.1f} s)")
+        print(f"{'═' * 60}")
+        for key in ("A", "B"):
+            n = self._nodes[key]
+            s = n.stats
+            print(f"  Node {key} ({n.mode}) {n.status}: {n.file_name}")
+            print(f"    bytes {n.bytes_done}/{n.file_size}"
+                  f" · frames {n.frames_done}/{n.total_frames}")
+            if s:
+                print(f"    sent {s.get('frames_sent', 0)} · acked {s.get('frames_acked', 0)}"
+                      f" · rtx {s.get('retransmissions', 0)}")
+        print(f"{'═' * 60}\n")
+
+    def add_log(self, message: str, level: str = "INFO") -> None:
+        ts = time.strftime("%H:%M:%S")
+        self._logs.append(f"[{ts}] {level}: {message}")
+
+    def set_status(self, status: str) -> None:
+        for node in self._nodes.values():
+            node.status = status.upper()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

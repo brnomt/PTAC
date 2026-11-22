@@ -147,6 +147,78 @@ class DisplayContractTest(unittest.TestCase):
             d.stop()
 
 
+class DualDashboardTest(unittest.TestCase):
+    """Compact A↔B dashboard for in-process loopback runs.
+
+    Both ends of a simulated link live in one process, so the operator can see
+    what a real pair shows on two screens — one panel per node — on one
+    terminal, in a layout that fits an 80x24 window.
+    """
+
+    def _dual(self):
+        try:
+            from ptac.ui import DualTransferDisplay, RICH_AVAILABLE
+        except ImportError:  # pragma: no cover
+            self.skipTest("rich not installed")
+        if not RICH_AVAILABLE:  # pragma: no cover
+            self.skipTest("rich not installed")
+        return DualTransferDisplay(label="test")
+
+    def test_both_nodes_fit_one_terminal(self):
+        from rich.console import Console
+
+        d = self._dual()
+        a, b = d.node("A"), d.node("B")
+        self.assertEqual((a.mode, b.mode), ("TX", "RX"))
+        for n in (a, b):
+            n.update_target(file_name="f.bin", file_size=50000, total_frames=309)
+            n.update_progress(25000, 150)
+            n.set_status("TRANSFERRING")
+        a.update_stats(frames_sent=155, frames_acked=150, retransmissions=5,
+                       pdr=0.968, throughput_bps=40000, payload_bps=18000)
+        b.update_stats(frames_sent=150, frames_acked=150, nacks=1, pdr=0.99)
+
+        console = Console(width=80, height=24, record=True)
+        console.print(d._build_layout())
+        text = console.export_text()
+        self.assertIn("Node A · TX", text)
+        self.assertIn("Node B · RX", text)
+        self.assertIn("50%", text)   # both bars at halfway
+
+    def test_receiver_fer_is_dash_not_zero(self):
+        """RX cannot measure frame loss, so its FER must not read 0.000."""
+        from rich.console import Console
+
+        d = self._dual()
+        b = d.node("B")
+        b.update_stats(fer=None)
+        console = Console(width=80, height=24, record=True)
+        console.print(d._build_node(b))
+        self.assertIn("—", console.export_text())
+
+    def test_unknown_metric_is_reported(self):
+        d = self._dual()
+        with self.assertLogs("ptac.ui", level=logging.WARNING) as caught:
+            d.node("A").update_stats(bogus_metric=1)
+        self.assertIn("bogus_metric", caught.output[0])
+
+    def test_node_logs_are_prefixed_with_the_node(self):
+        d = self._dual()
+        d.node("B").add_log("FILE_META received")
+        self.assertTrue(any("B: FILE_META received" in line for line in d._logs))
+
+    def test_fallback_has_the_same_contract(self):
+        from ptac.ui import DualTransferDisplayFallback
+
+        d = DualTransferDisplayFallback()
+        for key in ("A", "B"):
+            d.node(key).update_target(file_name="f", file_size=10, total_frames=2)
+            d.node(key).update_progress(10, 2)
+            d.node(key).set_status("COMPLETE")
+        self.assertEqual(d.node("A").status, "COMPLETE")
+        self.assertEqual(d.node("B").frames_done, 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

@@ -187,7 +187,10 @@ hash mismatch devuelve `!= 0`.
 En la CLI el panel de consola va **apagado** (`console=False`): el dashboard
 `rich` ya es dueño de la terminal y dos escritores se pisarían. El log es lo que
 importa aquí; el panel se ve con `tools/telemetry_demo.py`. En el subcomando
-`test`, TX escribe `ptac_telemetry.jsonl` y RX `ptac_telemetry.rx.jsonl`.
+`test`, TX escribe `ptac_telemetry.jsonl` y RX `ptac_telemetry.rx.jsonl`, y en
+una terminal interactiva se dibuja además el panel compacto A↔B descrito en
+[`live_dashboard.md`](live_dashboard.md) (muestrea los mismos contadores, a
+250 ms, sin tocar el radio).
 
 ### Uso programático
 
