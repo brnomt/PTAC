@@ -81,17 +81,30 @@
 <tr><td>Payload</td><td class="n">162</td><td>El trozo.</td></tr>
 <tr><td><strong>Total ARQ</strong></td><td class="n"><strong>176</strong></td><td>6 de cabecera + 8 de id + 162 de datos.</td></tr>
 </table>
-<p class="muted">El orden real en el cable ARQ es <code>[tipo][seq][sid_len][payload_len][session_id][payload]</code> (<code>ARQFrame.to_bytes</code>). La tabla de <code>packet_specification.md</code> dibuja el id antes del largo de payload; el empaquetado no.</p>
+<p class="muted">El orden real en el cable ARQ es <code>[tipo][seq][sid_len][payload_len][session_id][payload]</code> (<code>ARQFrame.to_bytes</code>, <code>ptac/transport/arq.py:207-214</code>): <code>struct.pack("&gt;B H B H", …)</code> pone <code>payload_len</code> antes del id. Coincide con <code>packet_specification.md</code>; el docstring de la clase (<code>arq.py:177</code>) es el que lo dibuja al revés.</p>
 
 <h3>Capa de enlace — siempre 243 B en un DATA lleno</h3>
 <table>
 <tr><th>Campo</th><th class="n">Bytes</th><th>Qué es</th></tr>
 <tr><td>SOH + largo</td><td class="n">3</td><td><code>0x01</code> + largo del codeword (2 B). Van <em>fuera</em> de Reed-Solomon; el RX los trata como pista, no como candado.</td></tr>
 <tr><td>Datos + CRC-16</td><td class="n">178</td><td>Los 176 B ARQ + CRC-16-CCITT (2 B) <em>dentro</em> del bloque FEC. El CRC se chequea después de corregir.</td></tr>
-<tr><td>Paridad RS</td><td class="n">62</td><td>RS(240,178) acortado. Corrige hasta 31 bytes erróneos por trama.</td></tr>
-<tr><td>Interleave</td><td class="n">0 extra</td><td>Permuta los 240 B (profundidad 16). No agrega bytes. No protege ráfagas entre tramas distintas.</td></tr>
+<tr><td>Paridad RS</td><td class="n">62</td><td>RS(240,178), acortado de RS(255,193). Corrige hasta 31 bytes erróneos por trama. Los 15 símbolos que faltan para 255 son ceros virtuales: no viajan.</td></tr>
+<tr><td>Interleave</td><td class="n">0 extra</td><td>Permuta los 240 B dentro de una matriz exacta de 16 × 15 (profundidad 16). No agrega bytes ni cabecera. No protege ráfagas entre tramas distintas.</td></tr>
 <tr><td><strong>Al Pico</strong></td><td class="n"><strong>243</strong></td><td>3 + 240.</td></tr>
 </table>
+
+<h3>El “padding virtual” del RS — qué es y por qué 15, no 32</h3>
+<div class="card">
+<p>RS(240,178) no es un código nuevo: es <strong>RS(255,193) acortado</strong>. GF(2⁸) sólo admite codewords de hasta 255 símbolos, pero PTAC transmite 240. Esa diferencia no se rellena con bytes reales: el codificador antepone <strong>15 ceros virtuales</strong> al mensaje, calcula la paridad sobre el polinomio de 255 y <em>descarta los ceros antes de emitir</em>. El receptor hace lo inverso en memoria. Coste en aire: <strong>0 B</strong>.</p>
+<p>No se pierde capacidad de corrección: acortar un código lineal fijando símbolos de información en cero mantiene la distancia mínima (d = 63) y, por lo tanto, t = 31.</p>
+<p><strong>¿Por qué 15 y no 32?</strong> No es un valor elegido; sale de dos restricciones que se cruzan:</p>
+<ol class="flow">
+<li>El CC1101 limita el paquete a 255 B (<code>MAX_PACKET_SIZE</code>). El sobre <code>[SOH:1][len:2]</code> viaja fuera del codeword → <code>n ≤ 252</code>.</li>
+<li>El interleaver tiene profundidad 16 y debe partir el codeword en una matriz exacta → <code>n</code> múltiplo de 16. El mayor múltiplo de 16 que entra en 252 es <strong>240 = 15 × 16</strong>.</li>
+</ol>
+<p>Por eso el acortamiento es <code>255 − 240 = 15</code>. Acortar más (por ejemplo 32 → n ≈ 223/224) no mejora nada: la corrección la fija la paridad (2t = 62), no el acortamiento. Con paridad fija sólo se pierden ~16 B de payload por trama; si se recorta paridad para conservar el payload, t cae a 23. En ambos casos empeora.</p>
+<p class="muted">El codeword es de largo variable: sólo una trama ARQ de 176 B produce los 240 B. Un ACK de bloque (payload ARQ de 4 B) arma una trama de 18 B → codeword de 82 B y 85 B hacia el Pico, sin relleno. El único “padding” del sistema son los 15 ceros que nunca salen del Pi.</p>
+</div>
 
 <div class="bar" title="243 B que el host le entrega al Pico">
   <span class="b-pay" style="width:66.7%">162 datos</span>
@@ -117,8 +130,8 @@
 <p class="muted">“ARQ” = bytes antes de FEC. “Host→Pico” = <code>encode_for_tx</code>. “Aire” = preamble 4 + sync 4 + length 1 + host + CRC radio 2. Sesión binaria de 8 B.</p>
 <table>
 <tr><th>Trama</th><th>Quién</th><th>Payload útil</th><th class="n">ARQ</th><th class="n">Host→Pico</th><th class="n">Aire</th></tr>
-<tr><td><code>SESSION_OPEN</code></td><td class="tx">TX</td><td>id de sesión (hasta 32 B en el payload del SYN)</td><td class="n">30</td><td class="n">97</td><td class="n">108</td></tr>
-<tr><td><code>ACK</code> SYN-ACK / META-ACK</td><td class="rx">RX</td><td>texto <code>SYN-ACK</code> (7) o <code>META-ACK</code> (8, +2 si resume)</td><td class="n">~21–23</td><td class="n">~88–90</td><td class="n">~99–101</td></tr>
+<tr><td><code>SESSION_OPEN</code></td><td class="tx">TX</td><td>id de sesión: 16 hex = 8 B binarios (el payload del SYN admite hasta 32 B)</td><td class="n">30</td><td class="n">97</td><td class="n">108</td></tr>
+<tr><td><code>ACK</code> SYN-ACK / META-ACK</td><td class="rx">RX</td><td>texto <code>SYN-ACK</code> (7) o <code>META-ACK</code> (8; +2 si resume)</td><td class="n">21–24</td><td class="n">88–91</td><td class="n">99–102</td></tr>
 <tr><td><code>FILE_META</code></td><td class="tx">TX</td><td>JSON <code>{f,s,c,h}</code> y opcional <code>m</code> (16 hex) y <code>o</code> (nombre de estación, ≤16 B). Ejemplo corto: 100 B JSON.</td><td class="n">114</td><td class="n">181</td><td class="n">192</td></tr>
 <tr><td><code>DATA</code> lleno</td><td class="tx">TX</td><td>162 B comprimidos</td><td class="n">176</td><td class="n">243</td><td class="n">254</td></tr>
 <tr><td><code>ACK</code> de bloque</td><td class="rx">RX</td><td><code>OK</code> + marca de agua 2 B (seq contiguo)</td><td class="n">18</td><td class="n">85</td><td class="n">96</td></tr>
@@ -159,7 +172,7 @@
 <li>Cada 16 DATA hay un turno de ACK (~85–100 B de aire + el tiempo de darse vuelta).</li>
 <li>Con tramas perdidas, cada hueco espera un NACK y una retransmisión. Ahí el número baja a ~20 kbps aunque el RSSI sea excelente.</li>
 </ul>
-<p class="muted">Fuente de los 243/176/162: <code>ptac/config.py</code>, <code>ptac/link/codec.py</code>, <code>ptac/transport/arq.py</code>. Tamaños de control: corrida local de <code>encode_for_tx</code> el día de este HTML.</p>
+<p class="muted">Fuente: <code>ptac/config.py</code> (240/178/62/31, <code>PAYLOAD_MAX_SIZE</code>=162, ventana y bloque 16), <code>ptac/link/codec.py</code> (CRC-inside-FEC, interleave 16×15 sin padding) y <code>ptac/transport/arq.py</code> (formato ARQ y payloads de control). PHY desde <code>firmware/cc1101_spi.py</code>: <code>MDMCFG1=0x22</code> → 4 B de preamble; <code>MDMCFG2=0x13</code> → sync 30/32 (4 B en el aire). Fórmulas: <code>host→Pico = 3 + (ARQ + 2 + 62)</code>; <code>aire = 4 + 4 + 1 + host→Pico + 2</code>. Un ACK no se rellena: el codeword crece con el mensaje.</p>
 </main>
 </body>
 </html>
