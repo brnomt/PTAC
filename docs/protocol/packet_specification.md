@@ -11,10 +11,14 @@ Operates in **Variable Packet Length Mode** (`PKTLEN = 0xFF`, `PKTCTRL0 = 0x05`)
 ```
 ┌──────────────┬──────────────┬──────────────┬────────────────────────┬──────────────┐
 │ Preamble     │ Sync Word    │ Length Byte  │ Link Layer Payload     │ Hardware CRC │
-│ (4 Bytes)    │ (2 Bytes)    │ (1 Byte)     │ (Variable <= 243 B)    │ (2 Bytes)    │
-│ 0xAA 0xAA... │ 0xD3 0x91    │ N (<= 243)   │ FEC Data (plaintext)   │ CC1101 HW    │
+│ (4 Bytes)    │ (4 Bytes)    │ (1 Byte)     │ (Variable <= 243 B)    │ (2 Bytes)    │
+│ 0xAA 0xAA... │ 0xD3 91 D3 91 │ N (<= 243)   │ FEC Data (plaintext)   │ CC1101 HW    │
 └──────────────┴──────────────┴──────────────┴────────────────────────┴──────────────┘
 ```
+
+Sync is **30/32 bits** (`MDMCFG2 = 0x13`): the 16-bit register value `0xD391` is
+repeated to a 32-bit (4-byte) sync field on air, tolerating up to 2 bit errors.
+Preamble is **4 bytes** (`MDMCFG1 = 0x22`).
 
 `PKTCTRL1 = 0x04` appends the 2 status bytes (RSSI, LQI|CRC_OK) and leaves CRC
 autoflush **off**: a frame that fails the hardware CRC is still delivered to the
@@ -43,6 +47,13 @@ padding**: the permutation (16 rows × ⌈L/16⌉ columns, row-write/column-read
 defined by the codeword length L alone. v1.1 carried a 2-byte `Orig Length`
 here, and it caused 100 % of the frame losses at 1–5 % byte-error rate (see
 PTAC.md §Interleaving).
+
+The code is **RS(255,193) shortened to RS(240,178)**: 15 leading information
+symbols are fixed at zero and never transmitted, so the codeword on the wire is
+240 B (see `link_layer_fec.md` §Shortened Code & Virtual Padding). 240 = 15 × 16
+is also the largest multiple of the interleaving depth that fits
+`255 − 3 = 252` B, which is why the shortening is 15 and not 32: shortening
+further only costs payload, it does not add correction (t stays 31).
 
 ### Maximum Byte Budget for Full DATA Frame
 - SOH Header: `1 Byte` (`0x01`)
