@@ -113,3 +113,65 @@ command `0x0F` answers `unknown command: 15`.
 - The firmware keeps `freqoff.txt` across reflashes. To read it:
   `python3 firmware/flash.py --repl --port P`, then
   `python3 -m mpremote connect P fs cp :freqoff.txt /dev/stdout`, then reflash.
+
+## A slow host is not a slow link: the Windows scheduler tick
+
+**If one host runs the same TX at a fraction of another host's speed, with the same
+hardware and the same firmware, suspect the host's timer resolution before the
+radio.** It is a property of the machine, not of the air, and it moves with the node
+when you swap them.
+
+Windows rounds every `sleep`, `select` and `WaitForSingleObject` up to the system
+tick, **15.625 ms by default** (it is finer only while some process requests it with
+`timeBeginPeriod`). The ARQ's half-duplex turnaround is built out of waits far
+shorter than one tick:
+
+| Site | Asks for | Gets at the default tick |
+|---|---|---|
+| `arq.py` `_sender_blocked()` poll | 2 ms | 15.5 ms |
+| `arq.py` `_ack_listener` idle poll | 5 ms | 15.5 ms |
+| reply guard (continuous-RX firmware) | 2 ms | 15.5 ms |
+
+Measured on a default-resolution Windows box with the repo's timing-faithful
+loopback (3 KB, `PicoTiming`, three alternating runs):
+
+| Timer | Wall time | Payload |
+|---|---|---|
+| default (15.6 ms tick) | 17.1-18.4 s | **1.31-1.43 kbps** |
+| `timeBeginPeriod(1)` | 6.74-6.76 s | **3.55-3.56 kbps** |
+
+**2.5-2.7x, reproducible**, with 13 % of wall time lost purely to oversleep and the
+fine-timer runs stable to two decimals. That is the shape of the "30 kbps here,
+3 kbps there" report, and it is not measurable in `FER`, `RSSI` or `LQI` — the air
+is fine; the host just answers late.
+
+The fix lives in `ptac/radio/cc1101.py` (`_HighResolutionTimer`): `connect()` holds
+the timer at 1 ms for the life of the connection and `close()` releases it. It is a
+no-op off Windows and degrades silently if the request is refused.
+
+```
+python -m unittest tests.test_ptac.TestWindowsHighResolutionTimer -v
+```
+
+To confirm the diagnosis on any host, do not theorise — measure it:
+
+```
+python -c "
+import asyncio, statistics, time
+async def m(d, n=25):
+    xs = []
+    for _ in range(n):
+        t0 = time.perf_counter(); await asyncio.sleep(d)
+        xs.append((time.perf_counter() - t0) * 1000)
+    return statistics.median(xs)
+print('ask 2 ms -> got', round(asyncio.run(m(0.002)), 2), 'ms')
+"
+```
+
+About 3 ms means the host is fine; about **15.5 ms** means it is running at the
+default tick and every ARQ turnaround on it is paying a full frame time of dead
+air. `tools/host_latency.py` prints the turnaround this affects as well; run it on
+the slow host and compare its medians against the Linux reference in its
+docstring. Two hosts, same binary, same firmware, different medians = the host,
+not the link.
+

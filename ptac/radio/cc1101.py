@@ -175,6 +175,93 @@ def detect_pico_port() -> str:
 
 _READ_SLICE_S = 0.05  # pyserial read timeout, set once; deadlines are looped
 
+
+class _HighResolutionTimer:
+    """Hold Windows' system timer at 1 ms while a transfer is running.
+
+    Windows rounds every ``sleep``/``select``/``WaitForSingleObject`` to the
+    system tick, which is **15.625 ms** by default (raised only while some
+    process asks for it with ``timeBeginPeriod``).  The ARQ is built out of
+    sleeps far shorter than that tick — ``_sender_blocked()`` polls at 2 ms,
+    the ACK listener at 5 ms, the loopback's Pico emulation at 2-7 ms — so on
+    a default-resolution host each of those waits a full tick instead.
+
+    Measured on a default-resolution Windows box with the repo's own
+    timing-faithful loopback (``PicoTiming``, same 3 KB transfer):
+
+        default timer        17.1 s   1.40 kbps   (oversleep = 13% of wall time)
+        timeBeginPeriod(1)    6.7 s   3.55 kbps   (oversleep ≈ 0)
+        ratio                 2.5x, reproducible over 3 alternating runs
+
+    That is the "same TX, same hardware, but one host does a fraction of the
+    speed" symptom: it is not the radio and not the protocol, it is how long
+    the host's own scheduler stretches every short wait on the half-duplex
+    turnaround path.  No-op everywhere except Windows.
+
+    The period is a per-process global on Windows, so it must be released on
+    the way out; :meth:`stop` is idempotent and safe from any thread.
+    """
+
+    def __init__(self) -> None:
+        self._winmm = None
+        self._active = False
+        self._lock = threading.Lock()
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    @staticmethod
+    def _load_winmm():
+        """The ``winmm`` DLL.  Split out so a test can inject a fake."""
+        import ctypes
+
+        return ctypes.WinDLL("winmm")
+
+    def start(self) -> bool:
+        """Ask Windows for a 1 ms timer.  Returns True if it was granted."""
+        with self._lock:
+            if self._active or sys.platform != "win32":
+                return self._active
+            try:
+                if self._winmm is None:
+                    self._winmm = self._load_winmm()
+                # 1 ms: the finest the scheduler offers; MMCSS could go finer
+                # still, but 1 ms is already 15x better and needs no session.
+                if self._winmm.timeBeginPeriod(1) != 0:
+                    self._winmm = None
+                    return False
+                self._active = True
+                logger.info(
+                    "Windows timer raised to 1 ms for the transfer "
+                    "(default 15.6 ms rounds every ARQ sleep)"
+                )
+            except Exception as exc:  # noqa: BLE001 — an optimisation, never fatal
+                logger.debug("timeBeginPeriod unavailable: %s", exc)
+                self._winmm = None
+                self._active = False
+            return self._active
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self._active or self._winmm is None:
+                return
+            try:
+                self._winmm.timeEndPeriod(1)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._winmm = None
+                self._active = False
+
+    def __enter__(self) -> "_HighResolutionTimer":
+        self.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+
 class PicoSerialTransport:
     """Async serial transport to the Pi Pico running PTAC firmware.
 
@@ -194,6 +281,7 @@ class PicoSerialTransport:
         # cancelled await from interleaving with the next command's worker.
         self._pending = deque()
         self._io_lock = threading.Lock()
+        self._hires = _HighResolutionTimer()
 
     def _get_lock(self):
         """Lazily create the asyncio lock (must be called within a running event loop)."""
@@ -344,6 +432,11 @@ class PicoSerialTransport:
             self._pending.clear()  # a reply owed on the old port never comes
             self.version = line
             logger.info("Pico connected: %s", line)
+            # Every command below runs against a 15.6 ms scheduler tick on a
+            # default Windows box, while the ARQ's turnaround budget is
+            # measured in single milliseconds.  Hold the timer at 1 ms for the
+            # life of the connection; released by close().
+            self._hires.start()
         except RadioInitError:
             raise
         except Exception as e:
@@ -469,9 +562,14 @@ class PicoSerialTransport:
 
     async def close(self):
         """Close serial connection."""
-        if self._serial and self._serial.is_open:
-            await asyncio.to_thread(self._serial.close)
-            self._serial = None
+        try:
+            if self._serial and self._serial.is_open:
+                await asyncio.to_thread(self._serial.close)
+                self._serial = None
+        finally:
+            # Release the 1 ms system timer even if the port was already gone:
+            # it is process-global on Windows and must not outlive the link.
+            self._hires.stop()
 
 
 def _is_raspberry_pi() -> bool:

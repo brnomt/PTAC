@@ -1703,6 +1703,66 @@ class TestBug24Bug30UartRobustness(unittest.TestCase):
         self.assertIsNone(transport._blocking_read_frame(fake, timeout=2.0))
 
 
+class TestWindowsHighResolutionTimer(unittest.TestCase):
+    """The ARQ's timing budget is measured in single milliseconds, but Windows
+    rounds every sleep to its system tick (15.625 ms by default).  On a
+    default-resolution host each short wait on the half-duplex turnaround path
+    costs a whole tick, which is why the *same* TX and the *same* hardware did
+    a fraction of the throughput on one host and not the other.
+
+    Measured with the repo's timing-faithful loopback (3 KB, PicoTiming):
+    1.31-1.43 kbps at the default tick vs a stable 3.56 kbps at 1 ms, over
+    alternating runs.  These tests pin the contract, not the machine speed.
+    """
+
+    def test_is_noop_off_windows(self):
+        from unittest import mock
+
+        from ptac.radio.cc1101 import _HighResolutionTimer
+        t = _HighResolutionTimer()
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertFalse(t.start())
+        self.assertFalse(t.active)
+
+    def test_start_is_idempotent_and_stop_releases(self):
+        from unittest import mock
+
+        from ptac.radio.cc1101 import _HighResolutionTimer
+
+        winmm = mock.Mock()
+        winmm.timeBeginPeriod.return_value = 0
+        t = _HighResolutionTimer()
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(_HighResolutionTimer, "_load_winmm",
+                                  return_value=winmm):
+            self.assertTrue(t.start())
+            self.assertTrue(t.active)
+            self.assertTrue(t.start())          # second call must not raise
+            t.stop()
+            self.assertFalse(t.active)
+            t.stop()                             # idempotent
+        winmm.timeBeginPeriod.assert_called_once_with(1)
+        winmm.timeEndPeriod.assert_called_once_with(1)
+        self.assertIsNone(t._winmm)
+
+    def test_failed_time_begin_period_is_not_fatal(self):
+        """A machine that refuses the request must degrade to the old
+        behaviour, never break the link."""
+        from unittest import mock
+
+        from ptac.radio.cc1101 import _HighResolutionTimer
+
+        winmm = mock.Mock()
+        winmm.timeBeginPeriod.return_value = 1  # TIMERR_NOERROR is 0
+        t = _HighResolutionTimer()
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(_HighResolutionTimer, "_load_winmm",
+                                  return_value=winmm):
+            self.assertFalse(t.start())
+        self.assertFalse(t.active)
+        winmm.timeEndPeriod.assert_not_called()
+
+
 class TestTxPipeline(unittest.TestCase):
     """CMD_TX pipelining (firmware 0.7.0): one TX reply owed at a time.
 

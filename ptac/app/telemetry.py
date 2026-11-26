@@ -62,6 +62,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import sys
 import time
 from collections import deque
@@ -335,6 +336,20 @@ def _coerce(raw: Any) -> RawCounters:
 # =====================================================================
 
 
+def host_identity() -> str:
+    """Name of this machine, to attribute a telemetry log to the host that wrote it.
+
+    ``sys.platform`` is the same string on every Windows box, so two hosts
+    could not be told apart in a log — and "this host does 30 kbps, that one
+    does 3" is a question *about which host*.  Never raises: telemetry must not
+    be able to sink a transfer, so any failure degrades to ``"?"``.
+    """
+    try:
+        return socket.gethostname() or "?"
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
 def read_host_memory() -> tuple:
     """Devuelve ``(heap_free_bytes, gc_pauses)`` del host, o ``(None, None)``.
 
@@ -503,6 +518,11 @@ class TelemetryRecorder:
                 "interval_ms": self.interval_ms,
                 "window": self._window.maxlen,
                 "host": sys.platform,
+                # sys.platform is "win32" on *every* Windows box, so a log
+                # could not be attributed to the host that wrote it — and the
+                # whole "one host does 30 kbps, the other does 3" question is
+                # a question about *which* host.
+                "node": host_identity(),
                 "ts": time.time(),
             }
             self._fh.write(json.dumps(meta, ensure_ascii=False, separators=(",", ":")) + "\n")

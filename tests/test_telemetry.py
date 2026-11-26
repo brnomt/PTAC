@@ -81,6 +81,24 @@ class JsonlFormatTest(unittest.TestCase):
         self.assertTrue(all(r["kind"] == "sample" for r in records[1:]))
         self.assertEqual(len(records), 3)
 
+    def test_meta_names_the_host_that_wrote_it(self):
+        """``host`` is ``"win32"`` on every Windows box, so a log could not be
+        attributed to a machine.  The whole "this host does 30 kbps, that one
+        does 3" question is a question *about which host*, so the header has to
+        carry the node name too."""
+        import socket
+
+        rec = TelemetryRecorder(
+            source=CallableSource(lambda: RawCounters()),
+            path=self.path, console=False, header=True,
+        )
+        rec.sample_once()
+        rec._finalize()
+
+        meta = _read_jsonl(self.path)[0]
+        self.assertEqual(meta["node"], socket.gethostname())
+        self.assertTrue(meta["node"])
+
     def test_sample_has_correlation_fields(self):
         rec = TelemetryRecorder(
             source=CallableSource(lambda: RawCounters(
