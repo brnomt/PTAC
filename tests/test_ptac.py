@@ -1064,6 +1064,53 @@ class TestBug22FileEndHandshake(unittest.TestCase):
         self.assertEqual(received, [])
 
 
+class TestRxDataPhaseTiming(unittest.TestCase):
+    """RX rates must be billed for the data phase, not the whole session.
+
+    receive_file() spans the idle wait for SYN/FILE_META before the data and
+    the FILE_END linger after it.  Dividing bytes by that whole span reported
+    ~1/3 of the rate the sender logged for the same transfer (measured on
+    hardware: 4.6 kbps on RX against 31 kbps on TX for one 4 KB file).
+    """
+
+    def test_rx_data_seconds_is_zero_before_receive_runs(self):
+        from ptac.transport.arq import SelectiveRepeatARQ
+
+        async def send(b): pass
+        async def recv(t): raise asyncio.TimeoutError
+
+        arq = SelectiveRepeatARQ(send, recv, window_size=4, ack_timeout=0.2)
+        self.assertEqual(arq.rx_data_seconds, 0.0)
+        self.assertEqual(arq.get_metrics()["rx_data_seconds"], 0.0)
+
+    def test_rx_data_seconds_covers_only_the_data_phase(self):
+        """The FILE_END linger must not be billed to the link."""
+        from ptac.transport.arq import SelectiveRepeatARQ, ARQFrame
+
+        async def run():
+            q: asyncio.Queue = asyncio.Queue()
+
+            async def send(b): pass
+            async def recv(t): return await asyncio.wait_for(q.get(), timeout=t / 1000)
+
+            arq = SelectiveRepeatARQ(send, recv, window_size=4, ack_timeout=0.2,
+                                     max_retries=3)
+            # One chunk, then FILE_END: the data phase ends at the FILE_END
+            # break, well before the linger that follows it.
+            await q.put(ARQFrame(FrameType.DATA, 0, b"X", session_id="s1").to_bytes())
+            await q.put(ARQFrame(FrameType.FILE_END, 1, b"", session_id="s1").to_bytes())
+            received = await arq.receive(session_id="s1", expected_total=1)
+            return arq, received
+
+        arq, received = asyncio.run(run())
+        self.assertEqual(received, [b"X"])
+        data_s = arq.rx_data_seconds
+        self.assertGreater(data_s, 0.0)
+        # The linger alone is max(2.5*ack_timeout, 1.0) = 1.0 s here.
+        self.assertLess(data_s, 1.0, f"data phase ({data_s:.3f}s) absorbed the linger")
+        self.assertAlmostEqual(arq.get_metrics()["rx_data_seconds"], data_s, places=6)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 #  BUG-23 — Session filtering (multi-node cross-talk)
 # ═══════════════════════════════════════════════════════════════════════════════

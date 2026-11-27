@@ -317,6 +317,8 @@ class SelectiveRepeatARQ:
         self._timeout_floor = min(0.2, ack_timeout)
         self._timeout_ceiling = max(10.0, ack_timeout)
         self._send_started_at = 0.0
+        self._recv_started_at = 0.0   # RX data-phase clock (see rx_data_seconds)
+        self._recv_finished_at = 0.0
         self.start_seq = 0  # resumed chunks of the current transfer
 
         # Sender state
@@ -415,6 +417,14 @@ class SelectiveRepeatARQ:
         self._file_end_seq = 0
         self._rx_session_id = ""
         self._file_end_session_id = ""
+        # RX data-phase wall clock.  receive_file() spans far more than the
+        # transfer: the idle wait for SYN/FILE_META before it, the SHA-256 pass
+        # and the post-transfer FILE_END linger after it.  Rates derived from
+        # the whole session under-reported the link badly (measured: 4.6 kbps
+        # here against 31 kbps on the sender for the same 4 KB).  The TX side
+        # already timestamps its data phase this way (_send_started_at).
+        self._recv_started_at = 0.0
+        self._recv_finished_at = 0.0
 
     def _drop_foreign(self, frame: "ARQFrame", where: str) -> None:
         """Count a frame from another session; INFO once per session, then DEBUG."""
@@ -955,6 +965,7 @@ class SelectiveRepeatARQ:
             raise ValueError("resuming (start_seq > 0) needs the on_chunk sink")
         self.reset_session()
         self._on_chunk = on_chunk
+        self._recv_started_at = time.monotonic()
         self.start_seq = start_seq  # see send(): excluded from rates
         # Resume: chunks below start_seq are already in the sink's .part.
         for seq in range(start_seq):
@@ -1120,6 +1131,10 @@ class SelectiveRepeatARQ:
         # Without this, a single lost FILE_ACK would make the sender
         # exhaust its retries and fail a transfer the receiver has
         # already completed — the exact node-state desync BUG-22 reports.
+        # The data phase ends here: everything below (this linger, the
+        # caller's SHA-256 pass, FILE_ACK) is housekeeping, not air time, and
+        # must not be billed to the link rate.
+        self._recv_finished_at = time.monotonic()
         if completed_without_end and expected_total > 0:
             # The ACK for the frame that completed the file (often a gap-NACK
             # repair, card #72) is the only one carrying the full cumulative
@@ -1456,7 +1471,21 @@ class SelectiveRepeatARQ:
             "session_state": self._session_state.name,
             "rtt_estimate_s": round(self._rtt_estimate, 4),
             "adaptive_timeout_s": round(self.ack_timeout, 4),
+            "rx_data_seconds": self.rx_data_seconds,
         }
+
+    @property
+    def rx_data_seconds(self) -> float:
+        """Wall time the RX data phase took, or 0.0 if it never ran.
+
+        Excludes the idle wait for SYN/FILE_META and the post-transfer FILE_END
+        linger, so a rate divided by it is comparable to the sender's, which
+        times its side with ``_send_started_at``.
+        """
+        if not self._recv_started_at:
+            return 0.0
+        end = self._recv_finished_at or time.monotonic()
+        return max(end - self._recv_started_at, 0.0)
 
 
 # =====================================================================

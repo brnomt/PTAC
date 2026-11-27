@@ -1001,8 +1001,14 @@ class PTACNode:
 
             # ── 9. Metrics ──
             end_time = time.time()
-            duration = end_time - start_time or 1e-6
+            # Bill the link for the data phase only.  start_time/end_time below
+            # still describe the whole session (SYN wait, SHA-256, linger) and
+            # stay in the record, but a rate divided by them under-reported the
+            # receiver badly — the TX times its side with _send_started_at, so
+            # the same 31 kbps transfer showed as 4.6 kbps here.
             arq_metrics = arq.get_metrics()
+            data_s = arq_metrics.get("rx_data_seconds") or 0.0
+            duration = data_s or (end_time - start_time) or 1e-6
             metrics = self._rxq.fill(TransferMetrics(
                 session_id=session_id,
                 frames_sent=arq_metrics.get("frames_sent", 0),
@@ -1719,13 +1725,19 @@ async def cmd_receive(args) -> int:
             # output path: everything it knew about the transfer — frames,
             # throughput, how many frames the FEC had to repair — was computed,
             # stored in the database and then never shown to the operator.
-            elapsed = max(time.time() - rx_started, 1e-6)
+            # Time the data phase, not the session: `elapsed` used to run from
+            # FILE_META until this line, so the FILE_END linger after
+            # acknowledge_file() (2.5x the adaptive RTO, 5 s measured) and the
+            # SHA-256 pass were billed to the link and reported ~1/3 of the
+            # rate the sender logged for the same transfer.
+            arq_done = node.active_arq
+            elapsed = (getattr(arq_done, "rx_data_seconds", 0.0)
+                       or max(time.time() - rx_started, 1e-6))
             size_on_disk = os.path.getsize(outpath)
             # Scale by the fraction of the stream this attempt actually moved:
             # a resumed transfer keeps the full file size but only ran for the
             # tail, and reporting the whole file over that time inflated both
             # rates (the live panel already scales this way).
-            arq_done = node.active_arq
             total_chunks = getattr(arq_done, "_total_frames", 0) or 0
             moved = ((rx_frames - getattr(arq_done, "start_seq", 0)) / total_chunks
                      if total_chunks > 0 else 1.0)
