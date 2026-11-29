@@ -31,15 +31,15 @@
   <rect width="1100" height="750" fill="#ffffff"/>
 
   <!-- Title -->
-  <text x="550" y="30" text-anchor="middle" class="main-title">Diagrama de Despliegue — Sistema PTAC</text>
-  <text x="550" y="52" text-anchor="middle" class="topo-label">Topología Peer-to-Peer — Sin punto único de fallo</text>
+  <text x="550" y="30" text-anchor="middle" class="main-title">Deployment Diagram — PTAC System</text>
+  <text x="550" y="52" text-anchor="middle" class="topo-label">Peer-to-Peer Topology — No single point of failure</text>
 
   <!-- ==================== NODO EMISOR (left) ==================== -->
   <!-- 3D shadow -->
   <rect x="49" y="89" width="470" height="570" class="node-shadow" rx="8"/>
   <!-- Main box -->
   <rect x="45" y="85" width="470" height="570" class="node-box" rx="8"/>
-  <text x="280" y="112" text-anchor="middle" class="node-title">«node» Nodo PTAC (Emisor)</text>
+  <text x="280" y="112" text-anchor="middle" class="node-title">«node» PTAC Node (Transmitter)</text>
 
   <!-- Node inner devices -->
   <!-- Device 1: Raspberry Pi Zero 2W -->
@@ -65,7 +65,7 @@
   <!-- Device 2: RP2040 -->
   <rect x="65" y="325" width="430" height="155" class="dev-box2" rx="5"/>
   <text x="78" y="345" class="dev-title">«device» Raspberry Pi Pico (RP2040)</text>
-  <text x="78" y="360" class="dev-meta">MicroPython — Puente UART</text>
+  <text x="78" y="360" class="dev-meta">MicroPython — UART bridge</text>
 
   <rect x="80" y="375" width="195" height="48" class="artifact-box" rx="4"/>
   <text x="92" y="391" class="artifact-title">«artifact» Firmware</text>
@@ -73,33 +73,33 @@
   <text x="92" y="419" class="artifact-text">UART bridge protocol</text>
 
   <rect x="290" y="375" width="185" height="48" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="302" y="391" class="dev-title" font-size="9">Configuración UART</text>
+  <text x="302" y="391" class="dev-title" font-size="9">UART configuration</text>
   <text x="302" y="405" class="dev-meta">921600 bps, 8N1</text>
-  <text x="302" y="419" class="dev-meta">Protocolo binario</text>
+  <text x="302" y="419" class="dev-meta">Binary protocol</text>
 
   <!-- Device 3: CC1101 -->
   <rect x="65" y="500" width="430" height="100" class="dev-box" rx="5"/>
-  <text x="78" y="520" class="dev-title">«device» CC1101 Transceptor</text>
+  <text x="78" y="520" class="dev-title">«device» CC1101 Transceiver</text>
   <text x="78" y="535" class="dev-meta">SPI Slave — Sub-1 GHz ISM</text>
   <rect x="80" y="548" width="195" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="92" y="563" class="dev-title" font-size="9">Configuración RF</text>
+  <text x="92" y="563" class="dev-title" font-size="9">RF configuration</text>
   <text x="92" y="577" class="dev-meta">433.95 MHz · 2-GFSK · 250 kbps</text>
   <text x="92" y="591" class="dev-meta">Sync word: 0xD391</text>
   <rect x="290" y="548" width="185" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="302" y="563" class="dev-title" font-size="9">Modo</text>
+  <text x="302" y="563" class="dev-title" font-size="9">Mode</text>
   <text x="302" y="577" class="dev-meta">TDD (Time Division Duplex)</text>
   <text x="302" y="591" class="dev-meta">Payload ≤ 255 B (FIFO 64 B)</text>
 
   <!-- Device 4: Antena -->
   <rect x="65" y="615" width="430" height="28" class="dev-box2" rx="5"/>
-  <text x="78" y="634" class="dev-title">«device» Antena 430–440 MHz — ¼λ monopolo</text>
+  <text x="78" y="634" class="dev-title">«device» Antenna 430–440 MHz — ¼λ monopole</text>
 
   <!-- ==================== NODO RECEPTOR (right) ==================== -->
   <!-- 3D shadow -->
   <rect x="579" y="89" width="470" height="570" class="node-shadow" rx="8"/>
   <!-- Main box -->
   <rect x="575" y="85" width="470" height="570" class="node-box" rx="8"/>
-  <text x="810" y="112" text-anchor="middle" class="node-title">«node» Nodo PTAC (Receptor)</text>
+  <text x="810" y="112" text-anchor="middle" class="node-title">«node» PTAC Node (Receiver)</text>
 
   <!-- Device 1: Raspberry Pi Zero 2W -->
   <rect x="595" y="130" width="430" height="175" class="dev-box" rx="5"/>
@@ -123,7 +123,7 @@
   <!-- Device 2: RP2040 -->
   <rect x="595" y="325" width="430" height="155" class="dev-box2" rx="5"/>
   <text x="608" y="345" class="dev-title">«device» Raspberry Pi Pico (RP2040)</text>
-  <text x="608" y="360" class="dev-meta">MicroPython — Puente UART</text>
+  <text x="608" y="360" class="dev-meta">MicroPython — UART bridge</text>
 
   <rect x="610" y="375" width="195" height="48" class="artifact-box" rx="4"/>
   <text x="622" y="391" class="artifact-title">«artifact» Firmware</text>
@@ -131,26 +131,26 @@
   <text x="622" y="419" class="artifact-text">UART bridge protocol</text>
 
   <rect x="820" y="375" width="185" height="48" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="832" y="391" class="dev-title" font-size="9">Configuración UART</text>
+  <text x="832" y="391" class="dev-title" font-size="9">UART configuration</text>
   <text x="832" y="405" class="dev-meta">921600 bps, 8N1</text>
-  <text x="832" y="419" class="dev-meta">Protocolo binario</text>
+  <text x="832" y="419" class="dev-meta">Binary protocol</text>
 
   <!-- Device 3: CC1101 -->
   <rect x="595" y="500" width="430" height="100" class="dev-box" rx="5"/>
-  <text x="608" y="520" class="dev-title">«device» CC1101 Transceptor</text>
+  <text x="608" y="520" class="dev-title">«device» CC1101 Transceiver</text>
   <text x="608" y="535" class="dev-meta">SPI Slave — Sub-1 GHz ISM</text>
   <rect x="610" y="548" width="195" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="622" y="563" class="dev-title" font-size="9">Configuración RF</text>
+  <text x="622" y="563" class="dev-title" font-size="9">RF configuration</text>
   <text x="622" y="577" class="dev-meta">433.95 MHz · 2-GFSK · 250 kbps</text>
   <text x="622" y="591" class="dev-meta">Sync word: 0xD391</text>
   <rect x="820" y="548" width="185" height="38" fill="#FFF8E1" stroke="#D4A017" stroke-width="1.2" rx="4"/>
-  <text x="832" y="563" class="dev-title" font-size="9">Modo</text>
+  <text x="832" y="563" class="dev-title" font-size="9">Mode</text>
   <text x="832" y="577" class="dev-meta">TDD (Time Division Duplex)</text>
   <text x="832" y="591" class="dev-meta">Payload ≤ 255 B (FIFO 64 B)</text>
 
   <!-- Device 4: Antena -->
   <rect x="595" y="615" width="430" height="28" class="dev-box2" rx="5"/>
-  <text x="608" y="634" class="dev-title">«device» Antena 430–440 MHz — ¼λ monopolo</text>
+  <text x="608" y="634" class="dev-title">«device» Antenna 430–440 MHz — ¼λ monopole</text>
 
   <!-- ==================== CONNECTIONS WITHIN NODES ==================== -->
   <!-- Emisor: Pi Zero 2W ↔ RP2040 -->
@@ -181,11 +181,11 @@
   <text x="535" y="566" class="conn-detail">433.95 MHz · 2-GFSK</text>
   <text x="535" y="578" class="conn-detail">250 kbps · TDD</text>
 
-  <!-- ==================== OPTIONAL: PC Diagnóstico ==================== -->
+  <!-- ==================== OPTIONAL: Diagnostic PC ==================== -->
   <rect x="300" y="680" width="200" height="55" class="dev-box2" rx="5"/>
-  <text x="315" y="700" class="dev-title" font-size="10">«device» PC Diagnóstico</text>
+  <text x="315" y="700" class="dev-title" font-size="10">«device» Diagnostic PC</text>
   <text x="315" y="714" class="dev-meta">USB ↔ UART bridge</text>
-  <text x="315" y="726" class="dev-meta">Monitor serial · Logs · Depuración</text>
+  <text x="315" y="726" class="dev-meta">Serial monitor · Logs · Debugging</text>
 
   <!-- PC to Pi Zero 2W (Emisor) -->
   <path d="M 300 710 L 65 710 L 65 290 L 65 305" stroke="#aaa" stroke-width="1" stroke-dasharray="4,4" fill="none"/>
@@ -194,9 +194,9 @@
   <!-- Legend -->
   <rect x="780" y="680" width="280" height="55" rx="4" fill="#FAFAFA" stroke="#CCC" stroke-width="1"/>
   <rect x="795" y="694" width="14" height="14" rx="2" fill="#F0F4FA" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="815" y="706" class="dev-meta">Nodo de despliegue</text>
+  <text x="815" y="706" class="dev-meta">Deployment node</text>
   <rect x="895" y="694" width="14" height="14" rx="2" fill="#E8E8E8" stroke="#333" stroke-width="1.2"/>
-  <text x="915" y="706" class="dev-meta">Dispositivo físico</text>
+  <text x="915" y="706" class="dev-meta">Physical device</text>
   <rect x="795" y="716" width="14" height="14" rx="2" fill="#E8F0FE" stroke="#1E3A5F" stroke-width="1"/>
-  <text x="815" y="728" class="dev-meta">Artefacto / configuración</text>
+  <text x="815" y="728" class="dev-meta">Artifact / configuration</text>
 </svg>

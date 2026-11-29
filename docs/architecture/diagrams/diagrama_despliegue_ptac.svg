@@ -13,32 +13,32 @@
   </defs>
 
   <!-- Title -->
-  <text x="600" y="32" text-anchor="middle" font-size="17" font-weight="bold" fill="#1E3A5F">Diagrama de Despliegue — Arquitectura PTAC</text>
-  <text x="600" y="52" text-anchor="middle" font-size="12" fill="#627D98">Protocolo de Transmisión de Archivos Críticos — 4 Capas, 2 Nodos P2P</text>
+  <text x="600" y="32" text-anchor="middle" font-size="17" font-weight="bold" fill="#1E3A5F">Deployment Diagram — PTAC Architecture</text>
+  <text x="600" y="52" text-anchor="middle" font-size="12" fill="#627D98">Critical File Transfer Protocol — 4 Layers, 2 P2P Nodes</text>
   <line x1="100" y1="62" x2="1100" y2="62" stroke="#1E3A5F" stroke-width="1.5"/>
 
   <!-- ═══ NODO EMISOR ═══ -->
   <rect x="25" y="80" width="530" height="640" rx="8" fill="url(#nodeBg)" stroke="#1E3A5F" stroke-width="2" filter="url(#shadow)"/>
   <rect x="25" y="80" width="530" height="36" rx="8" fill="#1E3A5F"/><rect x="25" y="100" width="530" height="16" fill="#1E3A5F"/>
-  <text x="290" y="104" text-anchor="middle" font-size="14" font-weight="bold" fill="#fff" letter-spacing="1">NODO EMISOR</text>
+  <text x="290" y="104" text-anchor="middle" font-size="14" font-weight="bold" fill="#fff" letter-spacing="1">TRANSMITTER NODE</text>
 
   <!-- Pi Zero 2W Box -->
   <rect x="55" y="130" width="470" height="260" rx="6" fill="url(#piGrad)" filter="url(#shadowLight)"/>
-  <text x="290" y="155" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">Raspberry Pi Zero 2W — Computador Embebido Principal</text>
+  <text x="290" y="155" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">Raspberry Pi Zero 2W — Main Embedded Computer</text>
   <text x="290" y="173" text-anchor="middle" font-size="10" fill="#BCCCDC">Quad-core ARM A53 · 512 MB RAM · Python 3.x</text>
 
   <!-- Stack 4 Capas -->
   <rect x="75" y="188" width="430" height="48" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="95" y="209" font-size="11" font-weight="bold" fill="#334E68">PTACNode (main.py)</text><text x="95" y="225" font-size="9" fill="#627D98">Orquestador principal del pipeline de transmisión/recepción</text>
+  <text x="95" y="209" font-size="11" font-weight="bold" fill="#334E68">PTACNode (main.py)</text><text x="95" y="225" font-size="9" fill="#627D98">Main orchestrator of the transmission/reception pipeline</text>
 
   <rect x="75" y="244" width="430" height="46" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="95" y="262" font-size="11" font-weight="bold" fill="#334E68">Capa de Aplicación</text><text x="95" y="278" font-size="9" fill="#627D98">LZ4 + SHA-256 + HMAC-SHA256/64 + FileMetadata JSON</text>
+  <text x="95" y="262" font-size="11" font-weight="bold" fill="#334E68">Application Layer</text><text x="95" y="278" font-size="9" fill="#627D98">LZ4 + SHA-256 + HMAC-SHA256/64 + FileMetadata JSON</text>
 
   <rect x="75" y="297" width="430" height="46" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="95" y="315" font-size="11" font-weight="bold" fill="#334E68">Capa de Transporte</text><text x="95" y="331" font-size="9" fill="#627D98">Selective-Repeat ARQ · Ventana=16 · Timeout EWMA · Sesiones SYN/DATA/END</text>
+  <text x="95" y="315" font-size="11" font-weight="bold" fill="#334E68">Transport Layer</text><text x="95" y="331" font-size="9" fill="#627D98">Selective-Repeat ARQ · Window=16 · EWMA Timeout · SYN/DATA/END Sessions</text>
 
   <rect x="75" y="350" width="430" height="32" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="95" y="369" font-size="11" font-weight="bold" fill="#334E68">Capa de Enlace</text><text x="95" y="384" font-size="9" fill="#627D98">RS(240,178) · Interleaving (depth=16) · CRC-16-CCITT</text>
+  <text x="95" y="369" font-size="11" font-weight="bold" fill="#334E68">Link Layer</text><text x="95" y="384" font-size="9" fill="#627D98">RS(240,178) · Interleaving (depth=16) · CRC-16-CCITT</text>
 
   <!-- SQLite -->
   <rect x="350" y="245" width="80" height="20" rx="3" fill="#F0B429" opacity="0.9"/>
@@ -67,7 +67,7 @@
 
   <!-- Antenna -->
   <rect x="55" y="600" width="470" height="30" rx="6" fill="#8B8B8B" opacity="0.3"/>
-  <text x="290" y="621" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">Antena Omnidireccional 433 MHz</text>
+  <text x="290" y="621" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">433 MHz Omnidirectional Antenna</text>
 
   <!-- Leyenda Emisor -->
   <rect x="55" y="650" width="12" height="12" rx="2" fill="#1E3A5F"/><text x="73" y="662" font-size="9" fill="#627D98">Pi Zero 2W</text>
@@ -82,7 +82,7 @@
   <text x="600" y="453" text-anchor="middle" font-size="9" font-weight="bold" fill="#fff">RF Link</text>
   <text x="600" y="468" text-anchor="middle" font-size="8" fill="#fff">433.95 MHz</text>
   <text x="600" y="481" text-anchor="middle" font-size="8" fill="#fff">2-GFSK · 250 kbps</text>
-  <text x="600" y="494" text-anchor="middle" font-size="8" fill="#fff">semi-dúplex TDD</text>
+  <text x="600" y="494" text-anchor="middle" font-size="8" fill="#fff">half-duplex TDD</text>
 
   <line x1="555" y1="520" x2="645" y2="520" stroke="#F0B429" stroke-width="3" stroke-dasharray="6,3"/>
   <text x="600" y="537" text-anchor="middle" font-size="9" font-weight="bold" fill="#F0B429">← RF</text>
@@ -90,24 +90,24 @@
   <!-- ═══ NODO RECEPTOR ═══ -->
   <rect x="645" y="80" width="530" height="640" rx="8" fill="url(#nodeBg)" stroke="#1E3A5F" stroke-width="2" filter="url(#shadow)"/>
   <rect x="645" y="80" width="530" height="36" rx="8" fill="#1E3A5F"/><rect x="645" y="100" width="530" height="16" fill="#1E3A5F"/>
-  <text x="910" y="104" text-anchor="middle" font-size="14" font-weight="bold" fill="#fff" letter-spacing="1">NODO RECEPTOR</text>
+  <text x="910" y="104" text-anchor="middle" font-size="14" font-weight="bold" fill="#fff" letter-spacing="1">RECEIVER NODE</text>
 
   <!-- Pi Zero 2W Box -->
   <rect x="675" y="130" width="470" height="260" rx="6" fill="url(#piGrad)" filter="url(#shadowLight)"/>
-  <text x="910" y="155" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">Raspberry Pi Zero 2W — Computador Embebido Principal</text>
+  <text x="910" y="155" text-anchor="middle" font-size="13" font-weight="bold" fill="#fff">Raspberry Pi Zero 2W — Main Embedded Computer</text>
   <text x="910" y="173" text-anchor="middle" font-size="10" fill="#BCCCDC">Quad-core ARM A53 · 512 MB RAM · Python 3.x</text>
 
   <rect x="695" y="188" width="430" height="48" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="715" y="209" font-size="11" font-weight="bold" fill="#334E68">PTACNode (main.py)</text><text x="715" y="225" font-size="9" fill="#627D98">Orquestador principal del pipeline de transmisión/recepción</text>
+  <text x="715" y="209" font-size="11" font-weight="bold" fill="#334E68">PTACNode (main.py)</text><text x="715" y="225" font-size="9" fill="#627D98">Main orchestrator of the transmission/reception pipeline</text>
 
   <rect x="695" y="244" width="430" height="46" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="715" y="262" font-size="11" font-weight="bold" fill="#334E68">Capa de Aplicación</text><text x="715" y="278" font-size="9" fill="#627D98">LZ4 + SHA-256 + HMAC-SHA256/64 + FileMetadata JSON</text>
+  <text x="715" y="262" font-size="11" font-weight="bold" fill="#334E68">Application Layer</text><text x="715" y="278" font-size="9" fill="#627D98">LZ4 + SHA-256 + HMAC-SHA256/64 + FileMetadata JSON</text>
 
   <rect x="695" y="297" width="430" height="46" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="715" y="315" font-size="11" font-weight="bold" fill="#334E68">Capa de Transporte</text><text x="715" y="331" font-size="9" fill="#627D98">Selective-Repeat ARQ · Ventana=16 · Timeout EWMA · Sesiones SYN/DATA/END</text>
+  <text x="715" y="315" font-size="11" font-weight="bold" fill="#334E68">Transport Layer</text><text x="715" y="331" font-size="9" fill="#627D98">Selective-Repeat ARQ · Window=16 · EWMA Timeout · SYN/DATA/END Sessions</text>
 
   <rect x="695" y="350" width="430" height="32" rx="4" fill="url(#stackGrad)" stroke="#829AB1" stroke-width="0.8"/>
-  <text x="715" y="369" font-size="11" font-weight="bold" fill="#334E68">Capa de Enlace</text><text x="715" y="384" font-size="9" fill="#627D98">RS(240,178) · Interleaving (depth=16) · CRC-16-CCITT</text>
+  <text x="715" y="369" font-size="11" font-weight="bold" fill="#334E68">Link Layer</text><text x="715" y="384" font-size="9" fill="#627D98">RS(240,178) · Interleaving (depth=16) · CRC-16-CCITT</text>
 
   <rect x="970" y="245" width="80" height="20" rx="3" fill="#F0B429" opacity="0.9"/>
   <text x="1010" y="259" text-anchor="middle" font-size="9" font-weight="bold" fill="#1E3A5F">SQLite WAL</text>
@@ -130,7 +130,7 @@
   <text x="910" y="573" text-anchor="middle" font-size="10" fill="#FCD4D8">433.95 MHz · 2-GFSK · 250 kbps · Sync: 0xD391 · CRC-16 HW</text>
 
   <rect x="675" y="600" width="470" height="30" rx="6" fill="#8B8B8B" opacity="0.3"/>
-  <text x="910" y="621" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">Antena Omnidireccional 433 MHz</text>
+  <text x="910" y="621" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">433 MHz Omnidirectional Antenna</text>
 
   <rect x="675" y="650" width="12" height="12" rx="2" fill="#1E3A5F"/><text x="693" y="662" font-size="9" fill="#627D98">Pi Zero 2W</text>
   <rect x="765" y="650" width="12" height="12" rx="2" fill="#27AB83"/><text x="783" y="662" font-size="9" fill="#627D98">RP2040</text>

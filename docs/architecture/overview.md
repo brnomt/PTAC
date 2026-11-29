@@ -1,6 +1,6 @@
 # 🧱 System Architecture & Protocol Overview
 
-The **Protocolo de Transmisión de Archivos Críticos (PTAC)** is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer P2P file-transfer protocol on a base hardware platform. The primary object of development and evaluation is the protocol (architecture, integrity, traceability, behaviour); the selected hardware is the experimental platform. Field RF propagation studies and industrial certification are future work. Lab evidence includes automated tests and RF transfers with SHA-256 verification.
+The **Critical File Transfer Protocol (PTAC)** is an **experimental functional PoC** of an **embedded hardware-software system**: a 4-layer P2P file-transfer protocol on a base hardware platform. The primary object of development and evaluation is the protocol (architecture, integrity, traceability, behaviour); the selected hardware is the experimental platform. Field RF propagation studies and industrial certification are future work. Lab evidence includes automated tests and RF transfers with SHA-256 verification.
 
 ---
 
@@ -16,8 +16,8 @@ PTAC prioritizes bit-level integrity and channel robustness over transmission sp
 ### Core Architectural Principles
 1. **Full Decentralization (P2P):** No base stations, mesh routers, cellular towers, or internet gateways required. Any two nodes can establish a direct simplex or half-duplex TDD RF link.
 2. **Multi-tier Defense-in-Depth:** Hardware CRC-16 $\rightarrow$ Reed-Solomon RS(240,178) $\rightarrow$ In-FEC Software CRC-16-CCITT $\rightarrow$ End-to-End SHA-256. Reed-Solomon is treated here as an **algorithm over the finite field GF(2^8)** (generator polynomial, syndrome, Berlekamp-Massey, Chien search — discrete math and data structures), a software component of the stack, not as an RF "coding gain".
-3. **Authenticity without Obfuscation:** A **software design decision** justified by Chilean telecommunications legislation (Ley 18.168, prohibiting encryption in open bands): payloads are kept in plaintext while cryptographic authenticity is guaranteed via SHA-256 and optional HMAC-SHA256/64. This frames *why the software is designed this way*; operational regulatory management of any deployment is the operator final's responsibility, out of scope.
-4. **Low-Cost Open Hardware (proposed base):** Radio stack under USD 30; full node (with storage and power) under USD 60 using Raspberry Pi Zero 2W, Raspberry Pi Pico (RP2040), and TI CC1101 — a **minimal functional test bench proposed** for lab validation; antennas and RF deployment are the operator final's responsibility (future work).
+3. **Authenticity without Obfuscation:** A **software design decision** justified by Chilean telecommunications legislation (Ley 18.168, prohibiting encryption in open bands): payloads are kept in plaintext while cryptographic authenticity is guaranteed via SHA-256 and optional HMAC-SHA256/64. This frames *why the software is designed this way*; operational regulatory management of any deployment is the final operator's responsibility, out of scope.
+4. **Low-Cost Open Hardware (proposed base):** Radio stack under USD 30; full node (with storage and power) under USD 60 using Raspberry Pi Zero 2W, Raspberry Pi Pico (RP2040), and TI CC1101 — a **minimal functional test bench proposed** for lab validation; antennas and RF deployment are the final operator's responsibility (future work).
 
 ---
 

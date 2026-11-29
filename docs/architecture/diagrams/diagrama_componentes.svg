@@ -10,7 +10,7 @@
   </defs>
 
   <rect width="800" height="620" fill="url(#bg)" rx="8"/>
-  <text x="400" y="36" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">Diagrama de Componentes — PTAC</text>
+  <text x="400" y="36" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">Component Diagram — PTAC</text>
 
   <!-- Main App Box -->
   <rect x="40" y="60" width="720" height="380" fill="#ffffff" rx="8" stroke="#334155" stroke-width="2" filter="url(#shadow)"/>
@@ -53,8 +53,8 @@
   <!-- PTACNode -->
   <rect x="280" y="240" width="240" height="70" fill="#ede9fe" rx="6" stroke="#8b5cf6" stroke-width="1.5"/>
   <text x="400" y="265" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">PTACNode</text>
-  <text x="400" y="285" text-anchor="middle" font-size="9" fill="#7c3aed">(Orquestador del stack)</text>
-  <text x="400" y="300" text-anchor="middle" font-size="8" fill="#64748b">Coordina TX/RX entre capas</text>
+  <text x="400" y="285" text-anchor="middle" font-size="9" fill="#7c3aed">(Stack orchestrator)</text>
+  <text x="400" y="300" text-anchor="middle" font-size="8" fill="#64748b">Coordinates TX/RX between layers</text>
 
   <!-- Arrow from PTACNode to ptac/radio -->
   <line x1="400" y1="310" x2="400" y2="350" stroke="#64748b" stroke-width="1.5"/>

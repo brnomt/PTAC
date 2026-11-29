@@ -1,136 +1,136 @@
-# 🔍 Análisis Completo de PTAC — Código vs Especificación
+# 🔍 Complete PTAC Analysis — Code vs Specification
 
-> **Instantánea histórica (mayo/junio 2026).** Este documento describe el estado del código en esa fecha. Sus conclusiones de "hardware no funcional" y los valores de registros que cita corresponden a esa instantánea, no al código vigente. Varios hallazgos (CRC fuera del FEC, RS(255,193) como código de cable, SHA-256 truncado, UART hex @ 115200 / firmware v0.2.0) están corregidos.
+> **Historical snapshot (May/June 2026).** This document describes the state of the code on that date. Its "non-functional hardware" conclusions and the register values it cites correspond to that snapshot, not to the current code. Several findings (CRC outside the FEC, RS(255,193) as the wire code, truncated SHA-256, hex UART @ 115200 / firmware v0.2.0) have been fixed.
 >
-> **Estado actual (2026-10-27, firmware 0.7.0):**
+> **Current state (2026-10-27, firmware 0.7.0):**
 >
-> | Tema | Valor vigente | Evidencia |
+> | Topic | Current value | Evidence |
 > |---|---|---|
-> | Frecuencia | `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz | `firmware/cc1101_spi.py:212-214` |
-> | Modulación | `MDMCFG2 = 0x13` → 2-GFSK, 30/32 sync | `firmware/cc1101_spi.py:217` |
-> | Paquete | `PKTCTRL0 = 0x05` → variable length + `CRC_EN=1` | `firmware/cc1101_spi.py:207` |
-> | Estado RX | `PKTCTRL1 = 0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | `firmware/cc1101_spi.py:206` |
-> | CRC del radio | Informativo: CRC malo → `ST_CRCFAIL` → RS; **no** se descarta antes del FEC | `firmware/main.py:432-439`, `ptac/radio/cc1101.py:658-668` |
-> | Orden en RX | deinterleave → RS(240,178) → CRC-16-CCITT | `ptac/link/codec.py:356-388` |
-> | UART / firmware | Binario @ 921600, firmware 0.7.0 | `firmware/main.py:61` |
+> | Frequency | `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz | `firmware/cc1101_spi.py:212-214` |
+> | Modulation | `MDMCFG2 = 0x13` → 2-GFSK, 30/32 sync | `firmware/cc1101_spi.py:217` |
+> | Packet | `PKTCTRL0 = 0x05` → variable length + `CRC_EN=1` | `firmware/cc1101_spi.py:207` |
+> | RX state | `PKTCTRL1 = 0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | `firmware/cc1101_spi.py:206` |
+> | Radio CRC | Informative: bad CRC → `ST_CRCFAIL` → RS; it is **not** discarded before the FEC | `firmware/main.py:432-439`, `ptac/radio/cc1101.py:658-668` |
+> | RX order | deinterleave → RS(240,178) → CRC-16-CCITT | `ptac/link/codec.py:356-388` |
+> | UART / firmware | Binary @ 921600, firmware 0.7.0 | `firmware/main.py:61` |
 >
-> **Regla operativa:** no habilitar `PKTCTRL1` bit 3 (`0x0C`): reintroduce el descarte por CRC antes de Reed-Solomon.
+> **Operating rule:** do not enable `PKTCTRL1` bit 3 (`0x0C`): it reintroduces the CRC discard before Reed-Solomon.
 
-> **Análisis realizado**: 30 de mayo de 2026  
-> **Archivos analizados**: 19 archivos fuente, 2 archivos de pruebas, firmware, YAML  
-> **Referencia**: [PTAC.md](file:///home/brnomt/Desktop/PTAC/PTAC.md)
+> **Analysis performed**: 30 May 2026  
+> **Files analyzed**: 19 source files, 2 test files, firmware, YAML  
+> **Reference**: [PTAC.md](file:///home/brnomt/Desktop/PTAC/PTAC.md)
 
 ---
 
-## 📊 Resumen Ejecutivo
+## 📊 Executive Summary
 
-| Categoría | Estado |
+| Category | Status |
 |---|---|
-| **Estructura del proyecto** | ✅ Completa — 4 capas + firmware + tests + sesiones |
-| **Cumplimiento de config vs spec** | ✅ ~95% — parámetros correctos, 3 FrameTypes extras |
-| **Simulación (LoopbackRadio)** | ⚠️ Funcional con reservas — bugs en transport/link |
-| **Hardware real** | 🔴 NO funcional — bugs críticos en firmware |
-| **Bugs totales** | **23+**: 8 críticos, 8 moderados, 7+ menores |
+| **Project structure** | ✅ Complete — 4 layers + firmware + tests + sessions |
+| **Config vs spec compliance** | ✅ ~95% — correct parameters, 3 extra FrameTypes |
+| **Simulation (LoopbackRadio)** | ⚠️ Functional with reservations — bugs in transport/link |
+| **Real hardware** | 🔴 NOT functional — critical bugs in firmware |
+| **Total bugs** | **23+**: 8 critical, 8 moderate, 7+ minor |
 
 ---
 
-## 🔴 BUGS CRÍTICOS (8)
+## 🔴 CRITICAL BUGS (8)
 
-### C1 — Registros de frecuencia incorrectos en firmware
-**Archivo**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
+### C1 — Wrong frequency registers in firmware
+**File**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
 
 > [!CAUTION]
-> Los registros FREQ configuran **~432.98 MHz en vez de 433.95 MHz** — error de ~1 MHz.
+> The FREQ registers set **~432.98 MHz instead of 433.95 MHz** — error of ~1 MHz.
 
-> **Estado actual (0.7.0): corregido.** `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz (`firmware/cc1101_spi.py:212-214`). El bloque siguiente es el hallazgo histórico.
+> **Current state (0.7.0): fixed.** `FREQ2/1/0 = 0x10/0xB1/0x4D` → 433.95 MHz (`firmware/cc1101_spi.py:212-214`). The block below is the historical finding.
 
 ```
-Código en mayo/junio 2026:  FREQ2=0x10, FREQ1=0xA7, FREQ0=0x62  → 432.98 MHz
-Correcto:                   FREQ2=0x10, FREQ1=0xB1, FREQ0=0x4D  → 433.95 MHz
+Code in May/June 2026:  FREQ2=0x10, FREQ1=0xA7, FREQ0=0x62  → 432.98 MHz
+Correct:                FREQ2=0x10, FREQ1=0xB1, FREQ0=0x4D  → 433.95 MHz
 
-Cálculo: FREQ = (433,950,000 × 65,536) / 26,000,000 = 1,093,965 = 0x10B14D
+Calculation: FREQ = (433,950,000 × 65,536) / 26,000,000 = 1,093,965 = 0x10B14D
 ```
 
 ---
 
-### C2 — Modulación GFSK (2-level) en vez de 4-FSK
-**Archivo**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
+### C2 — GFSK modulation (2-level) instead of 4-FSK
+**File**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
 
 > [!CAUTION]
-> `MDMCFG2 = 0x13` → MOD_FORMAT = 001 = **GFSK (2-level)**, no 4-FSK. Para 4-FSK se necesita MOD_FORMAT = 100.
+> `MDMCFG2 = 0x13` → MOD_FORMAT = 001 = **GFSK (2-level)**, not 4-FSK. 4-FSK requires MOD_FORMAT = 100.
 
-> **Estado actual (0.7.0): no es un defecto.** El CC1101 sí soporta GFSK de 2 niveles (además de 2-FSK, 4-FSK, ASK/OOK y MSK). El spec vigente pide 2-GFSK y `MDMCFG2 = 0x13` (GFSK, 30/32 bits de sync) es la configuración correcta (`firmware/cc1101_spi.py:217`). La nota histórica de que el CC1101 "no soporta 2-GFSK" es incorrecta.
+> **Current state (0.7.0): not a defect.** The CC1101 does support 2-level GFSK (in addition to 2-FSK, 4-FSK, ASK/OOK and MSK). The current spec calls for 2-GFSK and `MDMCFG2 = 0x13` (GFSK, 30/32 sync bits) is the correct configuration (`firmware/cc1101_spi.py:217`). The historical note that the CC1101 "does not support 2-GFSK" is incorrect.
 
 ```diff
-# Hallazgo histórico (mayo/junio 2026), descartado: el spec vigente usa 2-GFSK.
+# Historical finding (May/June 2026), discarded: the current spec uses 2-GFSK.
 -MDMCFG2 = 0x13
 +MDMCFG2 = 0x43
 ```
 
 > [!NOTE]
-> No confundir la FEC de hardware del CC1101 (`MDMCFG1` bit 7, deshabilitada) con Reed-Solomon. PTAC usa RS(240,178) por software en la capa de link; el FEC integrado del radio no participa.
+> Do not confuse the CC1101 hardware FEC (`MDMCFG1` bit 7, disabled) with Reed-Solomon. PTAC uses RS(240,178) in software at the link layer; the radio's built-in FEC does not participate.
 
 ---
 
-### C3 — CRC de hardware y modo de paquete
-**Archivo**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
+### C3 — Hardware CRC and packet mode
+**File**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
 
-> **Estado actual (0.7.0): corregido y ampliado.**
+> **Current state (0.7.0): fixed and extended.**
 >
 > `PKTCTRL0 = 0x05` (`firmware/cc1101_spi.py:207`):
-> - bits 1:0 = `01` → **variable length mode** (el wire format vigente es variable, con byte de longitud)
-> - bit 2 = `1` → **CRC_EN habilitado**
+> - bits 1:0 = `01` → **variable length mode** (the current wire format is variable, with a length byte)
+> - bit 2 = `1` → **CRC_EN enabled**
 >
 > `PKTCTRL1 = 0x04` (`firmware/cc1101_spi.py:206`):
-> - bit 2 = `1` → **APPEND_STATUS** (añade `[RSSI][LQI | CRC_OK<<7]`)
-> - bit 3 = `0` → **CRC_AUTOFLUSH deshabilitado**: el CC1101 **no** borra el FIFO cuando el CRC falla; entrega el payload demodulado con `CRC_OK=0`.
+> - bit 2 = `1` → **APPEND_STATUS** (adds `[RSSI][LQI | CRC_OK<<7]`)
+> - bit 3 = `0` → **CRC_AUTOFLUSH disabled**: the CC1101 does **not** flush the FIFO when the CRC fails; it delivers the demodulated payload with `CRC_OK=0`.
 >
-> El CRC del radio es **informativo, no una compuerta**. Un paquete con CRC malo se responde como `ST_CRCFAIL | ST_QUALITY` con sus bytes (`firmware/main.py:432-439`), el host lo acepta (`ptac/radio/cc1101.py:658-668`) y lo pasa a Reed-Solomon. El CRC-16-CCITT del protocolo viaja **dentro** del bloque RS y se valida **después** de la corrección (`ptac/link/codec.py:356-388`).
+> The radio CRC is **informative, not a gate**. A packet with a bad CRC is answered as `ST_CRCFAIL | ST_QUALITY` with its bytes (`firmware/main.py:432-439`), the host accepts it (`ptac/radio/cc1101.py:658-668`) and passes it to Reed-Solomon. The protocol's CRC-16-CCITT travels **inside** the RS block and is validated **after** the correction (`ptac/link/codec.py:356-388`).
 >
-> ⚠️ **No configurar `PKTCTRL1 = 0x0C`**: habilitaría `CRC_AUTOFLUSH` y descartaría en hardware exactamente los paquetes que la FEC debe rescatar.
+> ⚠️ **Do not set `PKTCTRL1 = 0x0C`**: it would enable `CRC_AUTOFLUSH` and discard in hardware exactly the packets the FEC must rescue.
 >
-> Hallazgo histórico (mayo/junio 2026): el firmware de entonces tenía `PKTCTRL0 = 0x01` (variable length, **sin** CRC). La recomendación de este informe (`0x04`, fixed length) también era incorrecta para el wire format vigente; la correcta es `0x05`.
+> Historical finding (May/June 2026): the firmware at that time had `PKTCTRL0 = 0x01` (variable length, **without** CRC). This report's recommendation (`0x04`, fixed length) was also incorrect for the current wire format; the correct one is `0x05`.
 
 ---
 
-### C4 — Lectura de registros de estado envía command strobes
-**Archivo**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
+### C4 — Status register reads send command strobes
+**File**: [cc1101_spi.py](file:///home/brnomt/Desktop/PTAC/firmware/cc1101_spi.py)
 
 > [!CAUTION]
-> Los registros de estado (0x30–0x3D) requieren el **burst bit (0x40)** para distinguirlos de command strobes. El código usa `addr | 0x80` (solo read bit), lo que envía un **strobe** en vez de leer el registro.
+> The status registers (0x30–0x3D) require the **burst bit (0x40)** to distinguish them from command strobes. The code uses `addr | 0x80` (read bit only), which sends a **strobe** instead of reading the register.
 
-**Impacto**:
-- `verify_chip()` → envía SRES (reset!) en vez de leer PARTNUM
-- `get_marcstate()` → envía STX strobe en vez de leer MARCSTATE
-- `get_rssi()` → envía SRX en vez de leer RSSI
-- `receive()` → envía SFRX en vez de leer RXBYTES
+**Impact**:
+- `verify_chip()` → sends SRES (reset!) instead of reading PARTNUM
+- `get_marcstate()` → sends STX strobe instead of reading MARCSTATE
+- `get_rssi()` → sends SRX instead of reading RSSI
+- `receive()` → sends SFRX instead of reading RXBYTES
 
 ```diff
- # Para leer status registers, se necesita read+burst: addr | 0xC0
+ # To read status registers, read+burst is required: addr | 0xC0
 -partnum = self._spi_write(CC1101_PARTNUM | 0x80)
-+partnum = self._spi_read_status(CC1101_PARTNUM)  # Usar 0xC0 en vez de 0x80
++partnum = self._spi_read_status(CC1101_PARTNUM)  # Use 0xC0 instead of 0x80
 ```
 
 ---
 
-### C5 — Retry counter siempre se resetea a 0 → reintentos infinitos
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+### C5 — Retry counter is always reset to 0 → infinite retries
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
 
 > [!CAUTION]
-> `_transmit_frame()` siempre pone `retries=0` en `_outstanding`. Cuando se retransmite un frame, el contador se resetea en vez de incrementarse, haciendo que `max_retries=5` **nunca se alcance**.
+> `_transmit_frame()` always sets `retries=0` in `_outstanding`. When a frame is retransmitted, the counter is reset instead of incremented, so `max_retries=5` is **never reached**.
 
 ```python
-# ACTUAL (INCORRECTO):
+# CURRENT (WRONG):
 async def _transmit_frame(self, frame):
     ...
-    self._outstanding[frame.seq] = (frame, 0, time.monotonic())  # ← SIEMPRE 0
+    self._outstanding[frame.seq] = (frame, 0, time.monotonic())  # ← ALWAYS 0
 
-# En _retransmit_expired:
-    await self._transmit_frame(frame)  # ← resetea retries a 0
+# In _retransmit_expired:
+    await self._transmit_frame(frame)  # ← resets retries to 0
 ```
 
 ```diff
- # FIX: Incrementar retries en retransmisión
+ # FIX: Increment retries on retransmission
 -await self._transmit_frame(frame)
 +self._outstanding[frame.seq] = (frame, retries + 1, time.monotonic())
 +await self._radio_send(frame.to_bytes())
@@ -138,15 +138,15 @@ async def _transmit_frame(self, frame):
 
 ---
 
-### C6 — EWMA usa α para ambos SRTT y RTTVAR (debería usar β para RTTVAR)
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+### C6 — EWMA uses α for both SRTT and RTTVAR (should use β for RTTVAR)
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
 
 > [!CAUTION]
-> El spec dice que RTTVAR usa β (RFC 6298: β=0.25), pero el código usa `α=0.125` para ambos.
+> The spec says RTTVAR uses β (RFC 6298: β=0.25), but the code uses `α=0.125` for both.
 
 ```python
-# ACTUAL (INCORRECTO):
-self._rtt_dev += self._rtt_alpha * (abs(delta) - self._rtt_dev)  # ← usa alpha
+# CURRENT (WRONG):
+self._rtt_dev += self._rtt_alpha * (abs(delta) - self._rtt_dev)  # ← uses alpha
 ```
 
 ```diff
@@ -156,124 +156,124 @@ self._rtt_dev += self._rtt_alpha * (abs(delta) - self._rtt_dev)  # ← usa alpha
 
 ---
 
-### C7 — `rstrip(b'\x00')` en decode corrompe archivos binarios
-**Archivo**: [codec.py](file:///home/brnomt/Desktop/PTAC/ptac/link/codec.py)
+### C7 — `rstrip(b'\x00')` in decode corrupts binary files
+**File**: [codec.py](file:///home/brnomt/Desktop/PTAC/ptac/link/codec.py)
 
 > [!CAUTION]
-> `decode_from_rx()` hace `clean_payload.rstrip(b"\x00")` que **elimina bytes NULL legítimos** al final de archivos binarios. Un PDF, imagen o ejecutable que termine en 0x00 se corromperá.
+> `decode_from_rx()` calls `clean_payload.rstrip(b"\x00")`, which **removes legitimate NULL bytes** at the end of binary files. A PDF, image or executable ending in 0x00 will be corrupted.
 
 ```diff
 -clean_payload = clean_payload.rstrip(b"\x00")
-+# El tamaño real debe comunicarse via metadatos, no via stripping
-+# clean_payload mantiene su longitud completa
++# The real size must be communicated via metadata, not via stripping
++# clean_payload keeps its full length
 ```
 
 ---
 
-### C8 — Interleaver guarda longitud con padding en vez de longitud original
-**Archivo**: [codec.py](file:///home/brnomt/Desktop/PTAC/ptac/link/codec.py)
+### C8 — Interleaver stores padded length instead of original length
+**File**: [codec.py](file:///home/brnomt/Desktop/PTAC/ptac/link/codec.py)
 
 > [!CAUTION]
-> El header de 2 bytes del interleaver guarda `len(data)` **después** del padding. Al deinterleave, el `original_len` es el tamaño paddeado, no el original → bytes de padding permanecen.
+> The interleaver's 2-byte header stores `len(data)` **after** padding. On deinterleave, `original_len` is the padded size, not the original → padding bytes remain.
 
 ```diff
  def interleave(self, data: bytes) -> bytes:
-+    original_len = len(data)           # Capturar ANTES del padding
++    original_len = len(data)           # Capture BEFORE padding
      data = self._pad(data, self.depth)
      ...
--    return struct.pack(">H", len(data)) + bytes(out)  # Guarda tamaño paddeado
-+    return struct.pack(">H", original_len) + bytes(out)  # Guarda original
+-    return struct.pack(">H", len(data)) + bytes(out)  # Stores padded size
++    return struct.pack(">H", original_len) + bytes(out)  # Stores original
 ```
 
 ---
 
-## 🟠 BUGS MODERADOS (8)
+## 🟠 MODERATE BUGS (8)
 
-### M1 — Doble retransmisión en `_ack_listener`
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+### M1 — Double retransmission in `_ack_listener`
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
 
-`_retransmit_expired()` se llama dos veces en timeout: una en el `except` y otra incondicional después. Causa retransmisiones duplicadas.
-
----
-
-### M2 — Receiver loop infinito si el sender muere
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
-
-`receive()` hace `continue` en timeout sin ningún límite máximo → loop infinito si se pierde el enlace.
+`_retransmit_expired()` is called twice on timeout: once in the `except` and once unconditionally afterwards. Causes duplicate retransmissions.
 
 ---
 
-### M3 — Receiver acepta cualquier seq# sin bounded window
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+### M2 — Infinite receiver loop if the sender dies
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
 
-No hay validación de que el seq# recibido esté dentro de `[recv_expected, recv_expected + window_size)`. Cualquier seq# se acepta y buferea.
-
----
-
-### M4 — Sender nunca envía FILE_END; receiver lo espera
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
-
-`send()` solo envía frames DATA. `receive()` espera FILE_END para terminar. Son **incompatibles entre sí** — el receptor cuelga esperando. Se asume que el orquestador (main.py) maneja esto separadamente.
+`receive()` does `continue` on timeout with no upper limit → infinite loop if the link is lost.
 
 ---
 
-### M5 — No hay manejo de NACK
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+### M3 — Receiver accepts any seq# without a bounded window
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
 
-El spec define NACK (0x03) como "solicitar retransmisión inmediata". El receptor nunca envía NACKs y el sender no los procesa en `_ack_listener`.
-
----
-
-### M6 — No hay máquina de estados de sesión en transport
-**Archivo**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
-
-Spec requiere: `IDLE → SYN_SENT → SYNCED → TX_DATA → TX_END → WAIT_ACK → COMPLETED/FAILED`. No existe ningún SessionState enum ni tracking de estado en el transport layer. La lógica está parcialmente en main.py pero no modularizada.
+There is no validation that the received seq# falls within `[recv_expected, recv_expected + window_size)`. Any seq# is accepted and buffered.
 
 ---
 
-### M7 — SQL injection en `update_session()`
-**Archivo**: [manager.py](file:///home/brnomt/Desktop/PTAC/ptac/sessions/manager.py)
+### M4 — Sender never sends FILE_END; receiver waits for it
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+
+`send()` only sends DATA frames. `receive()` waits for FILE_END to finish. They are **mutually incompatible** — the receiver hangs waiting. It is assumed that the orchestrator (main.py) handles this separately.
+
+---
+
+### M5 — No NACK handling
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+
+The spec defines NACK (0x03) as "request immediate retransmission". The receiver never sends NACKs and the sender does not process them in `_ack_listener`.
+
+---
+
+### M6 — No session state machine in transport
+**File**: [arq.py](file:///home/brnomt/Desktop/PTAC/ptac/transport/arq.py)
+
+Spec requires: `IDLE → SYN_SENT → SYNCED → TX_DATA → TX_END → WAIT_ACK → COMPLETED/FAILED`. There is no SessionState enum or state tracking in the transport layer. The logic is partially in main.py but not modularised.
+
+---
+
+### M7 — SQL injection in `update_session()`
+**File**: [manager.py](file:///home/brnomt/Desktop/PTAC/ptac/sessions/manager.py)
 
 ```python
 set_clause = ", ".join(f"{k} = ?" for k in kwargs)
 # ← Column names interpolated directly into SQL
 ```
 
-Los nombres de columna vienen de `**kwargs` sin validación contra whitelist.
+Column names come from `**kwargs` without whitelist validation.
 
 ---
 
-### M8 — Silent exception swallow en `send_file()`
-**Archivo**: [file_transfer.py](file:///home/brnomt/Desktop/PTAC/ptac/app/file_transfer.py)
+### M8 — Silent exception swallow in `send_file()`
+**File**: [file_transfer.py](file:///home/brnomt/Desktop/PTAC/ptac/app/file_transfer.py)
 
 ```python
 try:
     await arq.send(chunks, session_id="")
 except Exception:
-    pass  # TODOS los errores tragados silenciosamente
+    pass  # ALL errors silently swallowed
 ```
 
 ---
 
-## 🟡 BUGS MENORES (7+)
+## 🟡 MINOR BUGS (7+)
 
-| # | Bug | Archivo | Impacto |
+| # | Bug | File | Impact |
 |---|---|---|---|
-| m1 | No hay `sleep_us()` entre CS low y primer byte SPI | firmware/cc1101_spi.py | Fallas de comunicación SPI |
-| m2 | RXBYTES overflow bit no enmascarado (bit 7) | firmware/cc1101_spi.py | Over-read de FIFO |
-| m3 | `from_bytes` min length check `< 7` debería ser `< 8` | ptac/link/codec.py | Off-by-one |
-| m4 | `encode_for_tx` muta `self.payload` (design smell) | ptac/link/codec.py | Confuso, error-prone |
-| m5 | `asyncio.Lock()` creado en `__init__` antes del event loop | ptac/radio/cc1101.py | RuntimeError en Python 3.10+ |
-| m6 | LoopbackRadio permite packets > 255 bytes (max=260) | ptac/radio/loopback.py | Oculta bugs de padding |
-| m7 | No hay RESET/WAKE commands en PicoCC1101Radio | ptac/radio/cc1101.py | Spec gap |
+| m1 | No `sleep_us()` between CS low and first SPI byte | firmware/cc1101_spi.py | SPI communication failures |
+| m2 | RXBYTES overflow bit not masked (bit 7) | firmware/cc1101_spi.py | FIFO over-read |
+| m3 | `from_bytes` min length check `< 7` should be `< 8` | ptac/link/codec.py | Off-by-one |
+| m4 | `encode_for_tx` mutates `self.payload` (design smell) | ptac/link/codec.py | Confusing, error-prone |
+| m5 | `asyncio.Lock()` created in `__init__` before the event loop | ptac/radio/cc1101.py | RuntimeError on Python 3.10+ |
+| m6 | LoopbackRadio allows packets > 255 bytes (max=260) | ptac/radio/loopback.py | Hides padding bugs |
+| m7 | No RESET/WAKE commands in PicoCC1101Radio | ptac/radio/cc1101.py | Spec gap |
 
 ---
 
-## ✅ Cumplimiento con la Especificación
+## ✅ Specification Compliance
 
-### Configuración — 20/20 parámetros ✅
+### Configuration — 20/20 parameters ✅
 
-| Parámetro | Spec | Código | ✓ |
+| Parameter | Spec | Code | ✓ |
 |---|---|---|---|
 | RS(n,k) | (255,193) | (255,193) | ✅ |
 | RS 2t / t | 62 / 31 | 62 / 31 | ✅ |
@@ -281,8 +281,8 @@ except Exception:
 | CRC Init | 0xFFFF | 0xFFFF | ✅ |
 | Interleave Depth | 16 | 16 | ✅ |
 | Sync Word | 0xD391 | 0xD391 | ✅ |
-| Frecuencia | 433.95 MHz | 433.95 | ✅ |
-| Modulación | 2-GFSK | 2-GFSK | ✅ |
+| Frequency | 433.95 MHz | 433.95 | ✅ |
+| Modulation | 2-GFSK | 2-GFSK | ✅ |
 | Data Rate | 250 kbps | 250 | ✅ |
 | Channel BW | ≈542 kHz (`MDMCFG4=0x2D`) | ≈542 | ✅ |
 | TX Power | 0 dBm | 0 | ✅ |
@@ -298,7 +298,7 @@ except Exception:
 
 ### Frame Types — 8/8 + 3 extras
 
-| FrameType | Spec | Código | ✓ |
+| FrameType | Spec | Code | ✓ |
 |---|---|---|---|
 | DATA | 0x01 | 0x01 | ✅ |
 | ACK | 0x02 | 0x02 | ✅ |
@@ -314,32 +314,32 @@ except Exception:
 
 ### Error Codes — 10/10 ✅
 
-Todos los códigos de error (0x00–0x08, 0xFF) coinciden exactamente.
+All error codes (0x00–0x08, 0xFF) match exactly.
 
 ---
 
-### Algoritmos Core
+### Core Algorithms
 
-| Algoritmo | Implementación | Correcto |
+| Algorithm | Implementation | Correct |
 |---|---|---|
 | CRC-16-CCITT | Bitwise, poly=0x1021, init=0xFFFF | ✅ Standard-compliant |
-| Reed-Solomon | `reedsolo.RSCodec(62)` → RS(255,193) | ✅ Correcto |
-| Interleaving | Matrix transposition (rows×cols) | ✅ Matemáticamente correcto |
+| Reed-Solomon | `reedsolo.RSCodec(62)` → RS(255,193) | ✅ Correct |
+| Interleaving | Matrix transposition (rows×cols) | ✅ Mathematically correct |
 | LZ4 | `lz4.frame.compress(block_linked=True, 64KB, content_checksum=True)` | ✅ |
-| SHA-256 | `hashlib.sha256()` sobre original | ✅ Antes de comprimir |
-| HMAC-SHA256/64 | `hmac.new(key, data, sha256).digest()[:8]` | ✅ Truncamiento a 64 bits |
-| EWMA | SRTT + 4×RTTVAR | ✅ Fórmula correcta (pero β bug) |
+| SHA-256 | `hashlib.sha256()` over the original | ✅ Before compressing |
+| HMAC-SHA256/64 | `hmac.new(key, data, sha256).digest()[:8]` | ✅ Truncation to 64 bits |
+| EWMA | SRTT + 4×RTTVAR | ✅ Correct formula (but β bug) |
 
-### Pipeline TX/RX
+### TX/RX Pipeline
 
-| # | Paso TX | ✓ | # | Paso RX | ✓ |
+| # | TX step | ✓ | # | RX step | ✓ |
 |---|---|---|---|---|---|
-| 1 | Seleccionar archivo | ✅ | 1 | Recibir vía radio | ✅ |
-| 2 | Validar ≤ 7.5 MB | ✅ | 2 | CRC-16 verify | ✅ |
-| 3 | Comprimir LZ4 | ✅ | 3 | Deinterleave | ✅ |
+| 1 | Select file | ✅ | 1 | Receive over radio | ✅ |
+| 2 | Validate ≤ 7.5 MB | ✅ | 2 | CRC-16 verify | ✅ |
+| 3 | Compress LZ4 | ✅ | 3 | Deinterleave | ✅ |
 | 4 | SHA-256 original | ✅ | 4 | RS decode | ✅ |
 | 5 | FileMetadata JSON | ✅ | 5 | ACK/NACK | ⚠️ |
-| 6 | Fragmentar ≤193B | ✅ | 6 | Buffer + seq | ✅ |
+| 6 | Fragment ≤193B | ✅ | 6 | Buffer + seq | ✅ |
 | 7 | SESSION_OPEN | ✅ | 7 | Reassemble | ✅ |
 | 8 | RS+IL+CRC+TX | ✅ | 8 | Decompress LZ4 | ✅ |
 | 9 | Wait ACK/NACK | ⚠️ | 9 | SHA-256 verify | ✅ |
@@ -347,103 +347,103 @@ Todos los códigos de error (0x00–0x08, 0xFF) coinciden exactamente.
 | 11 | FILE_END | ✅ | 11 | SQLite log | ✅ |
 | 12-14 | Verify+ACK+Log | ✅ | | | |
 
-### SQLite — 3/3 tablas ✅
+### SQLite — 3/3 tables ✅
 
-Todas las tablas (sessions, transfer_logs, metrics) con las columnas del spec. WAL mode activado. Foreign keys habilitadas.
+All tables (sessions, transfer_logs, metrics) with the spec's columns. WAL mode enabled. Foreign keys enabled.
 
 ### Tests — 10/10 Smoke Tests ✅
 
-Los 10 puntos del smoke test están cubiertos por `test_ptac.py` con 45 funciones de test.
+The 10 smoke test points are covered by `test_ptac.py` with 45 test functions.
 
 ---
 
-## 🔬 Firmware: Tabla de Registros CC1101
+## 🔬 Firmware: CC1101 Register Table
 
-| Registro | Valor vigente (0.7.0) | Estado | Nota |
+| Register | Current value (0.7.0) | Status | Note |
 |---|---|---|---|
-| FREQ2/1/0 | `0x10/0xB1/0x4D` → 433.95 MHz | ✅ | C1 corregido |
-| MDMCFG2 | `0x13` → 2-GFSK, 30/32 sync | ✅ | Coincide con el spec |
-| PKTCTRL0 | `0x05` → variable length + `CRC_EN=1` | ✅ | C3 corregido |
-| PKTCTRL1 | `0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | ✅ | El CRC del radio no descarta |
+| FREQ2/1/0 | `0x10/0xB1/0x4D` → 433.95 MHz | ✅ | C1 fixed |
+| MDMCFG2 | `0x13` → 2-GFSK, 30/32 sync | ✅ | Matches the spec |
+| PKTCTRL0 | `0x05` → variable length + `CRC_EN=1` | ✅ | C3 fixed |
+| PKTCTRL1 | `0x04` → `APPEND_STATUS=1`, `CRC_AUTOFLUSH=0` | ✅ | The radio CRC does not discard |
 | PKTLEN | `0xFF` | ✅ | — |
 | SYNC1/0 | `0xD391` | ✅ | — |
 | MDMCFG4/3 | `0x2D/0x3B` → 250 kbps | ✅ | — |
 | DEVIATN | `0x62` → ±127 kHz | ✅ | `(8+2)·2⁶·fxtal/2¹⁷ ≈ 126,95 kHz` (SWRS061) |
-| Status regs | Read+Burst (`0xC0`) | ✅ | C4 corregido |
+| Status regs | Read+Burst (`0xC0`) | ✅ | C4 fixed |
 
-### Camino del CRC en recepción (vigente)
+### CRC path on reception (current)
 
 ```
-CC1101: CRC-16 OTA → CRC_OK en el byte LQI (informativo, no descarta)
-   └─ firmware: CRC malo → CRCError(payload) → ST_CRCFAIL | ST_QUALITY
-        └─ host: acepta el payload → deinterleave → RS(240,178) → CRC-16-CCITT
-             └─ si RS/CRC-16 fallan: pérdida → ARQ retransmite
+CC1101: CRC-16 OTA → CRC_OK in the LQI byte (informative, does not discard)
+   └─ firmware: bad CRC → CRCError(payload) → ST_CRCFAIL | ST_QUALITY
+        └─ host: accepts the payload → deinterleave → RS(240,178) → CRC-16-CCITT
+             └─ if RS/CRC-16 fail: loss → ARQ retransmits
 ```
 
-Hay **dos CRCs distintos**: el CRC-16 del CC1101 (hardware, OTA, solo telemetría) y el CRC-16-CCITT del protocolo (`0x1021`/`0xFFFF`, software, dentro del bloque RS). Solo el segundo decide si la corrección de Reed-Solomon fue válida.
+There are **two different CRCs**: the CC1101's CRC-16 (hardware, OTA, telemetry only) and the protocol's CRC-16-CCITT (`0x1021`/`0xFFFF`, software, inside the RS block). Only the second decides whether the Reed-Solomon correction was valid.
 
-**Límites pre-FEC que sí existen** (no son el CRC): overflow del FIFO RX, paquete truncado y byte de longitud del CC1101 corrupto. En esos casos se perdieron bytes o se desconoce el límite del codeword, así que RS no puede recuperarlos; los cubre el ARQ (`firmware/cc1101_spi.py:795,837`, `ptac/link/codec.py:370-380`).
+**Pre-FEC limits that do exist** (they are not the CRC): RX FIFO overflow, truncated packet and a corrupted CC1101 length byte. In those cases bytes were lost or the codeword boundary is unknown, so RS cannot recover them; the ARQ covers them (`firmware/cc1101_spi.py:795,837`, `ptac/link/codec.py:370-380`).
 
 ---
 
-## 🏗️ ¿Es Funcional el Protocolo?
+## 🏗️ Is the Protocol Functional?
 
-### En Simulación (LoopbackRadio)
+### In Simulation (LoopbackRadio)
 
-| Aspecto | Estado | Notas |
+| Aspect | Status | Notes |
 |---|---|---|
-| Compresión LZ4 | ✅ | Round-trip correcto |
-| SHA-256 integrity | ✅ | Verificación correcta |
-| RS encode/decode | ✅ | Hasta 31 errores corregidos |
-| Interleaving | ⚠️ | Bug C8 en header de longitud |
-| CRC-16 | ✅ | Detección correcta |
-| ARQ | ⚠️ | Reintentos infinitos (C5), sin NACK (M5) |
-| File transfer | ⚠️ | Funciona para archivos simples, bugs en edge cases |
-| SQLite logging | ✅ | CRUD correcto |
+| LZ4 compression | ✅ | Correct round-trip |
+| SHA-256 integrity | ✅ | Correct verification |
+| RS encode/decode | ✅ | Up to 31 errors corrected |
+| Interleaving | ⚠️ | Bug C8 in the length header |
+| CRC-16 | ✅ | Correct detection |
+| ARQ | ⚠️ | Infinite retries (C5), no NACK (M5) |
+| File transfer | ⚠️ | Works for simple files, bugs in edge cases |
+| SQLite logging | ✅ | Correct CRUD |
 
 > [!IMPORTANT]
-> **Veredicto simulación**: El protocolo transmite archivos exitosamente en condiciones ideales (canal limpio, chunks exactos), pero tiene bugs que se manifiestan en condiciones adversas (errores, último chunk corto, archivos binarios con trailing nulls).
+> **Simulation verdict**: The protocol transfers files successfully under ideal conditions (clean channel, exact chunks), but it has bugs that show up under adverse conditions (errors, short last chunk, binary files with trailing nulls).
 
-### En Hardware Real
+### On Real Hardware
 
-| Aspecto | Estado | Blocker |
+| Aspect | Status | Blocker |
 |---|---|---|
-| Radio CC1101 | 🔴 | C1 (freq), C2 (mod), C3 (CRC/mode), C4 (status regs) |
+| CC1101 radio | 🔴 | C1 (freq), C2 (mod), C3 (CRC/mode), C4 (status regs) |
 | SPI communication | 🔴 | C4 (status reads = strobes) |
-| FIFO management | ⚠️ | No hay manejo de overflow para > 64 bytes |
-| UART protocol | ✅ | 9 comandos implementados |
+| FIFO management | ⚠️ | No overflow handling for > 64 bytes |
+| UART protocol | ✅ | 9 commands implemented |
 
 > [!CAUTION]
-> **Veredicto hardware (histórico)**: El firmware tiene **4 bugs críticos** que impiden cualquier comunicación RF real. El CC1101 no está configurado correctamente en frecuencia, modulación, ni modo de paquete.
+> **Hardware verdict (historical)**: The firmware has **4 critical bugs** that prevent any real RF communication. The CC1101 is not correctly configured in frequency, modulation, nor packet mode.
 
-> **Estado actual (0.7.0):** este veredicto ya no aplica. C1–C4 están corregidos y el enlace RF ha transferido archivos completos verificados con SHA-256 (ver `docs/bitacora/BITACORA_2026-09-23_bringup_RF.md`).
+> **Current state (0.7.0):** this verdict no longer applies. C1–C4 are fixed and the RF link has transferred complete files verified with SHA-256.
 
 ---
 
-## 🎯 Plan de Corrección Priorizado
+## 🎯 Prioritized Correction Plan
 
-> **Nota (2026-10-27):** plan histórico. En firmware 0.7.0, C1–C4 (frecuencia, modulación, `PKTCTRL0/PKTCTRL1`, lecturas de estado) están corregidos; ver la tabla de registros vigente más arriba.
+> **Note (2026-10-27):** historical plan. In firmware 0.7.0, C1–C4 (frequency, modulation, `PKTCTRL0/PKTCTRL1`, status reads) are fixed; see the current register table above.
 
 ```mermaid
 graph TD
-    subgraph "🔴 Firmware (Día 1)"
+    subgraph "🔴 Firmware (Day 1)"
         F1["C1: Fix FREQ registers"] 
         F2["C2: Fix MDMCFG2 → 4-FSK"]
         F3["C3: Fix PKTCTRL0 → Fixed+CRC"]
         F4["C4: Fix status reg reads (|0xC0)"]
     end
-    subgraph "🔴 Transport (Día 2)"
+    subgraph "🔴 Transport (Day 2)"
         T1["C5: Fix retry counter"]
         T2["C6: Add β for RTTVAR"]
         T3["M1: Fix double retransmit"]
         T4["M2: Add receive timeout limit"]
         T5["M5: Implement NACK handling"]
     end
-    subgraph "🔴 Link (Día 2)"
+    subgraph "🔴 Link (Day 2)"
         L1["C7: Remove rstrip null"]
         L2["C8: Fix interleaver length header"]
     end
-    subgraph "🟠 Integración (Día 3)"
+    subgraph "🟠 Integration (Day 3)"
         I1["M6: Session state machine"]
         I2["M7: SQL injection fix"]
         I3["M8: Fix exception handling"]
@@ -456,39 +456,39 @@ graph TD
     T3 --> I1
 ```
 
-| # | Bug | Esfuerzo | Impacto |
+| # | Bug | Effort | Impact |
 |---|---|---|---|
-| 1 | C1 — FREQ registers | 5 min | 🔴 Radio no sintoniza |
-| 2 | C2 — MDMCFG2 modulation | 5 min | 🔴 Modulación incorrecta |
-| 3 | C3 — PKTCTRL0 CRC+mode | 5 min | 🔴 Sin CRC HW + modo incorrecto |
-| 4 | C4 — Status reg reads | 30 min | 🔴 SPI no lee correctamente |
-| 5 | C5 — Retry counter | 15 min | 🔴 Reintentos infinitos |
-| 6 | C6 — EWMA β | 10 min | 🔴 Timeout se adapta mal |
-| 7 | C7 — rstrip null | 5 min | 🔴 Corrompe binarios |
-| 8 | C8 — Interleaver length | 15 min | 🔴 Deinterleave incorrecto |
-| 9 | M1 — Double retransmit | 10 min | 🟠 Desperdicio de ancho de banda |
-| 10 | M2 — Infinite receive | 15 min | 🟠 Hang del receptor |
-| 11 | M5 — NACK handling | 1-2 hrs | 🟠 Retransmisión reactiva |
-| 12 | M6 — State machine | 2-3 hrs | 🟠 Trazabilidad |
-| 13 | M7 — SQL injection | 15 min | 🟠 Seguridad |
-| 14 | FIFO management | 3-4 hrs | 🟠 Paquetes > 64B en HW |
+| 1 | C1 — FREQ registers | 5 min | 🔴 Radio does not tune |
+| 2 | C2 — MDMCFG2 modulation | 5 min | 🔴 Wrong modulation |
+| 3 | C3 — PKTCTRL0 CRC+mode | 5 min | 🔴 No HW CRC + wrong mode |
+| 4 | C4 — Status reg reads | 30 min | 🔴 SPI does not read correctly |
+| 5 | C5 — Retry counter | 15 min | 🔴 Infinite retries |
+| 6 | C6 — EWMA β | 10 min | 🔴 Timeout adapts badly |
+| 7 | C7 — rstrip null | 5 min | 🔴 Corrupts binaries |
+| 8 | C8 — Interleaver length | 15 min | 🔴 Incorrect deinterleave |
+| 9 | M1 — Double retransmit | 10 min | 🟠 Bandwidth waste |
+| 10 | M2 — Infinite receive | 15 min | 🟠 Receiver hang |
+| 11 | M5 — NACK handling | 1-2 hrs | 🟠 Reactive retransmission |
+| 12 | M6 — State machine | 2-3 hrs | 🟠 Traceability |
+| 13 | M7 — SQL injection | 15 min | 🟠 Security |
+| 14 | FIFO management | 3-4 hrs | 🟠 Packets > 64B on HW |
 
 ---
 
-## 💡 Fortalezas del Proyecto
+## 💡 Project Strengths
 
-A pesar de los bugs, PTAC tiene una base arquitectónica sólida:
+Despite the bugs, PTAC has a solid architectural base:
 
-- ✅ **Arquitectura modular**: 4 capas bien separadas con abstracciones limpias
-- ✅ **20/20 parámetros de config** correctos respecto al spec
-- ✅ **Algoritmos core correctos**: RS, CRC-16, LZ4, SHA-256, HMAC todos implementados correctamente
-- ✅ **10/10 smoke tests** cubiertos con 45 funciones
-- ✅ **SQLite bien diseñado**: 3 tablas, WAL mode, foreign keys, índices
-- ✅ **LoopbackRadio elegante**: Diseño con asyncio.Queue pairs, error injection, latency simulation
-- ✅ **UI rica**: Dashboard con `rich` library, progress bars, link quality, métricas
-- ✅ **Cross-platform**: Auto-detección de puerto serial, fallbacks por OS
-- ✅ **HMAC-SHA256/64**: Cumple Ley 18.168 (autenticidad sin cifrado)
-- ✅ **Pipeline TX completo**: Los 14 pasos del spec implementados end-to-end
+- ✅ **Modular architecture**: 4 well-separated layers with clean abstractions
+- ✅ **20/20 config parameters** correct with respect to the spec
+- ✅ **Correct core algorithms**: RS, CRC-16, LZ4, SHA-256, HMAC all correctly implemented
+- ✅ **10/10 smoke tests** covered with 45 functions
+- ✅ **Well-designed SQLite**: 3 tables, WAL mode, foreign keys, indexes
+- ✅ **Elegant LoopbackRadio**: Design with asyncio.Queue pairs, error injection, latency simulation
+- ✅ **Rich UI**: Dashboard with `rich` library, progress bars, link quality, metrics
+- ✅ **Cross-platform**: Auto-detection of the serial port, per-OS fallbacks
+- ✅ **HMAC-SHA256/64**: Complies with Law 18.168 (authenticity without encryption)
+- ✅ **Complete TX pipeline**: All 14 spec steps implemented end-to-end
 
 > [!TIP]
-> Los bugs críticos del firmware (C1-C4) son fixes de registros — **5-30 minutos** cada uno. Los bugs de transport (C5-C6) también son fixes puntuales. El proyecto está más cerca de funcionar de lo que parece.
+> The critical firmware bugs (C1-C4) are register fixes — **5-30 minutes** each. The transport bugs (C5-C6) are also targeted fixes. The project is closer to working than it looks.

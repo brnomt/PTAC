@@ -10,14 +10,14 @@
   </defs>
 
   <rect width="700" height="540" fill="url(#bg)" rx="8"/>
-  <text x="350" y="36" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">Arquitectura de 4 Capas — PTAC</text>
-  <text x="350" y="54" text-anchor="middle" font-size="11" fill="#64748b">Cada capa es independiente y verificable (modelo V)</text>
+  <text x="350" y="36" text-anchor="middle" font-size="18" font-weight="700" fill="#1e293b">4-Layer Architecture — PTAC</text>
+  <text x="350" y="54" text-anchor="middle" font-size="11" fill="#64748b">Each layer is independent and verifiable (V-model)</text>
 
   <!-- Layer 1: Application -->
   <rect x="150" y="80" width="400" height="85" fill="#3b82f6" rx="6" filter="url(#shadow)"/>
-  <text x="350" y="108" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE APLICACIÓN</text>
+  <text x="350" y="108" text-anchor="middle" font-size="14" font-weight="700" fill="white">APPLICATION LAYER</text>
   <text x="350" y="128" text-anchor="middle" font-size="11" fill="#dbeafe">LZ4 compression · SHA-256 integrity · FileMetadata</text>
-  <text x="350" y="146" text-anchor="middle" font-size="11" fill="#dbeafe">HMAC-SHA256/64 (opcional)</text>
+  <text x="350" y="146" text-anchor="middle" font-size="11" fill="#dbeafe">HMAC-SHA256/64 (optional)</text>
 
   <!-- Arrow down -->
   <line x1="350" y1="165" x2="350" y2="195" stroke="#64748b" stroke-width="2" marker-end="url(#arrowhead)"/>
@@ -25,9 +25,9 @@
 
   <!-- Layer 2: Transport -->
   <rect x="150" y="200" width="400" height="85" fill="#10b981" rx="6" filter="url(#shadow)"/>
-  <text x="350" y="228" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE TRANSPORTE</text>
+  <text x="350" y="228" text-anchor="middle" font-size="14" font-weight="700" fill="white">TRANSPORT LAYER</text>
   <text x="350" y="248" text-anchor="middle" font-size="11" fill="#d1fae5">Selective-Repeat ARQ · Sliding window (size 16)</text>
-  <text x="350" y="266" text-anchor="middle" font-size="11" fill="#d1fae5">Fragmentación y reensamblaje (chunks ≤ 162 bytes)</text>
+  <text x="350" y="266" text-anchor="middle" font-size="11" fill="#d1fae5">Fragmentation and reassembly (chunks ≤ 162 bytes)</text>
 
   <!-- Arrow down -->
   <line x1="350" y1="285" x2="350" y2="315" stroke="#64748b" stroke-width="2"/>
@@ -35,9 +35,9 @@
 
   <!-- Layer 3: Link -->
   <rect x="150" y="320" width="400" height="85" fill="#f59e0b" rx="6" filter="url(#shadow)"/>
-  <text x="350" y="348" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA DE ENLACE</text>
+  <text x="350" y="348" text-anchor="middle" font-size="14" font-weight="700" fill="white">LINK LAYER</text>
   <text x="350" y="368" text-anchor="middle" font-size="11" fill="#fef3c7">Reed-Solomon RS(240,178) FEC · Block interleaving (depth=16)</text>
-  <text x="350" y="386" text-anchor="middle" font-size="11" fill="#fef3c7">CRC-16-CCITT (polinomio 0x1021)</text>
+  <text x="350" y="386" text-anchor="middle" font-size="11" fill="#fef3c7">CRC-16-CCITT (polynomial 0x1021)</text>
 
   <!-- Arrow down -->
   <line x1="350" y1="405" x2="350" y2="435" stroke="#64748b" stroke-width="2"/>
@@ -45,7 +45,7 @@
 
   <!-- Layer 4: Physical -->
   <rect x="150" y="440" width="400" height="85" fill="#ef4444" rx="6" filter="url(#shadow)"/>
-  <text x="350" y="468" text-anchor="middle" font-size="14" font-weight="700" fill="white">CAPA FÍSICA</text>
+  <text x="350" y="468" text-anchor="middle" font-size="14" font-weight="700" fill="white">PHYSICAL LAYER</text>
   <text x="350" y="488" text-anchor="middle" font-size="11" fill="#fee2e2">CC1101 driver · Async TX/RX · LoopbackRadio simulator</text>
   <text x="350" y="506" text-anchor="middle" font-size="11" fill="#fee2e2">433.95 MHz · 2-GFSK · 250 kbps</text>
 

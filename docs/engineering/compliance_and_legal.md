@@ -8,7 +8,7 @@ PTAC is an **experimental functional PoC** on a base hardware platform, and its 
 
 | Legal Instrument | Entity | Relevance to PTAC |
 |---|---|---|
-| **Ley N° 18.168** | Congreso Nacional / SUBTEL | General Telecommunications Law. **Article 36 is the sanctions regime** (amonestación / multa / caducidad of concesión, permiso or licencia) — **not** the encoding ban. |
+| **Ley N° 18.168** | Congreso Nacional / SUBTEL | General Telecommunications Law. **Article 36 is the sanctions regime** (warning / fine / revocation of a concession, permit or licence) — **not** the encoding ban. |
 | **Decreto Supremo N° 523/2006** | SUBTEL | Amateur Radio Regulations. Transmissions **between amateur stations** may not be coded to hide meaning. Governs licensed amateur operation (field posture), not automatic to SRD lab mode. |
 | **Resolución Exenta N° 1985/2017** | SUBTEL | Short Range Devices. **Lab regime:** 0 dBm / 1 mW, 430–440 and/or 433.05–434.79 MHz, ≤10 mW, no licence. |
 

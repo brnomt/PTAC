@@ -1,4 +1,4 @@
-# PTAC — Protocolo de Transmisión de Archivos Críticos
+# PTAC — Critical File Transmission Protocol
 # Core dependencies
 reedsolo>=1.7.0
 lz4>=4.0.0

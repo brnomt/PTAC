@@ -36,7 +36,7 @@
   <rect width="1050" height="760" fill="#ffffff"/>
 
   <!-- Title -->
-  <text x="525" y="28" text-anchor="middle" class="main-title">Diagrama de Componentes — Sistema PTAC</text>
+  <text x="525" y="28" text-anchor="middle" class="main-title">Component Diagram — PTAC System</text>
 
   <!-- ====================================================================== -->
   <!-- MAIN COMPONENT: main.py + ptac/ (h=630)                                 -->
@@ -131,7 +131,7 @@
   <rect x="750" y="150" width="110" height="26" rx="3" fill="#DEE2E8" stroke="#555" stroke-width="1"/>
   <text x="805" y="167" text-anchor="middle" class="label-sm">RP2040</text>
   <rect x="870" y="150" width="110" height="26" rx="3" fill="#DEE2E8" stroke="#555" stroke-width="1"/>
-  <text x="925" y="167" text-anchor="middle" class="label-sm">Antena ¼λ</text>
+  <text x="925" y="167" text-anchor="middle" class="label-sm">Antenna ¼λ</text>
   <line x1="805" y1="150" x2="805" y2="134" stroke="#555" stroke-width="0.7" stroke-dasharray="2,2"/>
   <line x1="925" y1="150" x2="925" y2="134" stroke="#555" stroke-width="0.7" stroke-dasharray="2,2"/>
 
@@ -192,17 +192,17 @@
   <rect x="30" y="700" width="530" height="48" rx="4" fill="#FAFAFA" stroke="#CCC" stroke-width="1"/>
 
   <circle cx="55" cy="715" r="5" fill="#1E3A5F"/>
-  <text x="66" y="719" class="label-sm">Interfaz provista (lollipop)</text>
+  <text x="66" y="719" class="label-sm">Provided interface (lollipop)</text>
 
   <line x1="172" y1="715" x2="200" y2="715" class="dep-arrow"/>
-  <text x="206" y="719" class="label-sm">Dependencia</text>
+  <text x="206" y="719" class="label-sm">Dependency</text>
 
   <rect x="325" y="708" width="14" height="14" rx="2" fill="#E8E8E8" stroke="#333" stroke-width="1.5"/>
   <text x="345" y="719" class="label-sm">Hardware</text>
 
   <line x1="425" y1="708" x2="425" y2="722" stroke="#1E3A5F" stroke-width="1.1"/>
-  <text x="432" y="719" class="label-sm">Interfaz SW ↔ HW</text>
+  <text x="432" y="719" class="label-sm">SW ↔ HW interface</text>
 
   <line x1="50" y1="734" x2="80" y2="734" class="layer-arrow"/>
-  <text x="86" y="738" class="label-sm">Capa inferior</text>
+  <text x="86" y="738" class="label-sm">Lower layer</text>
 </svg>

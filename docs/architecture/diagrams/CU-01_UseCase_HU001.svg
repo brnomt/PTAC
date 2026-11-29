@@ -6,11 +6,11 @@
   <rect width="900" height="650" fill="#fafafa"/>
 
   <!-- Title -->
-  <text x="450" y="30" text-anchor="middle" font-size="16" font-weight="bold" fill="#1E3A5F">CU-01 — Transmitir Archivo Crítico (HU001)</text>
+  <text x="450" y="30" text-anchor="middle" font-size="16" font-weight="bold" fill="#1E3A5F">CU-01 — Transmit Critical File (HU001)</text>
 
   <!-- System boundary -->
   <rect x="250" y="70" width="500" height="500" rx="8" fill="none" stroke="#1E3A5F" stroke-width="2" stroke-dasharray="6,3"/>
-  <text x="500" y="90" text-anchor="middle" font-size="11" fill="#1E3A5F" font-weight="bold">Sistema PTAC</text>
+  <text x="500" y="90" text-anchor="middle" font-size="11" fill="#1E3A5F" font-weight="bold">PTAC System</text>
 
   <!-- Actors -->
   <!-- Operador Emisor (left) -->
@@ -18,51 +18,51 @@
   <circle cx="85" cy="175" r="12" fill="none" stroke="#333" stroke-width="1.5"/>
   <line x1="85" y1="187" x2="85" y2="210" stroke="#333" stroke-width="1.5"/>
   <line x1="70" y1="195" x2="100" y2="195" stroke="#333" stroke-width="1.5"/>
-  <text x="85" y="230" text-anchor="middle" font-size="10" fill="#333">Operador</text>
-  <text x="85" y="243" text-anchor="middle" font-size="10" fill="#333">Emisor</text>
+  <text x="85" y="230" text-anchor="middle" font-size="10" fill="#333">Operator</text>
+  <text x="85" y="243" text-anchor="middle" font-size="10" fill="#333">Transmitter</text>
 
   <!-- Operador Receptor (right) -->
   <line x1="800" y1="200" x2="752" y2="200" stroke="#333" stroke-width="1.5"/>
   <circle cx="815" cy="175" r="12" fill="none" stroke="#333" stroke-width="1.5"/>
   <line x1="815" y1="187" x2="815" y2="210" stroke="#333" stroke-width="1.5"/>
   <line x1="800" y1="195" x2="830" y2="195" stroke="#333" stroke-width="1.5"/>
-  <text x="815" y="230" text-anchor="middle" font-size="10" fill="#333">Operador</text>
-  <text x="815" y="243" text-anchor="middle" font-size="10" fill="#333">Receptor</text>
+  <text x="815" y="230" text-anchor="middle" font-size="10" fill="#333">Operator</text>
+  <text x="815" y="243" text-anchor="middle" font-size="10" fill="#333">Receiver</text>
 
   <!-- CC1101 Actor (bottom right) -->
   <rect x="770" y="460" width="90" height="50" rx="4" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.2"/>
   <text x="815" y="480" text-anchor="middle" font-size="9" fill="#333" font-weight="bold">CC1101</text>
-  <text x="815" y="495" text-anchor="middle" font-size="8" fill="#666">Sistema RF</text>
+  <text x="815" y="495" text-anchor="middle" font-size="8" fill="#666">RF System</text>
 
   <!-- Use Case: CU-01 -->
   <ellipse cx="500" cy="170" rx="120" ry="35" fill="#fff" stroke="#1E3A5F" stroke-width="1.8"/>
-  <text x="500" y="166" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">CU-01: Transmitir</text>
-  <text x="500" y="182" text-anchor="middle" font-size="11" fill="#1E3A5F">Archivo Crítico</text>
+  <text x="500" y="166" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">CU-01: Transmit</text>
+  <text x="500" y="182" text-anchor="middle" font-size="11" fill="#1E3A5F">Critical File</text>
 
   <!-- Sub use cases (included) -->
   <ellipse cx="340" cy="300" rx="95" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="340" y="297" text-anchor="middle" font-size="10" fill="#555">Comprimir</text>
-  <text x="340" y="311" text-anchor="middle" font-size="10" fill="#555">Archivo (LZ4)</text>
+  <text x="340" y="297" text-anchor="middle" font-size="10" fill="#555">Compress</text>
+  <text x="340" y="311" text-anchor="middle" font-size="10" fill="#555">File (LZ4)</text>
 
   <ellipse cx="500" cy="300" rx="95" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="500" y="297" text-anchor="middle" font-size="10" fill="#555">Fragmentar</text>
-  <text x="500" y="311" text-anchor="middle" font-size="10" fill="#555">Datos</text>
+  <text x="500" y="297" text-anchor="middle" font-size="10" fill="#555">Fragment</text>
+  <text x="500" y="311" text-anchor="middle" font-size="10" fill="#555">Data</text>
 
   <ellipse cx="660" cy="300" rx="95" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="660" y="297" text-anchor="middle" font-size="10" fill="#555">Codificar</text>
+  <text x="660" y="297" text-anchor="middle" font-size="10" fill="#555">Encode</text>
   <text x="660" y="311" text-anchor="middle" font-size="10" fill="#555">RS(240,178)</text>
 
   <ellipse cx="420" cy="400" rx="105" ry="28" fill="#fff" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="420" y="397" text-anchor="middle" font-size="10" fill="#555">Transmitir</text>
-  <text x="420" y="411" text-anchor="middle" font-size="10" fill="#555">por RF (2-GFSK)</text>
+  <text x="420" y="397" text-anchor="middle" font-size="10" fill="#555">Transmit</text>
+  <text x="420" y="411" text-anchor="middle" font-size="10" fill="#555">over RF (2-GFSK)</text>
 
   <!-- Extension use cases -->
   <ellipse cx="340" cy="500" rx="110" ry="28" fill="#fff" stroke="#cc6600" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="340" y="497" text-anchor="middle" font-size="10" fill="#cc6600">Manejar Error</text>
-  <text x="340" y="511" text-anchor="middle" font-size="10" fill="#cc6600">de Tamaño</text>
+  <text x="340" y="497" text-anchor="middle" font-size="10" fill="#cc6600">Handle</text>
+  <text x="340" y="511" text-anchor="middle" font-size="10" fill="#cc6600">File Size Error</text>
 
   <ellipse cx="600" cy="500" rx="110" ry="28" fill="#fff" stroke="#cc6600" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="600" y="497" text-anchor="middle" font-size="10" fill="#cc6600">Manejar Timeout</text>
+  <text x="600" y="497" text-anchor="middle" font-size="10" fill="#cc6600">Handle Timeout</text>
   <text x="600" y="511" text-anchor="middle" font-size="10" fill="#cc6600">SYN-ACK</text>
 
   <!-- Include relationships -->
@@ -88,14 +88,14 @@
 
   <!-- CC1101 association -->
   <line x1="770" y1="460" x2="555" y2="320" stroke="#666" stroke-width="1" stroke-dasharray="3,3"/>
-  <text x="680" y="400" font-size="8" fill="#888">facilita</text>
+  <text x="680" y="400" font-size="8" fill="#888">facilitates</text>
 
   <!-- Legend -->
   <rect x="30" y="570" width="840" height="65" rx="4" fill="#f0f0f0" stroke="#ddd"/>
   <line x1="50" y1="590" x2="90" y2="590" stroke="#666" stroke-width="1" stroke-dasharray="5,3"/>
-  <text x="100" y="594" font-size="9" fill="#666">«include» — inclusión obligatoria</text>
+  <text x="100" y="594" font-size="9" fill="#666">«include» — mandatory inclusion</text>
   <line x1="330" y1="590" x2="370" y2="590" stroke="#cc6600" stroke-width="1" stroke-dasharray="5,3"/>
-  <text x="380" y="594" font-size="9" fill="#cc6600">«extend» — extensión condicional</text>
+  <text x="380" y="594" font-size="9" fill="#cc6600">«extend» — conditional extension</text>
   <line x1="610" y1="590" x2="650" y2="590" stroke="#333" stroke-width="1.5"/>
-  <text x="660" y="594" font-size="9" fill="#333">asociación directa</text>
+  <text x="660" y="594" font-size="9" fill="#333">direct association</text>
 </svg>

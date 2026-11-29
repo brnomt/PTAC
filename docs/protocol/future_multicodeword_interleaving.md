@@ -1,115 +1,115 @@
-# 🔮 Trabajo Futuro (v2.0) — Interleaving Multi-Codeword: Análisis de Viabilidad
+# 🔮 Future Work (v2.0) — Multi-Codeword Interleaving: Feasibility Analysis
 
-> **Estado:** propuesta evaluada y **descartada para la PoC experimental funcional de esta entrega**. Se documenta como trabajo futuro guiado por medición de canal. Ver Fizzy card #60 (BUG-39).
+> **Status:** proposal evaluated and **discarded for the functional experimental PoC of this delivery**. It is documented as future work guided by channel measurement. See Fizzy card #60 (BUG-39).
 >
-> **Contexto:** el interleaver actual (depth=16) opera **intra-codeword** (1 codeword RS por paquete físico) y, por tanto, **no añade protección anti-ráfaga** — Reed-Solomon corrige `t=31` símbolos sin importar su posición dentro del bloque. Este documento evalúa rigurosamente la mejora propuesta: un **Matrix Interleaver por bloques de D=4 codewords**.
+> **Context:** the current interleaver (depth=16) operates **intra-codeword** (1 RS codeword per physical packet) and therefore **adds no anti-burst protection** — Reed-Solomon corrects `t=31` symbols regardless of their position within the block. This document rigorously evaluates the proposed improvement: a **block Matrix Interleaver with D=4 codewords**.
 
 ---
 
-## 1. Parámetros de referencia (anclados en `ptac/config.py`)
+## 1. Reference parameters (anchored in `ptac/config.py`)
 
-| Constante | Valor | Fuente |
+| Constant | Value | Source |
 |---|---|---|
-| Codeword RS `n` | 240 B | `RS_NSymbols` |
-| Datos RS `k` | 178 B | `RS_NDATA` |
-| Paridad `2t` | 62 B | `RS_PARITY` |
-| Capacidad corrección `t` | **31 B/codeword** | `RS_MAX_CORRECT` |
-| Payload ARQ útil | 162 B | `PAYLOAD_MAX_SIZE` (178 − 2 CRC − 6 cabecera ARQ − 8 session id) |
-| Paquete máx CC1101 | 255 B | `MAX_PACKET_SIZE` |
-| Ventana ARQ | 16 frames | `ARQ_WINDOW_SIZE` (el `ptac_config.yaml` entregado la fija en 8: `transport.window_size`) |
+| RS codeword `n` | 240 B | `RS_NSymbols` |
+| RS data `k` | 178 B | `RS_NDATA` |
+| Parity `2t` | 62 B | `RS_PARITY` |
+| Correction capacity `t` | **31 B/codeword** | `RS_MAX_CORRECT` |
+| Useful ARQ payload | 162 B | `PAYLOAD_MAX_SIZE` (178 − 2 CRC − 6 ARQ header − 8 session id) |
+| Max CC1101 packet | 255 B | `MAX_PACKET_SIZE` |
+| ARQ window | 16 frames | `ARQ_WINDOW_SIZE` (the shipped `ptac_config.yaml` sets it to 8: `transport.window_size`) |
 | Airtime/frame @250 kbps | ~7.78 ms (243 B) | benchmarks |
 
-Punto de partida: **hoy 1 paquete físico = 1 codeword RS(240,178)**.
+Starting point: **today 1 physical packet = 1 RS(240,178) codeword**.
 
 ---
 
-## 2. Ganancia teórica anti-ráfaga
+## 2. Theoretical anti-burst gain
 
-Teorema del block interleaver: con profundidad `D` codewords de capacidad `t`, una ráfaga contigua de `b` símbolos se reparte en `⌈b/D⌉` errores por codeword. El sistema sobrevive mientras `⌈b/D⌉ ≤ t`, es decir:
+Block interleaver theorem: with depth `D` codewords of capacity `t`, a contiguous burst of `b` symbols is spread into `⌈b/D⌉` errors per codeword. The system survives as long as `⌈b/D⌉ ≤ t`, that is:
 
 $$b_{max} = D \cdot t$$
 
-| Configuración | Ráfaga máx corregible | Airtime equivalente @250 kbps |
+| Configuration | Max correctable burst | Equivalent airtime @250 kbps |
 |---|---|---|
-| **D=1 (hoy real, solo RS)** | **31 B** | ~1.0 ms |
-| **D=4 (propuesta)** | **124 B** (4×) | ~4.0 ms |
+| **D=1 (today's reality, RS only)** | **31 B** | ~1.0 ms |
+| **D=4 (proposal)** | **124 B** (4×) | ~4.0 ms |
 | D=8 | 248 B | ~7.9 ms |
 | D=16 | 496 B | ~15.9 ms |
 
-**Matiz clave:** la ráfaga se mide en la matriz intercalada. Un bloque D=4 son 4×240 = **960 B** de codewords, que **no caben** en un paquete CC1101 (255 B) → requiere **≥4 paquetes físicos**, cada uno con su propio preámbulo + sync word. Esto separa dos patrones de error que el interleaver trata de forma **opuesta** (ver §4).
+**Key nuance:** the burst is measured on the interleaved matrix. A D=4 block is 4×240 = **960 B** of codewords, which **do not fit** in a CC1101 packet (255 B) → it requires **≥4 physical packets**, each with its own preamble + sync word. This separates two error patterns that the interleaver treats in **opposite** ways (see §4).
 
 ---
 
-## 3. Footprint en embebidos (NO es el obstáculo)
+## 3. Embedded footprint (NOT the obstacle)
 
-El FEC/interleaving corre en la **Pi Zero 2W** (Python, 512 MB RAM), no en el RP2040 (que solo hace de puente UART↔SPI).
+The FEC/interleaving runs on the **Pi Zero 2W** (Python, 512 MB RAM), not on the RP2040 (which only acts as a UART↔SPI bridge).
 
-| Recurso | Costo D=4 | Veredicto |
+| Resource | D=4 cost | Verdict |
 |---|---|---|
-| Buffer TX/RX | 4×240 = 960 B/bloque | Trivial en Pi (512 MB) y en RP2040 (264 KB SRAM → 0.36%) |
-| CPU (transposición) | matriz 4×240 ≈ µs | Despreciable frente a ~31 ms de airtime del bloque |
-| CPU (RS decode) | 4× RS(240,178) | Mismo trabajo total que hoy (1 RS/paquete), solo reagrupado |
+| TX/RX buffer | 4×240 = 960 B/block | Trivial on the Pi (512 MB) and on the RP2040 (264 KB SRAM → 0.36%) |
+| CPU (transposition) | 4×240 matrix ≈ µs | Negligible compared with ~31 ms of block airtime |
+| CPU (RS decode) | 4× RS(240,178) | Same total work as today (1 RS/packet), just regrouped |
 
-**Conclusión:** RAM y CPU **no son la razón** para descartar la mejora. Quien argumente "no se hizo por falta de memoria" está equivocado — la razón es el modo de falla (§4).
+**Conclusion:** RAM and CPU are **not the reason** to discard the improvement. Anyone arguing "it wasn't done for lack of memory" is wrong — the reason is the failure mode (§4).
 
 ---
 
-## 4. Modo de falla — razón principal del rechazo
+## 4. Failure mode — main reason for rejection
 
-Hay que distinguir dos patrones de error de canal:
+Two channel error patterns must be distinguished:
 
-**Patrón A — ruido/ráfaga *dentro* de paquetes recibidos** (BER, interferencia corta).
-El interleaver dispersa la ráfaga entre 4 codewords → RS corrige. Ganancia real 4×. ✅
+**Pattern A — noise/burst *within* received packets** (BER, short interference).
+The interleaver spreads the burst across 4 codewords → RS corrects it. Real 4× gain. ✅
 
-**Patrón B — pérdida de un paquete físico completo** (pérdida de sync word, fading profundo, colisión TDD).
-El CC1101 no entrega nada: el paquete es un **borrado de 240 B**. Tras desintercalar, ese borrado se reparte como **60 símbolos perdidos en *cada uno* de los 4 codewords** (240/4 = 60 > t=31) → **los 4 codewords se vuelven irreparables de golpe.**
+**Pattern B — loss of a complete physical packet** (loss of sync word, deep fading, TDD collision).
+The CC1101 delivers nothing: the packet is an **erasure of 240 B**. After deinterleaving, that erasure is spread as **60 lost symbols in *each* of the 4 codewords** (240/4 = 60 > t=31) → **the 4 codewords become unrepairable all at once.**
 
-| Escenario | Sin interleaving (D=1) | Con interleaving D=4 |
+| Scenario | Without interleaving (D=1) | With D=4 interleaving |
 |---|---|---|
-| Ruido intra-paquete (patrón A) | RS corrige ≤31 B | RS corrige ≤124 B ✅ |
-| Pérdida de 1 paquete (patrón B) | Retransmitir **1 paquete** (ARQ) | Corromper el bloque → retransmitir **4 paquetes** ❌ |
+| Intra-packet noise (pattern A) | RS corrects ≤31 B | RS corrects ≤124 B ✅ |
+| Loss of 1 packet (pattern B) | Retransmit **1 packet** (ARQ) | Corrupt the block → retransmit **4 packets** ❌ |
 
-> **Consecuencia crítica:** en canales con **fading severo** —exactamente el escenario post-catástrofe que motiva PTAC— el patrón dominante es la **pérdida de paquetes enteros**, no el ruido de bits distribuido. En ese régimen, el interleaver multi-codeword **amplifica el daño**: convierte una pérdida localizada (1 paquete) en una pérdida de bloque (4 paquetes). *El remedio es peor que la enfermedad para el caso de uso objetivo.*
+> **Critical consequence:** in channels with **severe fading** —exactly the post-disaster scenario that motivates PTAC— the dominant pattern is the **loss of entire packets**, not distributed bit noise. In that regime the multi-codeword interleaver **amplifies the damage**: it turns a localized loss (1 packet) into a block loss (4 packets). *The cure is worse than the disease for the target use case.*
 
-El interleaving multi-codeword solo es ganancia neta si el **patrón A domina sobre el patrón B**. Con sync word por paquete y CRC hardware que descarta el paquete completo ante fallo, el patrón B tiende a dominar en RF real.
-
----
-
-## 5. Latencia y acople con el ARQ
-
-- **Atomicidad de bloque:** el RX no puede desintercalar/decodificar hasta tener los 4 paquetes → +~24 ms de buffering inicial por bloque y flujo rígido en bloques (hoy cada paquete se decodifica de inmediato y el ACK se agrupa por bloque: block-ACK cada `ARQ_ACK_EVERY`, no por paquete).
-- **Ventana ARQ:** un bloque D=4 ocupa 4 de los 16 frames de la ventana (un cuarto, no la mitad). D=8 consumiría la mitad y D=16 la agotaría por completo → con W=16 el límite práctico sube a **D≤8** sin rediseñar también el control de flujo.
+Multi-codeword interleaving is only a net gain if **pattern A dominates over pattern B**. With a sync word per packet and a hardware CRC that discards the whole packet on failure, pattern B tends to dominate in real RF.
 
 ---
 
-## 6. Wire format v2.0 (si se implementa)
+## 5. Latency and coupling with ARQ
 
-Formato actual: `[SOH:1][len:2][interleave(RS(payload+CRC))]`.
+- **Block atomicity:** the RX cannot deinterleave/decode until it has the 4 packets → +~24 ms of initial buffering per block and rigid block-based flow (today each packet is decoded immediately and the ACK is grouped per block: block-ACK every `ARQ_ACK_EVERY`, not per packet).
+- **ARQ window:** a D=4 block occupies 4 of the window's 16 frames (a quarter, not half). D=8 would consume half and D=16 would exhaust it completely → with W=16 the practical limit rises to **D≤8** without also redesigning flow control.
 
-Propuesta multi-codeword (+3 B de header):
+---
+
+## 6. Wire format v2.0 (if implemented)
+
+Current format: `[SOH:1][len:2][interleave(RS(payload+CRC))]`.
+
+Multi-codeword proposal (+3 B header):
 
 ```
-[SOH:1][len:2][BLK:2][POS:1][fragmento intercalado]
-                │      └─ posición 0..3 en el bloque + D efectivo (bloques finales cortos)
-                └─ índice de bloque (16 bits, aritmética modular como el seq ARQ)
+[SOH:1][len:2][BLK:2][POS:1][interleaved fragment]
+                │      └─ position 0..3 in the block + effective D (short final blocks)
+                └─ block index (16 bits, modular arithmetic like the ARQ seq)
 ```
 
-- **BLK (2 B):** índice de bloque, modular (reutiliza `seq_before`/`seq_diff` existentes). Permite agrupar los 4 fragmentos y detectar bloques incompletos.
-- **POS (1 B):** bits 0-1 = posición 0..3; bits 2-7 = `D` efectivo, para el último bloque cuando el nº de codewords no es múltiplo de 4.
-- **Costo:** 243 → 246 B (< 255, cabe). Overhead +1.2%.
-- **Complicación real:** el ACK/retransmisión pasa a **dos niveles** (paquete y bloque). Un paquete con CRC OK no es "útil" hasta que su bloque está completo. Requiere rediseñar el contrato **capa 2 ↔ capa 3** (ACK por paquete vs. validación por bloque). **No es "liviano".**
+- **BLK (2 B):** block index, modular (reuses the existing `seq_before`/`seq_diff`). It allows grouping the 4 fragments and detecting incomplete blocks.
+- **POS (1 B):** bits 0-1 = position 0..3; bits 2-7 = effective `D`, for the last block when the number of codewords is not a multiple of 4.
+- **Cost:** 243 → 246 B (< 255, fits). Overhead +1.2%.
+- **Real complication:** the ACK/retransmission becomes **two-level** (packet and block). A packet with a good CRC is not "useful" until its block is complete. It requires redesigning the **layer 2 ↔ layer 3** contract (per-packet ACK vs. per-block validation). **It is not "lightweight".**
 
 ---
 
-## 7. Veredicto y recomendación
+## 7. Verdict and recommendation
 
-**Mantener D=1 en la PoC experimental funcional de esta entrega.** No implementar el interleaver multi-codeword como entregable. Razones, en orden de peso:
+**Keep D=1 in the functional experimental PoC of this delivery.** Do not implement the multi-codeword interleaver as a deliverable. Reasons, in order of weight:
 
-1. **Modo de falla adverso para el caso de uso (§4):** en fading severo, D=4 amplifica el daño (1 paquete perdido → 4 codewords muertos).
-2. **El ARQ ya resuelve mejor el problema:** Selective-Repeat retransmite solo el paquete afectado — granularidad óptima, sin acoplar codewords. FEC intra-paquete (RS t=31) + ARQ cubren el espacio: RS absorbe ruido de bits, ARQ absorbe pérdidas de paquete.
-3. **Complejidad desproporcionada para un PoC:** wire format nuevo, contrato capa2↔capa3 rediseñado, buffering de bloque, bloques finales cortos, y tests para todos esos caminos.
-4. **El footprint NO es el obstáculo (§3):** que quede claro para no usar un argumento equivocado en la defensa.
+1. **Failure mode adverse to the use case (§4):** under severe fading, D=4 amplifies the damage (1 lost packet → 4 dead codewords).
+2. **ARQ already solves the problem better:** Selective-Repeat retransmits only the affected packet — optimal granularity, without coupling codewords. Intra-packet FEC (RS t=31) + ARQ cover the space: RS absorbs bit noise, ARQ absorbs packet loss.
+3. **Disproportionate complexity for a PoC:** new wire format, redesigned layer2↔layer3 contract, block buffering, short final blocks, and tests for all those paths.
+4. **The footprint is NOT the obstacle (§3):** this should be clear so that a wrong argument is not used in the review.
 
-**Cuándo sí valdría la pena (condición para activar v2.0):** si una **medición de laboratorio con RTL-SDR/hardware** demuestra que el canal real está dominado por **ráfagas cortas intra-paquete** (p. ej. interferencia periódica ISM) y no por pérdida de paquetes, entonces D=4 daría 4× de tolerancia con costo trivial de CPU/RAM. Es una decisión **guiada por datos de canal medidos**, no a priori — y caracterizar ese perfil de error es en sí un objetivo experimental legítimo para v2.0.
+**When it would be worth it (condition to activate v2.0):** if a **laboratory measurement with RTL-SDR/hardware** shows that the real channel is dominated by **short intra-packet bursts** (e.g. periodic ISM interference) and not by packet loss, then D=4 would give 4× tolerance at a trivial CPU/RAM cost. It is a decision **guided by measured channel data**, not a priori — and characterizing that error profile is itself a legitimate experimental objective for v2.0.
 
-> **Valor para la defensa:** haber **evaluado rigurosamente** esta mejora y descartarla con fundamento (modo de falla + redundancia con ARQ) puntúa más que implementarla a medias. Demuestra criterio de ingeniería, no solo capacidad de codificar.
+> **Value for the review:** having **rigorously evaluated** this improvement and discarded it on solid grounds (failure mode + redundancy with ARQ) scores higher than implementing it halfway. It demonstrates engineering judgment, not just coding ability.

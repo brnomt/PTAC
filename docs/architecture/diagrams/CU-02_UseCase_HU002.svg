@@ -15,7 +15,7 @@
   <rect width="950" height="700" fill="#FAFBFC"/>
 
   <!-- Title -->
-  <text x="475" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#1E3A5F">CU-02 — Diagrama de Casos de Uso: Validar Integridad de Archivo Recibido (HU002)</text>
+  <text x="475" y="28" text-anchor="middle" font-size="15" font-weight="bold" fill="#1E3A5F">CU-02 — Use Case Diagram: Validate Integrity of Received File (HU002)</text>
 
   <!-- ============================================================ -->
   <!-- ACTOR 1: Operador Receptor (stick figure, LEFT side)        -->
@@ -26,8 +26,8 @@
   <line x1="65" y1="220" x2="95" y2="235" stroke="#1E3A5F" stroke-width="1.5"/>
   <line x1="65" y1="250" x2="40" y2="285" stroke="#1E3A5F" stroke-width="1.5"/>
   <line x1="65" y1="250" x2="90" y2="285" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="65" y="300" text-anchor="middle" font-size="10" fill="#1E3A5F">Operador</text>
-  <text x="65" y="313" text-anchor="middle" font-size="10" fill="#1E3A5F">Receptor</text>
+  <text x="65" y="300" text-anchor="middle" font-size="10" fill="#1E3A5F">Operator</text>
+  <text x="65" y="313" text-anchor="middle" font-size="10" fill="#1E3A5F">Receiver</text>
 
   <!-- Association: Operador Receptor → Main CU -->
   <line x1="95" y1="227" x2="330" y2="150" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowSolid)"/>
@@ -37,7 +37,7 @@
   <!-- ============================================================ -->
   <rect x="800" y="550" width="125" height="50" rx="4" ry="4" fill="#E8EAF6" stroke="#1E3A5F" stroke-width="1.5"/>
   <text x="862" y="568" text-anchor="middle" font-size="8" fill="#888">«system»</text>
-  <text x="862" y="582" text-anchor="middle" font-size="10" fill="#1E3A5F">Sistema RF</text>
+  <text x="862" y="582" text-anchor="middle" font-size="10" fill="#1E3A5F">RF System</text>
   <text x="862" y="595" text-anchor="middle" font-size="10" fill="#1E3A5F">CC1101</text>
 
   <!-- Association: CC1101 → Verificar CRC-16 -->
@@ -45,21 +45,21 @@
   <line x1="862" y1="550" x2="862" y2="238" stroke="#1E3A5F" stroke-width="1.5"/>
   <line x1="862" y1="238" x2="300" y2="238" stroke="#1E3A5F" stroke-width="1.5"/>
   <line x1="300" y1="238" x2="300" y2="247" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowSolid)"/>
-  <text x="580" y="232" text-anchor="middle" font-size="8" fill="#1E3A5F">«recibe datos»</text>
+  <text x="580" y="232" text-anchor="middle" font-size="8" fill="#1E3A5F">«receives data»</text>
 
   <!-- ============================================================ -->
   <!-- SYSTEM BOUNDARY                                             -->
   <!-- ============================================================ -->
   <rect x="200" y="55" width="550" height="580" rx="8" ry="8" fill="none" stroke="#1E3A5F" stroke-width="2" stroke-dasharray="8,4"/>
   <rect x="200" y="55" width="130" height="26" fill="#1E3A5F"/>
-  <text x="265" y="73" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">Sistema PTAC</text>
+  <text x="265" y="73" text-anchor="middle" font-size="11" font-weight="bold" fill="#fff">PTAC System</text>
 
   <!-- ============================================================ -->
   <!-- MAIN USE CASE                                               -->
   <!-- ============================================================ -->
   <ellipse cx="475" cy="150" rx="140" ry="30" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.8"/>
-  <text x="475" y="146" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">CU-02: Validar Integridad</text>
-  <text x="475" y="162" text-anchor="middle" font-size="10" fill="#1E3A5F">de Archivo Recibido</text>
+  <text x="475" y="146" text-anchor="middle" font-size="12" font-weight="bold" fill="#1E3A5F">CU-02: Validate Integrity</text>
+  <text x="475" y="162" text-anchor="middle" font-size="10" fill="#1E3A5F">of Received File</text>
 
   <!-- ============================================================ -->
   <!-- ROW 1 — «include» use cases (y=280)                         -->
@@ -68,12 +68,12 @@
   <!-- Verificar CRC-16 -->
   <ellipse cx="300" cy="280" rx="62" ry="28" fill="#fff" stroke="#666" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="300" y="274" text-anchor="middle" font-size="8" fill="#888">«include»</text>
-  <text x="300" y="288" text-anchor="middle" font-size="10" fill="#1E3A5F">Verificar CRC-16</text>
+  <text x="300" y="288" text-anchor="middle" font-size="10" fill="#1E3A5F">Verify CRC-16</text>
 
   <!-- Corregir Errores RS -->
   <ellipse cx="480" cy="280" rx="80" ry="28" fill="#fff" stroke="#666" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="480" y="274" text-anchor="middle" font-size="8" fill="#888">«include»</text>
-  <text x="480" y="288" text-anchor="middle" font-size="10" fill="#1E3A5F">Corregir Errores RS</text>
+  <text x="480" y="288" text-anchor="middle" font-size="10" fill="#1E3A5F">Correct RS Errors</text>
 
   <!-- Deinterleaving -->
   <ellipse cx="655" cy="280" rx="60" ry="28" fill="#fff" stroke="#666" stroke-width="1.4" stroke-dasharray="5,3"/>
@@ -91,12 +91,12 @@
   <!-- Descomprimir LZ4 -->
   <ellipse cx="375" cy="390" rx="78" ry="28" fill="#fff" stroke="#666" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="375" y="384" text-anchor="middle" font-size="8" fill="#888">«include»</text>
-  <text x="375" y="398" text-anchor="middle" font-size="10" fill="#1E3A5F">Descomprimir LZ4</text>
+  <text x="375" y="398" text-anchor="middle" font-size="10" fill="#1E3A5F">Decompress LZ4</text>
 
   <!-- Calcular SHA-256 -->
   <ellipse cx="575" cy="390" rx="90" ry="28" fill="#fff" stroke="#666" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="575" y="384" text-anchor="middle" font-size="8" fill="#888">«include»</text>
-  <text x="575" y="398" text-anchor="middle" font-size="10" fill="#1E3A5F">Calcular SHA-256</text>
+  <text x="575" y="398" text-anchor="middle" font-size="10" fill="#1E3A5F">Compute SHA-256</text>
 
   <!-- Row 2 horizontal arrow -->
   <line x1="458" y1="390" x2="480" y2="390" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowDash)"/>
@@ -123,32 +123,32 @@
   <!-- Emitir Error 0x04 -->
   <ellipse cx="340" cy="510" rx="75" ry="28" fill="#FFF3F3" stroke="#7B1FA2" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="340" y="504" text-anchor="middle" font-size="8" fill="#7B1FA2">«extend»</text>
-  <text x="340" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x04</text>
+  <text x="340" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Raise Error 0x04</text>
 
   <!-- Emitir Error 0x05 -->
   <ellipse cx="610" cy="510" rx="75" ry="28" fill="#FFF3F3" stroke="#7B1FA2" stroke-width="1.4" stroke-dasharray="5,3"/>
   <text x="610" y="504" text-anchor="middle" font-size="8" fill="#7B1FA2">«extend»</text>
-  <text x="610" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Emitir Error 0x05</text>
+  <text x="610" y="518" text-anchor="middle" font-size="10" fill="#7B1FA2">Raise Error 0x05</text>
 
   <!-- «extend» arrow: RS → Error 0x04 (L-shaped path, avoids LZ4) -->
   <line x1="480" y1="308" x2="480" y2="443" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3"/>
   <line x1="480" y1="443" x2="340" y2="443" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3"/>
   <line x1="340" y1="443" x2="340" y2="477" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowExt)"/>
-  <text x="405" y="437" text-anchor="middle" font-size="8" fill="#7B1FA2">[RS no puede corregir]</text>
+  <text x="405" y="437" text-anchor="middle" font-size="8" fill="#7B1FA2">[RS cannot correct]</text>
 
   <!-- «extend» arrow: SHA-256 → Error 0x05 (short near-vertical) -->
   <line x1="575" y1="418" x2="610" y2="477" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3" marker-end="url(#arrowExt)"/>
-  <text x="610" y="450" font-size="8" fill="#7B1FA2">[Integridad no verificada]</text>
+  <text x="610" y="450" font-size="8" fill="#7B1FA2">[Integrity not verified]</text>
 
   <!-- ============================================================ -->
   <!-- LEGEND                                                      -->
   <!-- ============================================================ -->
   <rect x="210" y="585" width="340" height="62" rx="3" ry="3" fill="#fff" stroke="#CCC" stroke-width="0.8"/>
-  <text x="220" y="601" font-size="9" font-weight="bold" fill="#333">Leyenda</text>
+  <text x="220" y="601" font-size="9" font-weight="bold" fill="#333">Legend</text>
   <line x1="220" y1="614" x2="232" y2="614" stroke="#666" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="238" y="618" font-size="8" fill="#555">«include» — inclusión obligatoria</text>
+  <text x="238" y="618" font-size="8" fill="#555">«include» — mandatory inclusion</text>
   <line x1="220" y1="630" x2="232" y2="630" stroke="#7B1FA2" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="238" y="634" font-size="8" fill="#555">«extend» — extensión condicional</text>
+  <text x="238" y="634" font-size="8" fill="#555">«extend» — conditional extension</text>
   <line x1="380" y1="614" x2="392" y2="614" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="398" y="618" font-size="8" fill="#555">Asociación actor ↔ caso de uso</text>
+  <text x="398" y="618" font-size="8" fill="#555">Actor ↔ use case association</text>
 </svg>

@@ -1,14 +1,14 @@
-# 🎯 PTAC - Protocolo de Transmisión de Archivos Críticos
+# 🎯 PTAC - Critical File Transmission Protocol
 
-> **PoC experimental funcional** — sistema embebido hardware-software: protocolo de 4 capas sobre plataforma de hardware base, con validación RF de laboratorio (≤100 m a 0 dBm). UNAB, Ingeniería en Computación e Informática.
+> **Functional experimental PoC** — embedded hardware-software system: 4-layer protocol over a base hardware platform, with laboratory RF validation (≤100 m at 0 dBm).
 >
-> **Encuadre:** el **objeto principal** es PTAC (arquitectura, capas, integridad, trazabilidad, comportamiento). El hardware (Pi Zero 2W + Pico + CC1101) es la **plataforma experimental** de implementación y validación —dentro del alcance—, no un producto industrial certificado. No se diseña RF de antenas/propagación de campo (trabajo futuro). Disciplina: computación / ingeniería de software; RS como algoritmo sobre GF(2⁸).
+> **Framing:** the **primary object** is PTAC (architecture, layers, integrity, traceability, behavior). The hardware (Pi Zero 2W + Pico + CC1101) is the **experimental platform** for implementation and validation —within scope—, not a certified industrial product. No antenna/field-propagation RF design (future work). Discipline: computing / software engineering; RS as an algorithm over GF(2⁸).
 >
-> **Naturaleza:** no es radio operacional SENAPRED. Evidencia: 308 tests + E2E 9 escenarios (loopback); lab RF **35–38 kbps de payload** en aire (90,7–98,6 kbps efectivos con LZ4 2,6×, FER 1,4 %, SHA-256 OK; 2026-10-26). Campañas FER/PDR/alcance de campo siguen abiertas. Catástrofes = motivación / trabajo futuro.
+> **Nature:** it is not an operational SENAPRED radio. Evidence: 308 tests + E2E 9 scenarios (loopback); lab RF **35–38 kbps of payload** on air (90.7–98.6 kbps effective with LZ4 2.6×, FER 1.4 %, SHA-256 OK; 2026-10-26). Field FER/PDR/range campaigns remain open. Disasters = motivation / future work.
 >
-> **Normativo:** restricciones legales informan el diseño (p. ej. sin cifrado; HMAC opcional). Certificación/habilitación comercial = fuera de esta etapa. Lab: RE 1985/2017 SRD ≤10 mW / 0 dBm. Campo futuro: permiso experimental SUBTEL (`compliance/`).
+> **Regulatory:** legal restrictions inform the design (e.g. no encryption; optional HMAC). Commercial certification/clearance = outside this stage. Lab: RE 1985/2017 SRD ≤10 mW / 0 dBm. Future field use: SUBTEL experimental permit.
 >
-> *Autenticidad sin Ocultamiento* — Integrity > Robustness > Speed. SHA-256: match or discard.
+> *Authenticity without Concealment* — Integrity > Robustness > Speed. SHA-256: match or discard.
 
 ![PTAC](https://img.shields.io/badge/PTAC-Protocol-blue.svg) ![Hardware](https://img.shields.io/badge/Hardware-Pi_Zero_2W_+_Pico-green.svg) ![RF](https://img.shields.io/badge/RF-433.95_MHz-orange.svg)
 
@@ -35,13 +35,13 @@ Operating in the **433.95 MHz** ISM band using **2-GFSK at 250 kbps**, the stack
 
 > 🔬 **Validated vs. open.** Loopback: 308 tests + 9-scenario E2E. Lab RF (2026-10-26): **35–38 kbps of payload on air** (90.7–98.6 kbps effective on a 2.6×-compressible file, FER 1.4 %, PDR 98.6 %, SHA-256 OK); earlier per-frame-ACK runs measured 14–15 kbps (2026-09-23). Field range and systematic RF FER/PDR campaigns remain open — not product guarantees.
 
-> ⚡ Firmware **v0.7.0** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF measured ≈**14–15 kbps** with per-frame ACK (2026-09-23) and **35–38 kbps of payload** with block ACK (2026-10-26), always with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Métricas y Rendimiento".
+> ⚡ Firmware **v0.7.0** uses a **binary UART protocol at 921600 baud** (no hex ASCII). Lab RF measured ≈**14–15 kbps** with per-frame ACK (2026-09-23) and **35–38 kbps of payload** with block ACK (2026-10-26), always with SHA-256 OK; older ~20–25 kbps figures were hex@115200 estimates. See [`PTAC.md`](PTAC.md) → "Metrics and Throughput".
 
 ---
 
 ## 🔩 Hardware Architecture
 
-The hardware is a **proposed base / minimal functional test bench** for laboratory validation — cheap and portable — and each PTAC node costs under **$60 USD**. It consists of three main components. Note: this is the minimum functional hardware for lab validation; the **operator final** is responsible for antennas and RF deployment (future work), not this project.
+The hardware is a **proposed base / minimal functional test bench** for laboratory validation — cheap and portable — and each PTAC node costs under **$60 USD**. It consists of three main components. Note: this is the minimum functional hardware for lab validation; the **final operator** is responsible for antennas and RF deployment (future work), not this project.
 
 | Component | Role | Specifications |
 |---|---|---|
@@ -71,7 +71,7 @@ The hardware is a **proposed base / minimal functional test bench** for laborato
 
 1. Clone the repository and install the Python dependencies:
    ```bash
-   git clone <URL-del-repositorio>
+   git clone <repository-URL>
    cd PTAC
    pip install -r requirements.txt
    ```
@@ -224,4 +224,4 @@ python3 -m ptac.transport.arq    # Tests ARQ logic and Window management
 
 ---
 
-*Developed by Bruno Moraga Torres — Ingeniería en Computación e Informática, UNAB (2026).*
+*Developed by Bruno Moraga Torres (2026).*

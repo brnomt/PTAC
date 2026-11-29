@@ -15,14 +15,14 @@
   <rect width="1050" height="800" fill="white"/>
 
   <!-- Title -->
-  <text x="525" y="28" text-anchor="middle" font-size="16" font-weight="bold" fill="#1E3A5F">Diagrama de Actividad UML — HU003: Control de Flujo ARQ Selective-Repeat</text>
+  <text x="525" y="28" text-anchor="middle" font-size="16" font-weight="bold" fill="#1E3A5F">UML Activity Diagram — HU003: ARQ Selective-Repeat Flow Control</text>
 
   <!-- Swimlane Headers -->
   <rect x="40" y="45" width="475" height="32" rx="4" fill="#1E3A5F"/>
-  <text x="277" y="66" text-anchor="middle" font-size="14" font-weight="bold" fill="white">EMISOR</text>
+  <text x="277" y="66" text-anchor="middle" font-size="14" font-weight="bold" fill="white">TRANSMITTER</text>
 
   <rect x="535" y="45" width="475" height="32" rx="4" fill="#1E3A5F"/>
-  <text x="772" y="66" text-anchor="middle" font-size="14" font-weight="bold" fill="white">RECEPTOR</text>
+  <text x="772" y="66" text-anchor="middle" font-size="14" font-weight="bold" fill="white">RECEIVER</text>
 
   <!-- Swimlane vertical dividers -->
   <line x1="515" y1="45" x2="515" y2="785" stroke="#1E3A5F" stroke-width="1.5" stroke-dasharray="6,4" opacity="0.5"/>
@@ -35,28 +35,28 @@
 
   <!-- Action: Init send_base=0, next_seq=0 -->
   <rect x="177" y="130" width="200" height="36" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="145" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Inicializar variables ARQ</text>
+  <text x="277" y="145" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Initialize ARQ variables</text>
   <text x="277" y="159" text-anchor="middle" font-size="9" fill="#555">send_base ← 0, next_seq ← 0</text>
   <line x1="277" y1="166" x2="277" y2="182" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Loop: For each chunk -->
   <rect x="177" y="184" width="200" height="30" rx="15" fill="#F0F4FB" stroke="#1E3A5F" stroke-width="1.2"/>
-  <text x="277" y="203" text-anchor="middle" font-size="11" fill="#333">Para cada chunk del archivo</text>
+  <text x="277" y="203" text-anchor="middle" font-size="11" fill="#333">For each chunk of the file</text>
   <line x1="277" y1="214" x2="277" y2="232" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Create ARQFrame -->
   <rect x="177" y="234" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="253" text-anchor="middle" font-size="11" fill="#333">Crear ARQFrame(seq, payload)</text>
+  <text x="277" y="253" text-anchor="middle" font-size="11" fill="#333">Create ARQFrame(seq, payload)</text>
   <line x1="277" y1="264" x2="277" y2="282" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Transmit frame -->
   <rect x="177" y="284" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="303" text-anchor="middle" font-size="11" fill="#333">Transmitir trama vía radio (CC1101)</text>
+  <text x="277" y="303" text-anchor="middle" font-size="11" fill="#333">Transmit frame over radio (CC1101)</text>
   <line x1="277" y1="314" x2="277" y2="332" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Store in outstanding[seq] -->
   <rect x="177" y="334" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="353" text-anchor="middle" font-size="11" fill="#333">Almacenar en outstanding[seq]</text>
+  <text x="277" y="353" text-anchor="middle" font-size="11" fill="#333">Store in outstanding[seq]</text>
   <line x1="277" y1="364" x2="277" y2="382" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Increment next_seq -->
@@ -66,29 +66,29 @@
 
   <!-- Decision: Window full? -->
   <polygon points="277,434 377,462 277,490 177,462" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="277" y="460" text-anchor="middle" font-size="10" fill="#333">ventana</text>
-  <text x="277" y="473" text-anchor="middle" font-size="10" fill="#333">llena?</text>
+  <text x="277" y="460" text-anchor="middle" font-size="10" fill="#333">window</text>
+  <text x="277" y="473" text-anchor="middle" font-size="10" fill="#333">full?</text>
 
   <!-- [No] loop back to Create ARQFrame -->
   <line x1="177" y1="462" x2="100" y2="462" stroke="#1E3A5F" stroke-width="1.2"/>
   <line x1="100" y1="462" x2="100" y2="249" stroke="#1E3A5F" stroke-width="1.2"/>
   <line x1="100" y1="249" x2="177" y2="249" stroke="#1E3A5F" stroke-width="1.2" marker-end="url(#arrowhead)"/>
-  <text x="88" y="360" text-anchor="middle" font-size="9" fill="#888" transform="rotate(-90,88,360)">[no] enviar más</text>
+  <text x="88" y="360" text-anchor="middle" font-size="9" fill="#888" transform="rotate(-90,88,360)">[no] send more</text>
 
   <!-- [Yes] Wait for ACK/NACK -->
   <line x1="377" y1="462" x2="410" y2="462" stroke="#1E3A5F" stroke-width="1.2"/>
-  <text x="395" y="455" font-size="9" fill="#1E3A5F">[sí]</text>
+  <text x="395" y="455" font-size="9" fill="#1E3A5F">[yes]</text>
 
   <!-- Action: Wait for ACK/NACK with EWMA timeout -->
   <rect x="177" y="496" width="200" height="40" rx="4" fill="#D4E6F9" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="512" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Esperar ACK / NACK</text>
-  <text x="277" y="528" text-anchor="middle" font-size="9" fill="#555">con timeout EWMA(RTO)</text>
+  <text x="277" y="512" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Wait for ACK / NACK</text>
+  <text x="277" y="528" text-anchor="middle" font-size="9" fill="#555">with EWMA timeout (RTO)</text>
   <line x1="277" y1="536" x2="277" y2="556" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Decision: Response type -->
   <polygon points="277,558 377,590 277,622 177,590" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="277" y="588" text-anchor="middle" font-size="10" fill="#333">tipo de</text>
-  <text x="277" y="600" text-anchor="middle" font-size="10" fill="#333">respuesta?</text>
+  <text x="277" y="588" text-anchor="middle" font-size="10" fill="#333">response</text>
+  <text x="277" y="600" text-anchor="middle" font-size="10" fill="#333">type?</text>
 
   <!-- [ACK] branch -->
   <line x1="177" y1="590" x2="50" y2="590" stroke="#1E3A5F" stroke-width="1.2"/>
@@ -97,13 +97,13 @@
 
   <!-- Action: Update send_base + update SRTT/RTTVAR -->
   <rect x="177" y="634" width="200" height="40" rx="4" fill="#D4EDDA" stroke="#28A745" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="650" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Procesar ACK</text>
-  <text x="277" y="666" text-anchor="middle" font-size="9" fill="#555">actualizar send_base, SRTT, RTTVAR</text>
+  <text x="277" y="650" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Process ACK</text>
+  <text x="277" y="666" text-anchor="middle" font-size="9" fill="#555">update send_base, SRTT, RTTVAR</text>
   <line x1="277" y1="674" x2="277" y2="696" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Remove from outstanding[] -->
   <rect x="177" y="698" width="200" height="30" rx="4" fill="#D4EDDA" stroke="#28A745" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="717" text-anchor="middle" font-size="11" fill="#333">Liberar outstanding[seq_ack]</text>
+  <text x="277" y="717" text-anchor="middle" font-size="11" fill="#333">Release outstanding[seq_ack]</text>
   <line x1="277" y1="728" x2="277" y2="750" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- [NACK / Timeout] branch -->
@@ -112,13 +112,13 @@
 
   <!-- Action: Retransmit frame + increment retry -->
   <rect x="380" y="604" width="200" height="40" rx="4" fill="#F8D7DA" stroke="#DC3545" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="480" y="620" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Retransmitir trama</text>
-  <text x="480" y="636" text-anchor="middle" font-size="9" fill="#555">incrementar contador de reintentos</text>
+  <text x="480" y="620" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Retransmit frame</text>
+  <text x="480" y="636" text-anchor="middle" font-size="9" fill="#555">increment retry counter</text>
   <line x1="480" y1="644" x2="480" y2="666" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Decision: Max retries? -->
   <polygon points="480,668 540,686 480,704 420,686" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="480" y="686" text-anchor="middle" font-size="9" fill="#333">reintentos</text>
+  <text x="480" y="686" text-anchor="middle" font-size="9" fill="#333">retries</text>
   <text x="480" y="697" text-anchor="middle" font-size="9" fill="#333">≥ 5?</text>
 
   <!-- [No] loop back to wait -->
@@ -130,7 +130,7 @@
 
   <!-- [Yes] Error node -->
   <line x1="540" y1="686" x2="620" y2="686" stroke="#DC3545" stroke-width="1.2"/>
-  <text x="575" y="679" font-size="9" fill="#DC3545">[sí]</text>
+  <text x="575" y="679" font-size="9" fill="#DC3545">[yes]</text>
 
   <!-- Error end node -->
   <rect x="620" y="672" width="100" height="30" rx="4" fill="#DC3545" stroke="#9B1D20" stroke-width="1.5"/>
@@ -138,11 +138,11 @@
 
   <!-- All frames ACKed → continue loop -->
   <line x1="277" y1="750" x2="277" y2="184" stroke="#1E3A5F" stroke-width="1.2" marker-end="url(#arrowhead)"/>
-  <text x="310" y="470" font-size="9" fill="#888">[más chunks]</text>
+  <text x="310" y="470" font-size="9" fill="#888">[more chunks]</text>
 
   <!-- After all chunks, send FILE_END -->
   <rect x="125" y="756" width="305" height="28" rx="4" fill="#1E3A5F" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="277" y="774" text-anchor="middle" font-size="11" font-weight="bold" fill="white">Enviar FILE_END → COMPLETADO ✓</text>
+  <text x="277" y="774" text-anchor="middle" font-size="11" font-weight="bold" fill="white">Send FILE_END → COMPLETED ✓</text>
 
 
   <!-- ===== RECEPTOR SIDE ===== -->
@@ -153,13 +153,13 @@
 
   <!-- Action: Initialize expected=0 -->
   <rect x="672" y="130" width="200" height="36" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="772" y="145" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Inicializar receptor</text>
+  <text x="772" y="145" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Initialize receiver</text>
   <text x="772" y="159" text-anchor="middle" font-size="9" fill="#555">expected ← 0, buffer ← {}</text>
   <line x1="772" y1="166" x2="772" y2="184" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Receive frame -->
   <rect x="672" y="186" width="200" height="30" rx="4" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="772" y="205" text-anchor="middle" font-size="11" fill="#333">Recibir trama (radio CC1101)</text>
+  <text x="772" y="205" text-anchor="middle" font-size="11" fill="#333">Receive frame (CC1101 radio)</text>
   <line x1="772" y1="216" x2="772" y2="234" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Action: Verify CRC + RS -->
@@ -170,19 +170,19 @@
 
   <!-- Decision: Valid? -->
   <polygon points="772,296 872,328 772,360 672,328" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="1.5"/>
-  <text x="772" y="326" text-anchor="middle" font-size="10" fill="#333">trama</text>
-  <text x="772" y="339" text-anchor="middle" font-size="10" fill="#333">válida?</text>
+  <text x="772" y="326" text-anchor="middle" font-size="10" fill="#333">frame</text>
+  <text x="772" y="339" text-anchor="middle" font-size="10" fill="#333">valid?</text>
 
   <!-- [Error] branch → drop as loss -->
   <line x1="672" y1="328" x2="620" y2="328" stroke="#DC3545" stroke-width="1.2"/>
   <text x="650" y="320" font-size="9" fill="#DC3545">[error]</text>
 
   <rect x="535" y="314" width="130" height="30" rx="4" fill="#F8D7DA" stroke="#DC3545" stroke-width="1.5"/>
-  <text x="600" y="333" text-anchor="middle" font-size="11" fill="#DC3545">Descartar (pérdida)</text>
+  <text x="600" y="333" text-anchor="middle" font-size="11" fill="#DC3545">Discard (loss)</text>
 
   <!-- [Valid] branches -->
   <line x1="872" y1="328" x2="920" y2="328" stroke="#28A745" stroke-width="1.2"/>
-  <text x="890" y="320" font-size="9" fill="#28A745">[válida]</text>
+  <text x="890" y="320" font-size="9" fill="#28A745">[valid]</text>
   <line x1="920" y1="328" x2="920" y2="374" stroke="#28A745" stroke-width="1.2"/>
   <line x1="920" y1="374" x2="870" y2="374" stroke="#28A745" stroke-width="1.2" marker-end="url(#arrowhead)"/>
 
@@ -193,12 +193,12 @@
 
   <!-- [Yes] Deliver to upper layer + increment expected + send ACK -->
   <line x1="800" y1="396" x2="750" y2="396" stroke="#28A745" stroke-width="1.2"/>
-  <text x="778" y="388" font-size="9" fill="#28A745">[sí]</text>
+  <text x="778" y="388" font-size="9" fill="#28A745">[yes]</text>
 
   <rect x="610" y="408" width="300" height="55" rx="4" fill="#D4EDDA" stroke="#28A745" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="760" y="423" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Entregar a capa superior</text>
+  <text x="760" y="423" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">Deliver to upper layer</text>
   <text x="760" y="438" text-anchor="middle" font-size="9" fill="#555">expected ← expected + 1</text>
-  <text x="760" y="453" text-anchor="middle" font-size="9" fill="#555">Enviar ACK con last_in_order</text>
+  <text x="760" y="453" text-anchor="middle" font-size="9" fill="#555">Send ACK with last_in_order</text>
   <line x1="760" y1="463" x2="760" y2="486" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- [No] seq > expected → store in buffer + send NACK -->
@@ -208,15 +208,15 @@
   <line x1="965" y1="428" x2="870" y2="428" stroke="#DC3545" stroke-width="1.2" marker-end="url(#arrowhead)"/>
 
   <rect x="870" y="414" width="150" height="30" rx="4" fill="#F8D7DA" stroke="#DC3545" stroke-width="1.5"/>
-  <text x="945" y="433" text-anchor="middle" font-size="10" fill="#DC3545">Almacenar en buffer</text>
+  <text x="945" y="433" text-anchor="middle" font-size="10" fill="#DC3545">Store in buffer</text>
 
   <rect x="870" y="450" width="150" height="30" rx="4" fill="#F8D7DA" stroke="#DC3545" stroke-width="1.5"/>
-  <text x="945" y="469" text-anchor="middle" font-size="10" fill="#DC3545">Enviar NACK(gap)</text>
+  <text x="945" y="469" text-anchor="middle" font-size="10" fill="#DC3545">Send NACK(gap)</text>
 
   <!-- After ACK processing, check for FILE_END -->
   <rect x="610" y="490" width="300" height="36" rx="4" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="760" y="505" text-anchor="middle" font-size="11" fill="#333">¿FILE_END recibido?</text>
-  <text x="760" y="519" text-anchor="middle" font-size="9" fill="#555">(trama de finalización de archivo)</text>
+  <text x="760" y="505" text-anchor="middle" font-size="11" fill="#333">FILE_END received?</text>
+  <text x="760" y="519" text-anchor="middle" font-size="9" fill="#555">(file completion frame)</text>
   <line x1="760" y1="526" x2="760" y2="548" stroke="#1E3A5F" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
   <!-- Decision: FILE_END? -->
@@ -227,31 +227,31 @@
   <line x1="660" y1="582" x2="560" y2="582" stroke="#1E3A5F" stroke-width="1.2"/>
   <line x1="560" y1="582" x2="560" y2="201" stroke="#1E3A5F" stroke-width="1.2"/>
   <line x1="560" y1="201" x2="672" y2="201" stroke="#1E3A5F" stroke-width="1.2" marker-end="url(#arrowhead)"/>
-  <text x="545" y="395" text-anchor="middle" font-size="9" fill="#888" transform="rotate(-90,545,395)">[no] esperar más tramas</text>
+  <text x="545" y="395" text-anchor="middle" font-size="9" fill="#888" transform="rotate(-90,545,395)">[no] wait for more frames</text>
 
   <!-- [Yes] Send FILE_ACK -->
   <line x1="860" y1="582" x2="920" y2="582" stroke="#28A745" stroke-width="1.2"/>
-  <text x="885" y="574" font-size="9" fill="#28A745">[sí]</text>
+  <text x="885" y="574" font-size="9" fill="#28A745">[yes]</text>
 
   <rect x="870" y="568" width="160" height="30" rx="4" fill="#D4EDDA" stroke="#28A745" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="950" y="587" text-anchor="middle" font-size="11" fill="#333">Enviar FILE_ACK</text>
+  <text x="950" y="587" text-anchor="middle" font-size="11" fill="#333">Send FILE_ACK</text>
 
   <!-- Final node -->
   <rect x="672" y="616" width="200" height="28" rx="4" fill="#1E3A5F" stroke="#1E3A5F" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="772" y="634" text-anchor="middle" font-size="11" font-weight="bold" fill="white">RECEPCIÓN COMPLETADA ✓</text>
+  <text x="772" y="634" text-anchor="middle" font-size="11" font-weight="bold" fill="white">RECEPTION COMPLETED ✓</text>
 
   <!-- Cross-swimlane arrows (transmission) -->
-  <!-- Emit → Receive (representado visualmente con flechas entre swimlanes) -->
+  <!-- Emit -> Receive (shown visually with arrows between swimlanes) -->
 
   <!-- Legend -->
   <rect x="30" y="790" width="10" height="10" fill="#D4EDDA" stroke="#28A745" stroke-width="0.5"/>
-  <text x="45" y="799" font-size="9" fill="#555">Éxito</text>
+  <text x="45" y="799" font-size="9" fill="#555">Success</text>
   <rect x="90" y="790" width="10" height="10" fill="#F8D7DA" stroke="#DC3545" stroke-width="0.5"/>
-  <text x="105" y="799" font-size="9" fill="#555">Error / Rechazo</text>
+  <text x="105" y="799" font-size="9" fill="#555">Error / Rejection</text>
   <rect x="180" y="790" width="10" height="10" fill="#FFF3CD" stroke="#1E3A5F" stroke-width="0.5"/>
-  <text x="195" y="799" font-size="9" fill="#555">Decisión</text>
+  <text x="195" y="799" font-size="9" fill="#555">Decision</text>
   <rect x="245" y="790" width="10" height="10" fill="#E8EFF7" stroke="#1E3A5F" stroke-width="0.5"/>
-  <text x="260" y="799" font-size="9" fill="#555">Acción</text>
+  <text x="260" y="799" font-size="9" fill="#555">Action</text>
   <rect x="305" y="790" width="10" height="10" fill="#D4E6F9" stroke="#1E3A5F" stroke-width="0.5"/>
-  <text x="320" y="799" font-size="9" fill="#555">Espera</text>
+  <text x="320" y="799" font-size="9" fill="#555">Wait</text>
 </svg>

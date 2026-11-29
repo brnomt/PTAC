@@ -21,15 +21,15 @@
   <rect width="1200" height="1000" fill="#FAFBFC"/>
 
   <!-- ===== TITLE ===== -->
-  <text x="600" y="16" text-anchor="middle" font-size="17" font-weight="bold" fill="#1E3A5F" letter-spacing="0.3">Diagrama de Clases — PTAC (4 Capas + Persistencia)</text>
+  <text x="600" y="16" text-anchor="middle" font-size="17" font-weight="bold" fill="#1E3A5F" letter-spacing="0.3">Class Diagram — PTAC (4 Layers + Persistence)</text>
 
   <!-- ============================================== -->
-  <!-- BAND 1: CAPA FÍSICA  y=20..190               -->
+  <!-- BAND 1: PHYSICAL LAYER  y=20..190             -->
   <!-- ============================================== -->
   <rect x="10" y="20" width="1180" height="170" rx="8" fill="white" stroke="#1E3A5F" stroke-width="1.6" stroke-dasharray="8,4"/>
   <rect x="10" y="20" width="1180" height="28" rx="8" fill="#1E3A5F"/>
   <rect x="10" y="38" width="1180" height="10" fill="#1E3A5F"/>
-  <text x="600" y="39" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Capa Física (Physical Layer)</text>
+  <text x="600" y="39" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Physical Layer</text>
 
   <!-- Boxes at y=55, w=180, h=140, gap=20 — start x=110 -->
   <!-- [1] ptac.config  x=110 -->
@@ -125,7 +125,7 @@
   <rect x="10" y="210" width="1180" height="170" rx="8" fill="white" stroke="#1E3A5F" stroke-width="1.6" stroke-dasharray="8,4"/>
   <rect x="10" y="210" width="1180" height="28" rx="8" fill="#1E3A5F"/>
   <rect x="10" y="228" width="1180" height="10" fill="#1E3A5F"/>
-  <text x="600" y="229" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Capa Enlace (Link Layer)</text>
+  <text x="600" y="229" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Link Layer</text>
 
   <!-- Boxes at y=245, w=220, h=140, gap=20 — start x=250 -->
   <!-- [1] ReedSolomonCodec  x=250 -->
@@ -171,7 +171,7 @@
   <rect x="10" y="400" width="1180" height="170" rx="8" fill="white" stroke="#1E3A5F" stroke-width="1.6" stroke-dasharray="8,4"/>
   <rect x="10" y="400" width="1180" height="28" rx="8" fill="#1E3A5F"/>
   <rect x="10" y="418" width="1180" height="10" fill="#1E3A5F"/>
-  <text x="600" y="419" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Capa Transporte (Transport Layer)</text>
+  <text x="600" y="419" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Transport Layer</text>
 
   <!-- Boxes at y=435, w=190, h=140, gap=20 — start x=85 -->
   <!-- [1] ARQFrame  x=85 -->
@@ -208,7 +208,7 @@
   <line x1="505" y1="461" x2="695" y2="461" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="515" y="478" font-size="9.5" fill="#37474F">- window_size: int</text>
   <text x="515" y="494" font-size="9.5" fill="#37474F">- max_frame_size: int</text>
-  <text x="515" y="510" font-size="9.5" fill="#37474F">(solo fragmenta — BUG-40)</text>
+  <text x="515" y="510" font-size="9.5" fill="#37474F">(fragments only — BUG-40)</text>
   <line x1="505" y1="522" x2="695" y2="522" stroke="#B0BEC5" stroke-width="0.8"/>
   <text x="515" y="539" font-size="9.5" fill="#546E7A">+ fragment(data) → list</text>
   <text x="515" y="555" font-size="9.5" fill="#546E7A">EWMA → SelectiveRepeatARQ._update_rtt</text>
@@ -224,7 +224,7 @@
   <text x="725" y="502" font-size="10" fill="#37474F">TX_DATA</text>
   <text x="725" y="522" font-size="10" fill="#37474F">COMPLETED</text>
   <line x1="715" y1="536" x2="905" y2="536" stroke="#B0BEC5" stroke-width="0.8"/>
-  <text x="725" y="553" font-size="9.5" fill="#546E7A">+ TX_END · FAILED · 3 reservados</text>
+  <text x="725" y="553" font-size="9.5" fill="#546E7A">+ TX_END · FAILED · 3 reserved</text>
 
   <!-- [5] FrameType «enum»  x=925 -->
   <rect x="925" y="435" width="190" height="140" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -261,12 +261,12 @@
   <line x1="810" y1="586" x2="810" y2="575" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
 
   <!-- ============================================== -->
-  <!-- BAND 4: CAPA APLICACIÓN  y=590..760            -->
+  <!-- BAND 4: APPLICATION LAYER  y=590..760         -->
   <!-- ============================================== -->
   <rect x="10" y="590" width="1180" height="170" rx="8" fill="white" stroke="#1E3A5F" stroke-width="1.6" stroke-dasharray="8,4"/>
   <rect x="10" y="590" width="1180" height="28" rx="8" fill="#1E3A5F"/>
   <rect x="10" y="608" width="1180" height="10" fill="#1E3A5F"/>
-  <text x="600" y="609" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Capa Aplicación (Application Layer)</text>
+  <text x="600" y="609" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Application Layer</text>
 
   <!-- Boxes at y=625, w=200, h=140, gap=20 — start x=170 -->
   <!-- [1] FileMetadata  x=170 -->
@@ -343,7 +343,7 @@
   <rect x="10" y="780" width="1180" height="170" rx="8" fill="white" stroke="#1E3A5F" stroke-width="1.6" stroke-dasharray="8,4"/>
   <rect x="10" y="780" width="1180" height="28" rx="8" fill="#1E3A5F"/>
   <rect x="10" y="798" width="1180" height="10" fill="#1E3A5F"/>
-  <text x="600" y="799" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Persistencia (Persistence Layer)</text>
+  <text x="600" y="799" text-anchor="middle" font-size="13" font-weight="bold" fill="white">Persistence Layer</text>
 
   <!-- SessionManager  x=490, w=220, y=815, h=130 -->
   <rect x="490" y="815" width="220" height="130" rx="5" fill="white" stroke="#1E3A5F" stroke-width="1.4" filter="url(#shadow)"/>
@@ -379,13 +379,13 @@
   <rect x="40" y="960" width="1120" height="35" rx="6" fill="#F5F7FA" stroke="#CFD8DC" stroke-width="1"/>
 
   <line x1="60" y1="978" x2="130" y2="978" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow-triangle)"/>
-  <text x="140" y="982" font-size="10" fill="#37474F">Herencia</text>
+  <text x="140" y="982" font-size="10" fill="#37474F">Inheritance</text>
 
   <line x1="250" y1="978" x2="320" y2="978" stroke="#1E3A5F" stroke-width="1.3" marker-end="url(#arrow-diamond)"/>
-  <text x="330" y="982" font-size="10" fill="#37474F">Composición</text>
+  <text x="330" y="982" font-size="10" fill="#37474F">Composition</text>
 
   <line x1="470" y1="978" x2="540" y2="978" stroke="#1E3A5F" stroke-width="1.1" stroke-dasharray="6,4" marker-end="url(#arrow-filled)"/>
-  <text x="550" y="982" font-size="10" fill="#37474F">Dependencia</text>
+  <text x="550" y="982" font-size="10" fill="#37474F">Dependency</text>
 
-  <text x="710" y="982" font-size="10" fill="#78909C">«abstract» = clase abstracta  |  «enum» = enumeración  |  «utility» = utilidad estática  |  «external» = externo</text>
+  <text x="710" y="982" font-size="10" fill="#78909C">«abstract» = abstract class  |  «enum» = enumeration  |  «utility» = static utility  |  «external» = external</text>
 </svg>

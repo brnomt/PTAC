@@ -9,7 +9,7 @@
 
   <!-- ==================== NODO EMISOR ==================== -->
   <rect x="20" y="20" width="440" height="450" fill="white" rx="8" stroke="#6b7280" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="240" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">NODO PTAC (Emisor)</text>
+  <text x="240" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">PTAC NODE (Transmitter)</text>
 
   <!-- Raspberry Pi Zero 2W -->
   <rect x="40" y="55" width="400" height="190" fill="#dbeafe" rx="6" stroke="#3b82f6" stroke-width="1"/>
@@ -65,11 +65,11 @@
   <line x1="240" y1="364" x2="240" y2="375" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="236,370 240,378 244,370" fill="#6b7280"/>
   <rect x="40" y="378" width="400" height="22" fill="#f3f4f6" rx="3" stroke="#d1d5db" stroke-width="1"/>
-  <text x="240" y="393" text-anchor="middle" font-size="9" fill="#6b7280">Antena 433 MHz Omnidireccional</text>
+  <text x="240" y="393" text-anchor="middle" font-size="9" fill="#6b7280">433 MHz Omnidirectional Antenna</text>
 
   <!-- ==================== NODO RECEPTOR ==================== -->
   <rect x="540" y="20" width="440" height="450" fill="white" rx="8" stroke="#6b7280" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="760" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">NODO PTAC (Receptor)</text>
+  <text x="760" y="44" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">PTAC NODE (Receiver)</text>
 
   <!-- Raspberry Pi Zero 2W -->
   <rect x="560" y="55" width="400" height="190" fill="#dbeafe" rx="6" stroke="#3b82f6" stroke-width="1"/>
@@ -125,44 +125,44 @@
   <line x1="760" y1="364" x2="760" y2="375" stroke="#6b7280" stroke-width="1.5"/>
   <polygon points="756,370 760,378 764,370" fill="#6b7280"/>
   <rect x="560" y="378" width="400" height="22" fill="#f3f4f6" rx="3" stroke="#d1d5db" stroke-width="1"/>
-  <text x="760" y="393" text-anchor="middle" font-size="9" fill="#6b7280">Antena 433 MHz Omnidireccional</text>
+  <text x="760" y="393" text-anchor="middle" font-size="9" fill="#6b7280">433 MHz Omnidirectional Antenna</text>
 
   <!-- ==================== RF entre nodos ==================== -->
   <line x1="460" y1="260" x2="540" y2="260" stroke="#ef4444" stroke-width="2" marker-end="url(#arrowRed)"/>
   <line x1="540" y1="275" x2="460" y2="275" stroke="#ef4444" stroke-width="2" marker-end="url(#arrowRed2)"/>
   <polygon id="arrowRed" points="535,256 542,260 535,264" fill="#ef4444"/>
   <polygon id="arrowRed2" points="465,271 458,275 465,279" fill="#ef4444"/>
-  <text x="500" y="250" text-anchor="middle" font-size="10" font-weight="600" fill="#ef4444">RF 433.95 MHz (Semi-dúplex TDD)</text>
+  <text x="500" y="250" text-anchor="middle" font-size="10" font-weight="600" fill="#ef4444">RF 433.95 MHz (Half-duplex TDD)</text>
 
   <!-- ==================== TABLA CONEXIONES ==================== -->
   <rect x="80" y="490" width="840" height="120" fill="white" rx="6" stroke="#d1d5db" stroke-width="1" filter="url(#shadow)"/>
-  <text x="500" y="512" text-anchor="middle" font-size="12" font-weight="600" fill="#111827">Conexiones Físicas</text>
+  <text x="500" y="512" text-anchor="middle" font-size="12" font-weight="600" fill="#111827">Physical Connections</text>
 
   <!-- Header -->
   <rect x="90" y="520" width="820" height="20" fill="#374151" rx="2"/>
-  <text x="220" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Conexión</text>
-  <text x="420" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Protocolo</text>
-  <text x="600" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Velocidad</text>
-  <text x="780" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Dirección</text>
+  <text x="220" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Connection</text>
+  <text x="420" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Protocol</text>
+  <text x="600" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Speed</text>
+  <text x="780" y="534" text-anchor="middle" font-size="9" font-weight="600" fill="white">Direction</text>
 
   <!-- Row 1 -->
   <rect x="90" y="540" width="820" height="18" fill="#f9fafb"/>
   <text x="220" y="553" text-anchor="middle" font-size="8" fill="#4b5563">Pi Zero 2W ↔ RP2040</text>
   <text x="420" y="553" text-anchor="middle" font-size="8" fill="#4b5563">UART</text>
   <text x="600" y="553" text-anchor="middle" font-size="8" fill="#4b5563">921600 bps</text>
-  <text x="780" y="553" text-anchor="middle" font-size="8" fill="#4b5563">Bidireccional</text>
+  <text x="780" y="553" text-anchor="middle" font-size="8" fill="#4b5563">Bidirectional</text>
 
   <!-- Row 2 -->
   <rect x="90" y="558" width="820" height="18" fill="white"/>
   <text x="220" y="571" text-anchor="middle" font-size="8" fill="#4b5563">RP2040 ↔ CC1101</text>
   <text x="420" y="571" text-anchor="middle" font-size="8" fill="#4b5563">SPI</text>
   <text x="600" y="571" text-anchor="middle" font-size="8" fill="#4b5563">8 MHz</text>
-  <text x="780" y="571" text-anchor="middle" font-size="8" fill="#4b5563">Bidireccional</text>
+  <text x="780" y="571" text-anchor="middle" font-size="8" fill="#4b5563">Bidirectional</text>
 
   <!-- Row 3 -->
   <rect x="90" y="576" width="820" height="18" fill="#f9fafb"/>
-  <text x="220" y="589" text-anchor="middle" font-size="8" fill="#4b5563">CC1101 ↔ Aire</text>
+  <text x="220" y="589" text-anchor="middle" font-size="8" fill="#4b5563">CC1101 ↔ Air</text>
   <text x="420" y="589" text-anchor="middle" font-size="8" fill="#4b5563">RF 2-GFSK</text>
   <text x="600" y="589" text-anchor="middle" font-size="8" fill="#4b5563">250 kbps</text>
-  <text x="780" y="589" text-anchor="middle" font-size="8" fill="#4b5563">Semi-dúplex TDD</text>
+  <text x="780" y="589" text-anchor="middle" font-size="8" fill="#4b5563">Half-duplex TDD</text>
 </svg>

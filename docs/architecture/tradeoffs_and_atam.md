@@ -11,7 +11,7 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 ### Prioritized Quality Attributes
 1. **Integrity (Priority: Critical):** Guarantee 100% bit-exact correctness of transmitted files.
 2. **Robustness / Fault Tolerance (Priority: High):** Tolerate burst noise, fading, and packet loss in degraded sub-GHz channels.
-3. **Performance (Priority: Medium):** Lab transfers within hardware constraints. ~20-25 kbps was the **hex@115200** estimate; firmware 0.6.0 is binary @ 921600. Lab RF measured ≈14–15 kbps with per-frame ACK (2026-09-23, ≈14,9 kbps @ 200 KB) and 35–38 kbps of payload with block ACK (2026-10-26).
+3. **Performance (Priority: Medium):** Lab transfers within hardware constraints. ~20-25 kbps was the **hex@115200** estimate; firmware 0.6.0 is binary @ 921600. Lab RF measured ≈14–15 kbps with per-frame ACK (2026-09-23, ≈14.9 kbps @ 200 KB) and 35–38 kbps of payload with block ACK (2026-10-26).
 
 ---
 
@@ -30,7 +30,7 @@ This document details the Architecture Tradeoff Analysis Method (ATAM) evaluatio
 ### Sensitivity Point SP3: Plaintext Payload with Cryptographic Signatures
 - **Configuration:** Plaintext payload + SHA-256 hash + optional HMAC-SHA256/64 tag.
 - **Trade-Off (T3: Legal Compliance vs. Confidentiality):**
-  The amateur encoding ban (must not code to hide meaning between amateur stations) is **DS 523/2006**, not Ley 18.168 Art. 36 (Art. 36 is **sanctions**: amonestación / multa / caducidad). Lab operation is **RE 1985/2017 SRD**; the amateur ban does not automatically apply to SRD lab mode. Field/amateur posture remains **"Authenticity without Obfuscation"**.
+  The amateur encoding ban (must not code to hide meaning between amateur stations) is **DS 523/2006**, not Ley 18.168 Art. 36 (Art. 36 is **sanctions**: warning / fine / revocation). Lab operation is **RE 1985/2017 SRD**; the amateur ban does not automatically apply to SRD lab mode. Field/amateur posture remains **"Authenticity without Obfuscation"**.
 
 ---
 
